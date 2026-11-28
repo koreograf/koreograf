@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::db::{self, Project, Template, TemplateGroup};
+use crate::db::{self, Project, Template, TemplateGroup, TemplateGroupDraft};
 use crate::error::{ApiError, ApiJson, AppResult};
 use crate::features::activity;
 use crate::features::credentials;
@@ -50,7 +50,9 @@ pub(crate) fn routes() -> Router<Shared> {
         .route("/templates/{id}/launch", post(launch_template))
         .route(
             "/template-groups",
-            get(list_template_groups).post(create_template_group),
+            get(list_template_groups)
+                .post(create_template_group)
+                .put(replace_template_groups),
         )
         .route(
             "/template-groups/{id}",
@@ -350,6 +352,20 @@ pub struct TemplateGroupBody {
     name: String,
     #[serde(default)]
     position: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateGroupSaveBody {
+    groups: Vec<TemplateGroupSaveItem>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TemplateGroupSaveItem {
+    #[serde(default)]
+    id: Option<String>,
+    name: String,
 }
 
 #[derive(Serialize)]
@@ -693,6 +709,31 @@ pub async fn delete_template_group(
     let db = state.store();
     db.delete_template_group(&id, &team)?;
     Ok(no_content())
+}
+
+pub async fn replace_template_groups(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    user: AuthUser,
+    ApiJson(body): ApiJson<TemplateGroupSaveBody>,
+) -> AppResult<Json<TemplateGroupListResponse>> {
+    let team = team_header(&headers)?;
+    gate(&state, &user, &team, Role::Operator)?;
+    let items: Vec<TemplateGroupDraft> = body
+        .groups
+        .into_iter()
+        .map(|item| TemplateGroupDraft {
+            id: item.id,
+            name: item.name,
+        })
+        .collect();
+    let db = state.store();
+    Ok(Json(TemplateGroupListResponse(
+        db.replace_template_groups(&team, &items)?
+            .iter()
+            .map(TemplateGroupResponse::new)
+            .collect(),
+    )))
 }
 
 fn build_template(

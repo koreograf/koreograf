@@ -151,3 +151,35 @@ test("the collapsed group state is remembered per team", async () => {
   assert.deepEqual([...collapsedGroups("team-b")], ["g2"]);
   assert.deepEqual([...collapsedGroups("team-c")], []);
 });
+
+test("the group dialog saves the full list in one batch and reloads on failure", async () => {
+  const { submitTemplateGroups, templateGroupPayload } = await load();
+  const rows = [
+    { id: "g1", name: " Order 1 " },
+    { id: null, name: "Order 2" },
+    { id: "g2", name: "  " },
+  ];
+  assert.deepEqual(templateGroupPayload(rows), {
+    groups: [{ id: "g1", name: "Order 1" }, { name: "Order 2" }],
+  });
+  const calls = [];
+  const reloaded = [];
+  await submitTemplateGroups(
+    rows,
+    async (...args) => { calls.push(args); },
+    async () => { reloaded.push(true); },
+  );
+  assert.deepEqual(calls, [["PUT", "/api/v1/template-groups", {
+    groups: [{ id: "g1", name: "Order 1" }, { name: "Order 2" }],
+  }]]);
+  assert.deepEqual(reloaded, []);
+  await assert.rejects(
+    submitTemplateGroups(
+      rows,
+      async () => { throw new Error("that_name_is_already_used_in_this_team"); },
+      async () => { reloaded.push(true); },
+    ),
+    /that_name_is_already_used_in_this_team/,
+  );
+  assert.deepEqual(reloaded, [true]);
+});

@@ -60,7 +60,7 @@ fn a_successful_sync_response_reports_the_checkout_path() {
 mod template_groups {
     use crate::backend::{Backend, PostgresBackend};
     use crate::config::DatabaseConfig;
-    use crate::db::{self, Template, TemplateGroup};
+    use crate::db::{self, Template, TemplateGroup, TemplateGroupDraft};
     use crate::features::projects::store;
 
     fn template(id: &str, team: &str, name: &str) -> Template {
@@ -192,6 +192,62 @@ mod template_groups {
             .unwrap();
         let template = backend.template("tg-template").unwrap().unwrap();
         assert!(template.group_id.is_none());
+
+        backend
+            .insert_template_group(&group("tg-first", "tg-team", "Order 0", 0))
+            .unwrap();
+        backend
+            .insert_template_group(&group("tg-second-group", "tg-team", "Order 1", 1))
+            .unwrap();
+        let swapped = backend
+            .replace_template_groups(
+                "tg-team",
+                &[
+                    TemplateGroupDraft {
+                        id: Some("tg-first".into()),
+                        name: "Order 1".into(),
+                    },
+                    TemplateGroupDraft {
+                        id: Some("tg-second-group".into()),
+                        name: "Order 0".into(),
+                    },
+                ],
+            )
+            .unwrap();
+        let names: Vec<String> = swapped.into_iter().map(|item| item.name).collect();
+        assert_eq!(names, ["Order 1", "Order 0"]);
+
+        let replaced = backend
+            .replace_template_groups(
+                "tg-team",
+                &[TemplateGroupDraft {
+                    id: None,
+                    name: "Order 0".into(),
+                }],
+            )
+            .unwrap();
+        assert_eq!(replaced.len(), 1);
+        assert_eq!(replaced[0].name, "Order 0");
+        assert_ne!(replaced[0].id, "tg-first");
+        assert_ne!(replaced[0].id, "tg-second-group");
+
+        let stale = backend
+            .replace_template_groups(
+                "tg-team",
+                &[
+                    TemplateGroupDraft {
+                        id: Some("tg-gone".into()),
+                        name: "Gone".into(),
+                    },
+                    TemplateGroupDraft {
+                        id: None,
+                        name: "New".into(),
+                    },
+                ],
+            )
+            .unwrap();
+        let names: Vec<String> = stale.into_iter().map(|item| item.name).collect();
+        assert_eq!(names, ["New"]);
     }
 
     #[test]

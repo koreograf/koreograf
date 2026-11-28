@@ -554,6 +554,16 @@ async fn template_groups_are_team_scoped_and_only_operators_write() {
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _, _) = call(
         &app,
+        "PUT",
+        "/api/v1/template-groups",
+        Some(&viewer_cookie),
+        Some(&team),
+        Some(json!({"groups": [{"name": "Viewer batch"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _, _) = call(
+        &app,
         "DELETE",
         &format!("/api/v1/template-groups/{first_id}"),
         Some(&viewer_cookie),
@@ -606,6 +616,262 @@ async fn template_groups_are_team_scoped_and_only_operators_write() {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_template_group_save_swaps_names_and_rolls_back_a_duplicate() {
+    let harness = TestApp::boot("template-group-swap", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().unwrap().to_string();
+
+    let (status, first, _) = call(
+        &app,
+        "POST",
+        "/api/v1/template-groups",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"name": "Order 0", "position": 0})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{first}");
+    let first_id = first["id"].as_str().unwrap().to_string();
+    let (status, second, _) = call(
+        &app,
+        "POST",
+        "/api/v1/template-groups",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"name": "Order 1", "position": 1})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{second}");
+    let second_id = second["id"].as_str().unwrap().to_string();
+
+    let (status, saved, _) = call(
+        &app,
+        "PUT",
+        "/api/v1/template-groups",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"groups": [
+            {"id": first_id, "name": "Order 1"},
+            {"id": second_id, "name": "Order 0"},
+        ]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let names: Vec<&str> = saved
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Order 1", "Order 0"]);
+    assert_eq!(saved[0]["position"], 0);
+    assert_eq!(saved[1]["position"], 1);
+
+    let (status, duplicate, _) = call(
+        &app,
+        "PUT",
+        "/api/v1/template-groups",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"groups": [
+            {"id": first_id, "name": "Same"},
+            {"id": second_id, "name": "Same"},
+        ]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{duplicate}");
+    assert_eq!(duplicate["error"], "that_name_is_already_used_in_this_team");
+
+    let (status, listed, _) = call(
+        &app,
+        "GET",
+        "/api/v1/template-groups",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let names: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Order 1", "Order 0"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_template_group_save_replaces_a_deleted_name() {
+    let harness = TestApp::boot("template-group-readd", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().unwrap().to_string();
+
+    let (status, old, _) = call(
+        &app,
+        "POST",
+        "/api/v1/template-groups",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"name": "Order 4", "position": 0})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{old}");
+    let old_id = old["id"].as_str().unwrap().to_string();
+
+    let (status, saved, _) = call(
+        &app,
+        "PUT",
+        "/api/v1/template-groups",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"groups": [{"name": "Order 4"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let rows = saved.as_array().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["name"], "Order 4");
+    assert_eq!(rows[0]["position"], 0);
+    assert_ne!(rows[0]["id"], old_id);
+
+    let (status, listed, _) = call(
+        &app,
+        "GET",
+        "/api/v1/template-groups",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["name"], "Order 4");
+    assert_ne!(listed[0]["id"], old_id);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_template_group_save_skips_a_group_deleted_elsewhere() {
+    let harness = TestApp::boot("template-group-stale", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().unwrap().to_string();
+
+    let (status, vanished, _) = call(
+        &app,
+        "POST",
+        "/api/v1/template-groups",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"name": "Vanished", "position": 0})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{vanished}");
+    let vanished_id = vanished["id"].as_str().unwrap().to_string();
+    let (status, keep, _) = call(
+        &app,
+        "POST",
+        "/api/v1/template-groups",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"name": "Keep", "position": 1})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{keep}");
+    let keep_id = keep["id"].as_str().unwrap().to_string();
+
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/v1/template-groups/{vanished_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, saved, _) = call(
+        &app,
+        "PUT",
+        "/api/v1/template-groups",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"groups": [
+            {"id": vanished_id, "name": "Vanished"},
+            {"id": keep_id, "name": "Keep"},
+            {"name": "New"},
+        ]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let names: Vec<&str> = saved
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Keep", "New"]);
+
+    let (status, listed, _) = call(
+        &app,
+        "GET",
+        "/api/v1/template-groups",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(!listed.iter().any(|item| item["id"] == vanished_id));
+    assert!(listed.iter().any(|item| item["name"] == "New"));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
