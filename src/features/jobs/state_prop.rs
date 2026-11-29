@@ -516,7 +516,22 @@ fn apply_run_op(
             }
         }
         RunOp::Reconcile => {
-            backend.reconcile_interrupted(RESTART_LINE)?;
+            let expected = model.iter().filter(|run| !run.status.terminal()).count();
+            let interrupted = backend.reconcile_interrupted(RESTART_LINE)?;
+            if backend.engine() == "sqlite" {
+                prop_assert_eq!(
+                    interrupted.workflow_jobs,
+                    i64::try_from(expected).expect("run count fits"),
+                    "reconcile at step {}",
+                    step
+                );
+            } else {
+                prop_assert!(
+                    interrupted.workflow_jobs >= i64::try_from(expected).expect("run count fits"),
+                    "reconcile at step {}",
+                    step
+                );
+            }
             for run in model.iter_mut().filter(|run| !run.status.terminal()) {
                 run.status = RunStatus::Failed;
                 run.finished = true;
@@ -623,8 +638,14 @@ fn both_backends_agree_on_lifecycle_transitions() {
                 Ok::<_, TestCaseError>((jobs, runs))
             })?;
 
-            prop_assert_eq!(sqlite_jobs, postgres_jobs);
-            prop_assert_eq!(sqlite_runs, postgres_runs);
+            prop_assert_eq!(sqlite_jobs.len(), postgres_jobs.len(), "job step count");
+            for (step, (sqlite, postgres)) in sqlite_jobs.iter().zip(&postgres_jobs).enumerate() {
+                prop_assert_eq!(sqlite, postgres, "job step {}", step);
+            }
+            prop_assert_eq!(sqlite_runs.len(), postgres_runs.len(), "run step count");
+            for (step, (sqlite, postgres)) in sqlite_runs.iter().zip(&postgres_runs).enumerate() {
+                prop_assert_eq!(sqlite, postgres, "run step {}", step);
+            }
             Ok(())
         })
         .expect("backend parity property");

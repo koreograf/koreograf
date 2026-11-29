@@ -32,6 +32,8 @@ pub mod mcp {
 mod portable;
 mod preflight;
 mod runner;
+#[cfg(test)]
+mod schema_prop;
 mod seed;
 mod store;
 mod tls;
