@@ -16,3 +16,6 @@ pub(crate) use service::{
 #[cfg(test)]
 #[path = "prop.rs"]
 mod prop;
+#[cfg(test)]
+#[path = "state_prop.rs"]
+mod state_prop;
