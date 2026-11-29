@@ -1,5 +1,4 @@
 use rusqlite::{params, Connection};
-use serde_json::Value;
 
 use crate::db::{Inventory, InventorySource};
 use crate::error::{ApiError, AppResult};
@@ -56,16 +55,6 @@ pub(crate) const DELETE_SOURCE: &str =
     "DELETE FROM inventory_sources WHERE id = ?1 AND inventory_id = ?2";
 
 pub(crate) const DELETE_INVENTORY: &str = "DELETE FROM inventories WHERE id = ?1 AND team_id = ?2";
-pub(crate) const SOURCE_CREDENTIALS: &str = "SELECT credential_id FROM inventory_sources
-     WHERE inventory_id = ?1 AND credential_id IS NOT NULL";
-pub(crate) const DELETE_AUTO_CREDENTIAL: &str = "DELETE FROM credentials
-     WHERE id = ?1 AND team_id = ?2 AND auto = 1
-       AND NOT EXISTS (SELECT 1 FROM inventory_sources s WHERE s.credential_id = ?1)
-       AND NOT EXISTS (SELECT 1 FROM inventories i WHERE i.credential_id = ?1)
-       AND NOT EXISTS (SELECT 1 FROM templates t WHERE t.credential_id = ?1)
-       AND NOT EXISTS (SELECT 1 FROM template_credentials tc WHERE tc.credential_id = ?1)";
-pub(crate) const JSON_REFERENCES_CREDENTIAL: &str = "SELECT graph FROM workflows WHERE team_id = ?1
-     UNION ALL SELECT parameters FROM jobs WHERE team_id = ?1";
 pub(crate) const TEMPLATES_USING_INVENTORY: &str = "SELECT name FROM templates
      WHERE inventory_id = ?1 AND team_id = ?2 ORDER BY name";
 pub(crate) const WORKFLOW_GRAPHS: &str = "SELECT name, graph FROM workflows WHERE team_id = ?1";
@@ -284,29 +273,6 @@ pub(crate) fn summary(
     }
 }
 
-fn json_references_credential(c: &Connection, team_id: &str, id: &str) -> AppResult<bool> {
-    let rows = sql::sqlite_all(c, JSON_REFERENCES_CREDENTIAL, [team_id], |row| {
-        SqlRow::get::<String>(row, 0)
-    })?;
-    for raw in rows {
-        match serde_json::from_str::<Value>(&raw) {
-            Ok(value) if json_contains_string(&value, id) => return Ok(true),
-            Ok(_) => {}
-            Err(_) => return Ok(true),
-        }
-    }
-    Ok(false)
-}
-
-fn json_contains_string(value: &Value, needle: &str) -> bool {
-    match value {
-        Value::String(text) => text == needle,
-        Value::Array(items) => items.iter().any(|item| json_contains_string(item, needle)),
-        Value::Object(map) => map.values().any(|item| json_contains_string(item, needle)),
-        _ => false,
-    }
-}
-
 pub(crate) fn templates_using_inventory(
     c: &Connection,
     inventory_id: &str,
@@ -352,18 +318,9 @@ pub(crate) fn workflow_references_inventory(graph: &str, inventory_id: &str) -> 
 
 pub(crate) fn delete_inventory(c: &mut Connection, id: &str, team_id: &str) -> AppResult<()> {
     let tx = c.transaction()?;
-    let credential_ids = sql::sqlite_all(&tx, SOURCE_CREDENTIALS, [id], |row| {
-        SqlRow::get::<String>(row, 0)
-    })?;
     let changed = tx.execute(DELETE_INVENTORY, params![id, team_id])?;
     if changed == 0 {
         return Err(ApiError::NotFound);
-    }
-    for credential_id in credential_ids {
-        if json_references_credential(&tx, team_id, &credential_id)? {
-            continue;
-        }
-        tx.execute(DELETE_AUTO_CREDENTIAL, params![credential_id, team_id])?;
     }
     tx.commit()?;
     Ok(())
@@ -452,26 +409,4 @@ where
         )
         .await?;
     Ok(())
-}
-
-pub(crate) async fn postgres_json_references_credential<C>(
-    client: &C,
-    team_id: &str,
-    credential_id: &str,
-) -> AppResult<bool>
-where
-    C: deadpool_postgres::GenericClient,
-{
-    let rows = client
-        .query(&sql::postgres(JSON_REFERENCES_CREDENTIAL), &[&team_id])
-        .await?;
-    for row in rows {
-        let raw: String = row.get(0);
-        match serde_json::from_str::<Value>(&raw) {
-            Ok(value) if json_contains_string(&value, credential_id) => return Ok(true),
-            Ok(_) => {}
-            Err(_) => return Ok(true),
-        }
-    }
-    Ok(false)
 }

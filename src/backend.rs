@@ -3148,13 +3148,6 @@ impl Backend for PostgresBackend {
     fn delete_inventory(&self, id: &str, team_id: &str) -> AppResult<()> {
         self.with_client(|mut client| async move {
             let transaction = client.transaction().await?;
-            let rows = transaction
-                .query(
-                    &store::sql::postgres(inventories::store::SOURCE_CREDENTIALS),
-                    &[&id],
-                )
-                .await?;
-            let credential_ids: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
             let changed = transaction
                 .execute(
                     &store::sql::postgres(inventories::store::DELETE_INVENTORY),
@@ -3163,23 +3156,6 @@ impl Backend for PostgresBackend {
                 .await?;
             if changed == 0 {
                 return Err(ApiError::NotFound);
-            }
-            for credential_id in credential_ids {
-                if inventories::store::postgres_json_references_credential(
-                    &transaction,
-                    team_id,
-                    &credential_id,
-                )
-                .await?
-                {
-                    continue;
-                }
-                transaction
-                    .execute(
-                        &store::sql::postgres(inventories::store::DELETE_AUTO_CREDENTIAL),
-                        &[&credential_id, &team_id],
-                    )
-                    .await?;
             }
             transaction.commit().await?;
             Ok(())
