@@ -1494,6 +1494,29 @@ function stHost(host, key, state) {
 const TASK_HOST_PAGE = 50;
 const DETAIL_CACHE = 8;
 
+function markOutputRendered(state, box) {
+  if (state.rendered || state.view !== "structured") return;
+  state.rendered = true;
+  if (state.startedAt) box.dataset.renderMs = String(Math.max(0, Math.round(performance.now() - state.startedAt)));
+}
+
+function scheduleOutputFrame(state, draw) {
+  if (state.frame) return;
+  const run = () => draw();
+  state.frame = window.requestAnimationFrame ? window.requestAnimationFrame(run) : window.setTimeout(run, 16);
+}
+
+function bindOutputViewSwitch(switchBox, state, applyView) {
+  switchBox.querySelectorAll("[data-output-view]").forEach((button) => {
+    button.addEventListener("click", () => {
+      state.view = button.dataset.outputView === "raw" ? "raw" : "structured";
+      state.explicit = true;
+      rememberOutputView(state.view);
+      applyView();
+    });
+  });
+}
+
 function bindStructuredOutput(job, startedAt) {
   const switchBox = document.querySelector("#output-view");
   const box = document.querySelector("#structured-output");
@@ -1568,7 +1591,7 @@ function bindStructuredOutput(job, startedAt) {
   state.tree = buildAnsibleTree(state.events);
   state.view = state.tree.plays.length ? outputViewPreference() : "raw";
   if (state.view === "structured") state.explicit = true;
-  if (log) logState(log).onRecap = () => schedule();
+  if (log) logState(log).onRecap = () => scheduleOutputFrame(state, draw);
 
   const recapRows = () => {
     const rawRows = log ? [...logState(log).recap.values()] : [];
@@ -1853,26 +1876,10 @@ function bindStructuredOutput(job, startedAt) {
     renderHints(rows);
     box.dataset.hostTotal = String(total);
     box.dataset.recapComplete = String(state.stats.parts === 0 || state.stats.complete);
-    if (!state.rendered && state.view === "structured") {
-      state.rendered = true;
-      if (state.startedAt) box.dataset.renderMs = String(Math.max(0, Math.round(performance.now() - state.startedAt)));
-    }
+    markOutputRendered(state, box);
   };
 
-  const schedule = () => {
-    if (state.frame) return;
-    const run = () => draw();
-    state.frame = window.requestAnimationFrame ? window.requestAnimationFrame(run) : window.setTimeout(run, 16);
-  };
-
-  switchBox.querySelectorAll("[data-output-view]").forEach((button) => {
-    button.addEventListener("click", () => {
-      state.view = button.dataset.outputView === "raw" ? "raw" : "structured";
-      state.explicit = true;
-      rememberOutputView(state.view);
-      applyView();
-    });
-  });
+  bindOutputViewSwitch(switchBox, state, applyView);
   recapCounts.addEventListener("click", (event) => {
     const button = event.target.closest("[data-st-count]");
     if (!button || button.disabled) return;
@@ -1979,7 +1986,7 @@ function bindStructuredOutput(job, startedAt) {
     }
     if (!available) state.view = "raw";
     applyView();
-    schedule();
+    scheduleOutputFrame(state, draw);
   };
   applyView();
   refresh();
@@ -2123,26 +2130,10 @@ function bindTofuOutput(job, startedAt) {
     box.dataset.summaryAdd = String(counts.add);
     box.dataset.summaryChange = String(counts.change);
     box.dataset.summaryRemove = String(counts.remove);
-    if (!state.rendered && state.view === "structured") {
-      state.rendered = true;
-      if (state.startedAt) box.dataset.renderMs = String(Math.max(0, Math.round(performance.now() - state.startedAt)));
-    }
+    markOutputRendered(state, box);
   };
 
-  const schedule = () => {
-    if (state.frame) return;
-    const run = () => draw();
-    state.frame = window.requestAnimationFrame ? window.requestAnimationFrame(run) : window.setTimeout(run, 16);
-  };
-
-  switchBox.querySelectorAll("[data-output-view]").forEach((button) => {
-    button.addEventListener("click", () => {
-      state.view = button.dataset.outputView === "raw" ? "raw" : "structured";
-      state.explicit = true;
-      rememberOutputView(state.view);
-      applyView();
-    });
-  });
+  bindOutputViewSwitch(switchBox, state, applyView);
 
   const refresh = () => {
     state.model = buildTofuModel(state.events);
@@ -2151,7 +2142,7 @@ function bindTofuOutput(job, startedAt) {
     }
     if (!available()) state.view = "raw";
     applyView();
-    schedule();
+    scheduleOutputFrame(state, draw);
   };
 
   applyView();

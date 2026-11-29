@@ -209,6 +209,25 @@ function inputText(form, name) {
   return field && "value" in field ? field.value.trim() : "";
 }
 
+const CREDENTIAL_FIELD_NAMES = {
+  ssh: ["username", "password", "private_key", "passphrase", "become_method", "become_username", "become_password"],
+  vault: ["password", "vault_id"],
+  scm: ["username", "password", "private_key", "passphrase"],
+  net: ["username", "password", "private_key", "authorize_password"],
+  aws: ["access_key", "secret_key", "security_token"],
+  azure: ["subscription_id", "client_id", "secret", "tenant"],
+  gce: ["service_account"],
+  vmware: ["host", "username", "password"],
+  openstack: ["auth_url", "username", "password", "project", "domain"],
+  registry: ["host", "username", "password"],
+  github: ["token"],
+  gitlab: ["token"],
+  galaxy: ["url", "token"],
+  kubernetes: ["host", "token"],
+  insights: ["username", "password"],
+  netbox: ["token", "url"],
+};
+
 export function credentialSecret(form) {
   const kind = form.kind.value;
   if (kind === "env") {
@@ -222,26 +241,8 @@ export function credentialSecret(form) {
     });
     return secret;
   }
-  const names = {
-    ssh: ["username", "password", "private_key", "passphrase", "become_method", "become_username", "become_password"],
-    vault: ["password", "vault_id"],
-    scm: ["username", "password", "private_key", "passphrase"],
-    net: ["username", "password", "private_key", "authorize_password"],
-    aws: ["access_key", "secret_key", "security_token"],
-    azure: ["subscription_id", "client_id", "secret", "tenant"],
-    gce: ["service_account"],
-    vmware: ["host", "username", "password"],
-    openstack: ["auth_url", "username", "password", "project", "domain"],
-    registry: ["host", "username", "password"],
-    github: ["token"],
-    gitlab: ["token"],
-    galaxy: ["url", "token"],
-    kubernetes: ["host", "token"],
-    insights: ["username", "password"],
-    netbox: ["token", "url"],
-  };
   const secret = {};
-  (names[kind] || []).forEach((name) => {
+  (CREDENTIAL_FIELD_NAMES[kind] || []).forEach((name) => {
     const value = inputText(form, name);
     if (value) secret[name] = value;
   });
@@ -367,25 +368,8 @@ export function credentialUpdateBody(form, kind) {
   }
   const secret = {};
   const hidden = new Set(SECRET_FIELD_NAMES[kind] || []);
-  const names = {
-    ssh: ["username", "password", "private_key", "passphrase", "become_method", "become_username", "become_password"],
-    vault: ["password", "vault_id"],
-    scm: ["username", "password", "private_key", "passphrase"],
-    net: ["username", "password", "private_key", "authorize_password"],
-    aws: ["access_key", "secret_key", "security_token"],
-    azure: ["subscription_id", "client_id", "secret", "tenant"],
-    gce: ["service_account"],
-    vmware: ["host", "username", "password"],
-    openstack: ["auth_url", "username", "password", "project", "domain"],
-    registry: ["host", "username", "password"],
-    github: ["token"],
-    gitlab: ["token"],
-    galaxy: ["url", "token"],
-    kubernetes: ["host", "token"],
-    insights: ["username", "password"],
-    netbox: ["url", "token"],
-  };
-  (names[kind] || []).forEach((name) => {
+  const names = kind === "netbox" ? ["url", "token"] : CREDENTIAL_FIELD_NAMES[kind] || [];
+  names.forEach((name) => {
     const field = form.elements[name];
     if (!field || !("value" in field)) return;
     const value = field.value.trim();
