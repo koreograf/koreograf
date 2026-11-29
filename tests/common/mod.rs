@@ -213,6 +213,20 @@ impl TestApp {
         }
     }
 
+    pub async fn try_execute_sql(&self, sql: &str) -> Result<(), String> {
+        match &self.database_url {
+            Some(url) => postgres_client(url)
+                .await
+                .batch_execute(sql)
+                .await
+                .map_err(|err| err.to_string()),
+            None => {
+                let conn = self.state.db().expect("sqlite");
+                conn.execute_batch(sql).map_err(|err| err.to_string())
+            }
+        }
+    }
+
     pub async fn sql_i64(&self, sql: &str) -> i64 {
         match &self.database_url {
             Some(url) => postgres_client(url)

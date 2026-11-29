@@ -12,6 +12,7 @@ mod common;
 mod concurrency;
 mod credentials;
 mod hooks;
+mod invariants;
 mod inventories;
 mod jobs;
 mod projects;

@@ -216,7 +216,7 @@ proptest! {
 
     #[test]
     fn prune_removes_only_old_finished_job_events(
-        specs in vec((0u8..5, 0u8..40, 0u8..8, any::<bool>()), 0..10),
+        specs in vec((0u8..5, 0u8..40, 0u8..8), 0..10),
         limit in 1i64..5,
         cutoff_days in 1u64..30,
     ) {
@@ -226,29 +226,19 @@ proptest! {
         let prefix = job_id();
         let cutoff = crate::db::minus_days(cutoff_days).expect("cutoff");
         let mut expected: BTreeMap<String, (usize, bool)> = BTreeMap::new();
-        for (index, (status, age, events, finished)) in specs.iter().enumerate() {
+        for (index, (status, age, events)) in specs.iter().enumerate() {
             let id = format!("{prefix}-{index}");
             let created = crate::db::minus_days(u64::from(*age)).expect("created");
-            let finished_at = (*finished).then_some(created.as_str());
-            insert_job(
-                &conn,
-                &id,
-                STATUSES[usize::from(*status) % STATUSES.len()],
-                &created,
-                finished_at,
-            );
+            let status = STATUSES[usize::from(*status) % STATUSES.len()];
+            let finished = matches!(status, "successful" | "failed" | "canceled");
+            let finished_at = finished.then_some(created.as_str());
+            insert_job(&conn, &id, status, &created, finished_at);
             for line in 0..*events {
                 store::insert_event(&conn, &id, "stdout", &format!("line-{line}"))
                     .expect("event");
             }
             let old = u64::from(*age) > cutoff_days;
-            let removed = *finished
-                && old
-                && matches!(
-                    STATUSES[usize::from(*status) % STATUSES.len()],
-                    "successful" | "failed" | "canceled"
-                )
-                && *events > 0;
+            let removed = finished && old && *events > 0;
             expected.insert(id, (usize::from(*events), removed));
         }
 

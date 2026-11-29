@@ -195,7 +195,7 @@ async fn host_history_is_team_scoped() {
                 "admin",
                 "manual",
                 Option::<String>::None,
-                Option::<String>::None,
+                Some("2026-01-01T00:00:00Z"),
                 "2026-01-01T00:00:00Z",
                 "{}",
                 "[]"

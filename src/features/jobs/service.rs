@@ -1455,7 +1455,7 @@ fn stop_waiting(state: &Shared, wf_job_id: &str, reason: Option<&str>) -> AppRes
     Ok(())
 }
 
-fn settle(state: &Shared, wf_job_id: &str, status: &str) -> AppResult<()> {
+pub(crate) fn settle(state: &Shared, wf_job_id: &str, status: &str) -> AppResult<()> {
     state.store().set_workflow_status(wf_job_id, status, true)?;
     Ok(())
 }
