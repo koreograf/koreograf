@@ -719,14 +719,16 @@ pub(crate) fn reconcile_interrupted(c: &mut Connection, line: &str) -> AppResult
     let job_ids: Vec<String> =
         sql::sqlite_all(&tx, INTERRUPTED_JOBS, [], |row| SqlRow::get(row, 0))?;
     for id in &job_ids {
-        tx.execute(RECONCILE_JOB, params![id, &now])?;
+        let changed = tx.execute(RECONCILE_JOB, params![id, &now])?;
+        debug_assert_eq!(changed, 1);
         insert_event(&tx, id, "system", line)?;
     }
     let workflow_ids: Vec<String> = sql::sqlite_all(&tx, INTERRUPTED_WORKFLOW_JOBS, [], |row| {
         SqlRow::get(row, 0)
     })?;
     for id in &workflow_ids {
-        tx.execute(RECONCILE_WORKFLOW_JOB, params![id, &now])?;
+        let changed = tx.execute(RECONCILE_WORKFLOW_JOB, params![id, &now])?;
+        debug_assert_eq!(changed, 1);
         tx.execute(RECONCILE_WORKFLOW_NODES, params![id])?;
     }
     tx.commit()?;

@@ -111,6 +111,11 @@ async fn seed_finished_job(
         .replace('\'', "''");
     let parameters = parameters.to_string().replace('\'', "''");
     let failed = failed_hosts.to_string().replace('\'', "''");
+    let finished = if matches!(status, "successful" | "failed" | "canceled") {
+        "'2026-01-01T00:01:00Z'"
+    } else {
+        "NULL"
+    };
     harness
         .execute_sql(&format!(
             "INSERT INTO jobs (
@@ -118,7 +123,7 @@ async fn seed_finished_job(
                 trigger, started_at, finished_at, created_at, parameters, failed_hosts
              ) VALUES (
                 '{id}', '{team}', {template}, 'Seed', '{tool}', '{status}', '{extra}',
-                'admin', 'manual', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z',
+                'admin', 'manual', '2026-01-01T00:00:00Z', {finished},
                 '2026-01-01T00:00:00Z', '{parameters}', '{failed}'
              )"
         ))
@@ -2216,8 +2221,9 @@ async fn job_list_pages_searches_filters_and_reloads_the_hash() {
             let created = format!("2026-02-01T00:{index:02}:00Z");
             db.execute(
                 "INSERT INTO jobs (
-                    id, team_id, name, tool, status, extra_vars, launched_by, trigger, created_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, '{}', 'admin', ?6, ?7)",
+                    id, team_id, name, tool, status, extra_vars, launched_by, trigger,
+                    created_at, finished_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, '{}', 'admin', ?6, ?7, ?7)",
                 (
                     id.as_str(),
                     team.as_str(),

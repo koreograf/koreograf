@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::error::{ApiError, AppResult};
 
-pub(crate) const SCHEMA_VERSION: u32 = 17;
+pub(crate) const SCHEMA_VERSION: u32 = 18;
 const BASELINE_VERSION: u32 = 1;
 
 /// A session row moves its last-seen time at most once per interval, so a
@@ -130,6 +130,11 @@ pub(crate) const SQLITE_MIGRATIONS: &[Migration] = &[
         name: "0017_job_finish_indexes",
         sql: include_str!("../migrations/sqlite/0017_job_finish_indexes.sql"),
     },
+    Migration {
+        version: 18,
+        name: "0018_state_invariants",
+        sql: include_str!("../migrations/sqlite/0018_state_invariants.sql"),
+    },
 ];
 
 pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -217,6 +222,11 @@ pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 17,
         name: "0017_job_finish_indexes",
         sql: include_str!("../migrations/postgres/0017_job_finish_indexes.sql"),
+    },
+    Migration {
+        version: 18,
+        name: "0018_state_invariants",
+        sql: include_str!("../migrations/postgres/0018_state_invariants.sql"),
     },
 ];
 
@@ -940,7 +950,7 @@ mod tests {
             launched_by: "tester".into(),
             trigger: "manual".into(),
             started_at: None,
-            finished_at: None,
+            finished_at: Some(created_at.to_string()),
             created_at: created_at.to_string(),
             parameters: "{}".into(),
             failed_hosts: "[]".into(),
@@ -977,6 +987,9 @@ mod tests {
             job.status = statuses[index % statuses.len()].into();
             job.trigger = triggers[index % triggers.len()].into();
             job.template_id = Some(if index % 2 == 0 { "tpl-a" } else { "tpl-b" }.into());
+            if matches!(job.status.as_str(), "pending" | "running") {
+                job.finished_at = None;
+            }
             insert_job(&conn, &job).unwrap();
         }
         let mut foreign = sample_job("foreign", "other-team", "Deploy 99", "2026-01-01T00:59:00Z");
@@ -1366,7 +1379,8 @@ mod tests {
         conn.execute("ALTER TABLE templates DROP COLUMN group_id", [])
             .unwrap();
         conn.execute_batch(
-            "CREATE TABLE template_group_members (
+            "DROP INDEX IF EXISTS idx_template_groups_team_position;
+             CREATE TABLE template_group_members (
                 template_id TEXT NOT NULL REFERENCES templates(id) ON DELETE CASCADE,
                 group_id TEXT NOT NULL REFERENCES template_groups(id) ON DELETE CASCADE,
                 PRIMARY KEY (template_id, group_id)
@@ -1415,6 +1429,83 @@ mod tests {
             )
             .unwrap();
         assert_eq!(members, 0);
+    }
+
+    #[test]
+    fn the_invariants_migration_repairs_old_rows() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(META_TABLE).unwrap();
+        apply_sqlite_migrations(&conn, &SQLITE_MIGRATIONS[..17]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO teams (id, name, description, created_at)
+             VALUES ('old-team', 'Old team', '', '2020-01-01T00:00:00Z');
+             INSERT INTO template_groups (id, team_id, name, position) VALUES
+                ('late', 'old-team', 'Late', 5),
+                ('tie', 'old-team', 'Tie', 5),
+                ('early', 'old-team', 'Early', 0);
+             INSERT INTO jobs (
+                id, team_id, name, tool, status, launched_by, trigger, created_at, finished_at
+             ) VALUES
+                ('old-bogus', 'old-team', 'Bogus', 'shell', 'weird', 'admin', 'manual',
+                 '2020-01-01T00:00:00Z', NULL),
+                ('old-terminal', 'old-team', 'Terminal', 'shell', 'successful', 'admin',
+                 'manual', '2020-01-02T00:00:00Z', NULL),
+                ('old-open', 'old-team', 'Open', 'shell', 'pending', 'admin', 'manual',
+                 '2020-01-03T00:00:00Z', '2020-01-03T00:01:00Z');
+             INSERT INTO workflow_jobs (
+                id, workflow_id, team_id, name, status, extra_vars, launched_by, trigger,
+                created_at, finished_at
+             ) VALUES
+                ('old-run-bogus', NULL, 'old-team', 'Bogus', 'weird', '{}', 'admin',
+                 'manual', '2020-01-01T00:00:00Z', NULL),
+                ('old-run-terminal', NULL, 'old-team', 'Terminal', 'failed', '{}', 'admin',
+                 'manual', '2020-01-02T00:00:00Z', NULL),
+                ('old-run-open', NULL, 'old-team', 'Open', 'running', '{}', 'admin',
+                 'manual', '2020-01-03T00:00:00Z', '2020-01-03T00:01:00Z');
+             INSERT INTO workflow_nodes (workflow_job_id, node_id, phase, job_id)
+             VALUES ('old-run-bogus', 'node', 'weird', NULL);",
+        )
+        .unwrap();
+        apply_sqlite_migrations(&conn, SQLITE_MIGRATIONS).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
+        let value =
+            |sql: &str| -> Option<String> { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(
+            value("SELECT status FROM jobs WHERE id = 'old-bogus'").as_deref(),
+            Some("failed")
+        );
+        assert!(value("SELECT finished_at FROM jobs WHERE id = 'old-bogus'").is_some());
+        assert_eq!(
+            value("SELECT finished_at FROM jobs WHERE id = 'old-terminal'").as_deref(),
+            Some("2020-01-02T00:00:00Z")
+        );
+        assert!(value("SELECT finished_at FROM jobs WHERE id = 'old-open'").is_none());
+        assert_eq!(
+            value("SELECT status FROM workflow_jobs WHERE id = 'old-run-bogus'").as_deref(),
+            Some("failed")
+        );
+        assert!(
+            value("SELECT finished_at FROM workflow_jobs WHERE id = 'old-run-bogus'").is_some()
+        );
+        assert_eq!(
+            value("SELECT finished_at FROM workflow_jobs WHERE id = 'old-run-terminal'").as_deref(),
+            Some("2020-01-02T00:00:00Z")
+        );
+        assert!(value("SELECT finished_at FROM workflow_jobs WHERE id = 'old-run-open'").is_none());
+        assert_eq!(
+            value("SELECT phase FROM workflow_nodes WHERE node_id = 'node'").as_deref(),
+            Some("skipped")
+        );
+        let positions: Vec<i64> = conn
+            .prepare(
+                "SELECT position FROM template_groups WHERE team_id = 'old-team' ORDER BY position",
+            )
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .collect();
+        assert_eq!(positions, vec![0, 1, 2]);
     }
 
     #[test]

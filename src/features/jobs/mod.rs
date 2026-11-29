@@ -13,6 +13,9 @@ pub(crate) use service::{
     prune_finished_job_logs, relaunch, relaunch_workflow, spawn_log_retention, sync_project,
 };
 
+#[cfg(feature = "test-helpers")]
+pub(crate) use service::settle;
+
 #[cfg(test)]
 #[path = "prop.rs"]
 mod prop;

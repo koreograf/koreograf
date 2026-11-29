@@ -336,6 +336,8 @@ pub(crate) const INSERT_TEMPLATE_GROUP: &str =
     "INSERT INTO template_groups (id, team_id, name, position) VALUES (?1, ?2, ?3, ?4)";
 pub(crate) const UPDATE_TEMPLATE_GROUP: &str =
     "UPDATE template_groups SET name = ?3, position = ?4 WHERE id = ?1 AND team_id = ?2";
+pub(crate) const UPDATE_TEMPLATE_GROUP_POSITION: &str =
+    "UPDATE template_groups SET position = ?3 WHERE id = ?1 AND team_id = ?2";
 pub(crate) const LIST_TEMPLATE_GROUPS: &str =
     "SELECT id, team_id, name, position FROM template_groups WHERE team_id = ?1
      ORDER BY position, name";
@@ -513,27 +515,74 @@ pub(crate) fn save_template_credentials(
 }
 
 pub(crate) fn insert_template_group(c: &Connection, item: &TemplateGroup) -> AppResult<()> {
-    c.execute(
-        INSERT_TEMPLATE_GROUP,
-        params![
-            item.id,
-            item.team_id,
-            item.name,
-            template_group_position(item.position)?
-        ],
-    )?;
+    let position = template_group_position(item.position)?;
+    let insert = |c: &Connection| -> AppResult<()> {
+        c.execute(
+            INSERT_TEMPLATE_GROUP,
+            params![item.id, item.team_id, item.name, position],
+        )?;
+        Ok(())
+    };
+    if c.is_autocommit() {
+        let tx = c.unchecked_transaction()?;
+        displace_template_group(&tx, &item.team_id, i64::from(position))?;
+        insert(&tx)?;
+        tx.commit()?;
+    } else {
+        displace_template_group(c, &item.team_id, i64::from(position))?;
+        insert(c)?;
+    }
+    Ok(())
+}
+
+fn free_template_group_position(c: &Connection, team_id: &str) -> AppResult<i32> {
+    let used: HashSet<i64> = list_template_groups(c, team_id)?
+        .iter()
+        .map(|group| group.position)
+        .collect();
+    let mut candidate = 0i64;
+    while used.contains(&candidate) {
+        candidate = candidate.saturating_add(1);
+    }
+    template_group_position(candidate)
+}
+
+fn displace_template_group(c: &Connection, team_id: &str, position: i64) -> AppResult<()> {
+    if let Some(group) = list_template_groups(c, team_id)?
+        .into_iter()
+        .find(|group| group.position == position)
+    {
+        let free = free_template_group_position(c, team_id)?;
+        c.execute(
+            UPDATE_TEMPLATE_GROUP_POSITION,
+            params![group.id, group.team_id, free],
+        )?;
+    }
     Ok(())
 }
 
 pub(crate) fn update_template_group(c: &Connection, item: &TemplateGroup) -> AppResult<()> {
     let position = template_group_position(item.position)?;
-    let changed = c.execute(
+    let existing = template_group(c, &item.id)?.ok_or(ApiError::NotFound)?;
+    if existing.team_id != item.team_id {
+        return Err(ApiError::NotFound);
+    }
+    let tx = c.unchecked_transaction()?;
+    if existing.position != i64::from(position) {
+        tx.execute(
+            UPDATE_TEMPLATE_GROUP_POSITION,
+            params![item.id, item.team_id, -1i32],
+        )?;
+        displace_template_group(&tx, &item.team_id, i64::from(position))?;
+    }
+    let changed = tx.execute(
         UPDATE_TEMPLATE_GROUP,
         params![item.id, item.team_id, item.name, position],
     )?;
     if changed == 0 {
         return Err(ApiError::NotFound);
     }
+    tx.commit()?;
     Ok(())
 }
 
@@ -582,7 +631,11 @@ pub(crate) fn replace_template_groups(
         if let Some(id) = item.id.as_deref() {
             if existing_ids.contains(id) {
                 let temp = format!("__koreograf_tmp_{index}_{}", Uuid::new_v4());
-                c.execute(UPDATE_TEMPLATE_GROUP, params![id, team_id, temp, 0])?;
+                let temp_position = -i32::try_from(index).unwrap_or(i32::MAX) - 1;
+                c.execute(
+                    UPDATE_TEMPLATE_GROUP,
+                    params![id, team_id, temp, temp_position],
+                )?;
             }
         }
     }
@@ -609,7 +662,11 @@ pub(crate) fn replace_template_groups(
         }
         position += 1;
     }
-    list_template_groups(c, team_id)
+    let groups = list_template_groups(c, team_id)?;
+    debug_assert!(groups.iter().enumerate().all(|(index, group)| {
+        i64::try_from(index).is_ok_and(|position| position == group.position)
+    }));
+    Ok(groups)
 }
 
 pub(crate) fn row_template_group<R: SqlRow>(row: &R) -> AppResult<TemplateGroup> {

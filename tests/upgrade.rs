@@ -15,6 +15,32 @@ const ALPHA12: &str = "alpha12";
 const ALPHA15: &str = "alpha15";
 /// The schema version the released `0.1.0-alpha.15` image wrote.
 const ALPHA15_SCHEMA_VERSION: u32 = 10;
+const PREVIOUS_SCHEMA_VERSION: u32 = 17;
+
+fn previous_migrations(backend: &str) -> Vec<String> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("migrations")
+        .join(backend);
+    let mut files: Vec<(u32, PathBuf)> = fs::read_dir(&dir)
+        .expect("migration directory")
+        .map(|entry| {
+            let path = entry.expect("migration entry").path();
+            let version = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| name.get(..4))
+                .and_then(|version| version.parse::<u32>().ok())
+                .unwrap_or(u32::MAX);
+            (version, path)
+        })
+        .filter(|(version, _)| *version <= PREVIOUS_SCHEMA_VERSION)
+        .collect();
+    files.sort_by_key(|(version, _)| *version);
+    files
+        .into_iter()
+        .map(|(_, path)| fs::read_to_string(path).expect("migration file"))
+        .collect()
+}
 
 fn fixture(release: &str, name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -837,6 +863,127 @@ async fn the_alpha_15_postgres_fixture_upgrades_and_keeps_its_rows() {
         .get(0);
     assert_eq!(version, latest.to_string());
     assert_alpha_15_postgres_rows(&client).await;
+
+    drop(client);
+    drop(state);
+    drop_database(&url, &name).await;
+    let _ = fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn the_previous_release_sqlite_database_upgrades_to_the_invariants() {
+    let dir = temp_dir("upgrade-previous-sqlite");
+    {
+        let conn = rusqlite::Connection::open(dir.join("koreograf.db")).expect("previous sqlite");
+        for sql in previous_migrations("sqlite") {
+            conn.execute_batch(&sql).expect("previous migration");
+        }
+        conn.pragma_update(None, "user_version", PREVIOUS_SCHEMA_VERSION)
+            .expect("previous schema version");
+        conn.execute_batch(
+            "INSERT INTO teams (id, name, description, created_at)
+             VALUES ('previous-team', 'Previous team', '', '2020-01-01T00:00:00Z');
+             INSERT INTO jobs (
+                id, team_id, name, tool, status, launched_by, trigger, created_at, finished_at
+             ) VALUES (
+                'previous-job', 'previous-team', 'Previous job', 'shell', 'successful', 'admin',
+                'manual', '2020-01-01T00:00:00Z', '2020-01-01T00:01:00Z'
+             );",
+        )
+        .expect("previous rows");
+    }
+
+    let state = koreograf::boot(config(&dir, &options())).expect("upgrade boot");
+    {
+        let conn = state.db().expect("database");
+        let version: u32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("schema version");
+        assert_eq!(version, PREVIOUS_SCHEMA_VERSION + 1);
+        let job: String = conn
+            .query_row(
+                "SELECT name FROM jobs WHERE id = 'previous-job'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("previous job");
+        assert_eq!(job, "Previous job");
+        assert!(
+            conn.execute(
+                "UPDATE jobs SET status = 'bogus' WHERE id = 'previous-job'",
+                []
+            )
+            .is_err(),
+            "the upgraded database accepted an unknown status"
+        );
+    }
+    drop(state);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_previous_release_postgres_database_upgrades_to_the_invariants() {
+    let Some(url) = postgres_test_url() else {
+        return;
+    };
+    let _guard = postgres_guard().await;
+    let name = postgres_database_name("upgrade-previous");
+    let target = create_database(&url, &name).await;
+
+    let client = postgres_client(&target).await;
+    for sql in previous_migrations("postgres") {
+        client
+            .batch_execute(&sql)
+            .await
+            .expect("previous migration");
+    }
+    client
+        .batch_execute(&format!(
+            "INSERT INTO schema_meta (key, value) VALUES
+                ('schema_version', '{PREVIOUS_SCHEMA_VERSION}');
+             INSERT INTO teams (id, name, description, created_at)
+             VALUES ('previous-team', 'Previous team', '', '2020-01-01T00:00:00Z');
+             INSERT INTO jobs (
+                id, team_id, name, tool, status, launched_by, trigger, created_at, finished_at
+             ) VALUES (
+                'previous-job', 'previous-team', 'Previous job', 'shell', 'successful', 'admin',
+                'manual', '2020-01-01T00:00:00Z', '2020-01-01T00:01:00Z'
+             );"
+        ))
+        .await
+        .expect("previous rows");
+    drop(client);
+
+    let data_dir = temp_dir("upgrade-previous-postgres");
+    let state = koreograf::boot_with(
+        config(&data_dir, &options()),
+        koreograf::parse_database_config(&target, None, None).expect("database config"),
+    )
+    .expect("upgrade boot");
+
+    let client = postgres_client(&target).await;
+    let version: String = client
+        .query_one(
+            "SELECT value FROM schema_meta WHERE key = 'schema_version'",
+            &[],
+        )
+        .await
+        .expect("schema version")
+        .get(0);
+    assert_eq!(version, (PREVIOUS_SCHEMA_VERSION + 1).to_string());
+    let job: String = client
+        .query_one("SELECT name FROM jobs WHERE id = 'previous-job'", &[])
+        .await
+        .expect("previous job")
+        .get(0);
+    assert_eq!(job, "Previous job");
+    assert!(
+        client
+            .batch_execute("UPDATE jobs SET status = 'bogus' WHERE id = 'previous-job'")
+            .await
+            .is_err(),
+        "the upgraded database accepted an unknown status"
+    );
 
     drop(client);
     drop(state);

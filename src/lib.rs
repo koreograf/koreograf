@@ -60,6 +60,16 @@ pub use features::credentials::{askpass, askpass_kind, git_ssh, git_ssh_requeste
 pub use features::operations::{db_migrate, db_migrate_requested, DATABASE_CHECK_IDS};
 pub use health::{healthcheck, healthcheck_requested};
 
+#[cfg(feature = "test-helpers")]
+pub fn cancel_workflow_for_test(state: &Shared, id: &str) -> Result<(), ApiError> {
+    crate::features::jobs::cancel_workflow(state, id)
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn settle_workflow_for_test(state: &Shared, id: &str, status: &str) -> Result<(), ApiError> {
+    crate::features::jobs::settle(state, id, status)
+}
+
 #[doc(hidden)]
 pub async fn run_schedule_pass(state: &Shared) -> anyhow::Result<()> {
     features::schedules::run_pass(state)

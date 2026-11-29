@@ -234,8 +234,30 @@ async fn relaunch_copies_parameters_and_limits_failed_hosts() {
         let db = state.db().expect("db");
         db.execute("UPDATE jobs SET tool = 'shell' WHERE id = 'src-failed'", [])
             .expect("tool");
+    }
+    for status in ["pending", "running"] {
+        {
+            let db = state.db().expect("db");
+            db.execute(
+                "UPDATE jobs SET status = ?1, finished_at = NULL WHERE id = ?2",
+                (status, &copy),
+            )
+            .expect("status");
+        }
+        let running =
+            relaunch(&state, &copy, "admin", RelaunchOverrides::default()).expect_err("unfinished");
+        assert!(
+            running
+                .to_string()
+                .contains("only_a_failed_or_canceled_job_can_be_relaunched"),
+            "{status}: {running}"
+        );
+    }
+    {
+        let db = state.db().expect("db");
         db.execute(
-            "UPDATE jobs SET status = 'successful' WHERE id = ?1",
+            "UPDATE jobs SET status = 'successful', finished_at = '2026-01-01T00:00:00Z'
+             WHERE id = ?1",
             [&copy],
         )
         .expect("status");
@@ -260,21 +282,6 @@ async fn relaunch_copies_parameters_and_limits_failed_hosts() {
             .expect("job");
         assert_eq!(job.trigger, "relaunch");
         assert_eq!(db::json_object(&job.parameters)["source_job_id"], copy);
-    }
-    for status in ["pending", "running"] {
-        {
-            let db = state.db().expect("db");
-            db.execute("UPDATE jobs SET status = ?1 WHERE id = ?2", (status, &copy))
-                .expect("status");
-        }
-        let running =
-            relaunch(&state, &copy, "admin", RelaunchOverrides::default()).expect_err("unfinished");
-        assert!(
-            running
-                .to_string()
-                .contains("only_a_failed_or_canceled_job_can_be_relaunched"),
-            "{status}: {running}"
-        );
     }
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -391,10 +398,29 @@ async fn relaunch_accepts_a_canceled_job_and_keeps_the_failed_host_limit() {
         assert_eq!(params["spec"]["tags"], "heal");
         assert!(params["spec"].get("limit").is_none());
     }
+    for status in ["pending", "running"] {
+        {
+            let db = state.db().expect("db");
+            db.execute(
+                "UPDATE jobs SET status = ?1, finished_at = NULL WHERE id = ?2",
+                (status, &copy),
+            )
+            .expect("status");
+        }
+        let rejected =
+            relaunch(&state, &copy, "admin", RelaunchOverrides::default()).expect_err(status);
+        assert!(
+            rejected
+                .to_string()
+                .contains("only_a_failed_or_canceled_job_can_be_relaunched"),
+            "{status}: {rejected}"
+        );
+    }
     {
         let db = state.db().expect("db");
         db.execute(
-            "UPDATE jobs SET status = 'successful' WHERE id = ?1",
+            "UPDATE jobs SET status = 'successful', finished_at = '2026-01-01T00:00:00Z'
+             WHERE id = ?1",
             [&copy],
         )
         .expect("status");
@@ -408,21 +434,6 @@ async fn relaunch_accepts_a_canceled_job_and_keeps_the_failed_host_limit() {
             .expect("job");
         assert_eq!(job.trigger, "relaunch");
         assert_eq!(db::json_object(&job.parameters)["source_job_id"], copy);
-    }
-    for status in ["pending", "running"] {
-        {
-            let db = state.db().expect("db");
-            db.execute("UPDATE jobs SET status = ?1 WHERE id = ?2", (status, &copy))
-                .expect("status");
-        }
-        let rejected =
-            relaunch(&state, &copy, "admin", RelaunchOverrides::default()).expect_err(status);
-        assert!(
-            rejected
-                .to_string()
-                .contains("only_a_failed_or_canceled_job_can_be_relaunched"),
-            "{status}: {rejected}"
-        );
     }
     let limited = relaunch(
         &state,

@@ -6,7 +6,10 @@ use tokio_postgres::Client;
 use crate::config::{parse_database_config, DatabaseConfig, PostgresConfig};
 use crate::db;
 
-const KNOWN_INDEX_DIFFERENCE: &str = "idx_users_username_nocase";
+const KNOWN_INDEX_DIFFERENCES: &[&str] = &[
+    "idx_users_username_nocase",
+    "idx_template_groups_team_position",
+];
 
 #[derive(Debug, PartialEq, Eq)]
 struct Schema {
@@ -229,7 +232,7 @@ async fn postgres_schema(client: &Client) -> Result<Schema, tokio_postgres::Erro
 }
 
 fn comparable_index(name: &str) -> bool {
-    name.starts_with("idx_") && name != KNOWN_INDEX_DIFFERENCE
+    name.starts_with("idx_") && !KNOWN_INDEX_DIFFERENCES.contains(&name)
 }
 
 fn quote(name: &str) -> String {
