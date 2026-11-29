@@ -3,8 +3,8 @@ use proptest::prelude::*;
 use proptest::string::string_regex;
 
 use super::{
-    blank, is_bidi_control, is_invisible_character, is_visible_character, require_description,
-    require_name, team_header,
+    authority_origin, blank, is_bidi_control, is_invisible_character, is_loopback_peer,
+    is_visible_character, parse_origin, require_description, require_name, team_header,
 };
 use crate::error::ApiError;
 
@@ -168,4 +168,192 @@ fn a_name_of_only_invisible_characters_is_rejected() {
 fn a_missing_team_header_has_the_missing_key() {
     let err = team_header(&HeaderMap::new()).expect_err("missing header");
     assert!(bad_key(&err, &["x_team_id_is_missing"]));
+}
+
+fn origin_scheme() -> impl Strategy<Value = &'static str> {
+    prop_oneof![Just("http"), Just("HTTP"), Just("https"), Just("Https"),]
+}
+
+fn origin_host() -> impl Strategy<Value = (&'static str, &'static str)> {
+    prop_oneof![
+        4 => Just(("example.test", "example.test")),
+        2 => Just(("EXAMPLE.TEST", "example.test")),
+        1 => Just(("example.test.", "example.test.")),
+        1 => Just(("a-b.example", "a-b.example")),
+        1 => Just(("127.0.0.1", "127.0.0.1")),
+    ]
+}
+
+fn origin_port() -> impl Strategy<Value = Option<u16>> {
+    prop_oneof![
+        3 => Just(None),
+        3 => Just(Some(80)),
+        1 => Just(Some(443)),
+        2 => (1u16..=65535).prop_map(Some),
+    ]
+}
+
+fn origin_affix() -> impl Strategy<Value = &'static str> {
+    prop_oneof![
+        4 => Just(""),
+        1 => Just("user@"),
+        1 => Just("user:secret@"),
+    ]
+}
+
+fn origin_suffix() -> impl Strategy<Value = &'static str> {
+    prop_oneof![
+        4 => Just(""),
+        1 => Just("/"),
+        1 => Just("/path"),
+        1 => Just("?query=1"),
+        1 => Just("/path#fragment"),
+    ]
+}
+
+fn expected_origin(scheme: &str, host: &str, port: Option<u16>) -> (String, String, u16) {
+    let scheme = scheme.to_ascii_lowercase();
+    let default = if scheme == "https" { 443 } else { 80 };
+    (scheme, host.to_ascii_lowercase(), port.unwrap_or(default))
+}
+
+fn forwarded_scheme() -> impl Strategy<Value = Option<&'static str>> {
+    prop_oneof![
+        3 => Just(None),
+        2 => Just(Some("http")),
+        2 => Just(Some("https")),
+        1 => Just(Some("HTTPS")),
+        1 => Just(Some("https, http")),
+        1 => Just(Some(" http , https")),
+        1 => Just(Some("")),
+        1 => Just(Some("   ")),
+    ]
+}
+
+fn expected_forwarded(scheme: Option<&str>) -> &'static str {
+    match scheme
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        Some(value) if value.eq_ignore_ascii_case("https") => "https",
+        _ => "http",
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig { cases: 512, max_shrink_iters: 64, ..ProptestConfig::default() })]
+
+    #[test]
+    fn parse_origin_reads_the_scheme_host_and_effective_port(
+        scheme in origin_scheme(),
+        host in origin_host(),
+        port in origin_port(),
+        userinfo in origin_affix(),
+        suffix in origin_suffix(),
+    ) {
+        let (url_host, expected_host) = host;
+        let port_text = port.map(|value| format!(":{value}")).unwrap_or_default();
+        let value = format!("{scheme}://{userinfo}{url_host}{port_text}{suffix}");
+        prop_assert_eq!(
+            parse_origin(&value),
+            Some(expected_origin(scheme, expected_host, port)),
+            "{:?}",
+            value
+        );
+    }
+
+    #[test]
+    fn authority_origin_uses_the_forwarded_scheme_and_its_default_port(
+        host in origin_host(),
+        port in origin_port(),
+        forwarded in forwarded_scheme(),
+    ) {
+        let (authority_host, expected_host) = host;
+        let port_text = port.map(|value| format!(":{value}")).unwrap_or_default();
+        let authority = format!("{authority_host}{port_text}");
+        let scheme = expected_forwarded(forwarded);
+        prop_assert_eq!(
+            authority_origin(&authority, forwarded),
+            Some(expected_origin(scheme, expected_host, port)),
+            "{:?} {:?}",
+            authority,
+            forwarded
+        );
+    }
+
+    #[test]
+    fn parse_origin_and_authority_origin_agree(
+        scheme in origin_scheme(),
+        host in origin_host(),
+        port in origin_port(),
+    ) {
+        let (url_host, _) = host;
+        let port_text = port.map(|value| format!(":{value}")).unwrap_or_default();
+        let authority = format!("{url_host}{port_text}");
+        let url = format!("{scheme}://{url_host}{port_text}/");
+        prop_assert_eq!(
+            parse_origin(&url),
+            authority_origin(&authority, Some(scheme)),
+            "{:?} {:?}",
+            url,
+            authority
+        );
+    }
+
+    #[test]
+    fn only_a_loopback_peer_is_loopback(
+        octets in any::<[u8; 4]>(),
+        segments in any::<[u16; 8]>(),
+        port in any::<u16>(),
+    ) {
+        let v4 = std::net::Ipv4Addr::from(octets);
+        let v6 = std::net::Ipv6Addr::from(segments);
+        let mapped = std::net::Ipv6Addr::new(
+            0,
+            0,
+            0,
+            0,
+            0,
+            0xffff,
+            u16::from_be_bytes([octets[0], octets[1]]),
+            u16::from_be_bytes([octets[2], octets[3]]),
+        );
+        prop_assert_eq!(
+            is_loopback_peer(std::net::SocketAddr::new(std::net::IpAddr::V4(v4), port)),
+            octets[0] == 127
+        );
+        prop_assert_eq!(
+            is_loopback_peer(std::net::SocketAddr::new(std::net::IpAddr::V6(v6), port)),
+            segments == [0, 0, 0, 0, 0, 0, 0, 1]
+                || (segments[..6] == [0, 0, 0, 0, 0, 0xffff] && segments[6] >> 8 == 127),
+            "{:?}",
+            v6
+        );
+        prop_assert_eq!(
+            is_loopback_peer(std::net::SocketAddr::new(std::net::IpAddr::V6(mapped), port)),
+            octets[0] == 127,
+            "{:?}",
+            mapped
+        );
+    }
+}
+
+#[test]
+fn a_bracketed_loopback_origin_normalizes_the_host() {
+    assert_eq!(
+        parse_origin("http://[::1]:8080/"),
+        Some(("http".to_string(), "::1".to_string(), 8080))
+    );
+    assert_eq!(
+        parse_origin("https://user@[::1]/path"),
+        Some(("https".to_string(), "::1".to_string(), 443))
+    );
+}
+
+#[test]
+fn a_relative_or_empty_origin_is_not_an_origin() {
+    for value in ["", "null", "example.test", "//example.test", "http://"] {
+        assert_eq!(parse_origin(value), None, "{value:?}");
+    }
 }

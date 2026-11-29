@@ -6,6 +6,10 @@ pub(crate) mod store;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+#[path = "prop.rs"]
+mod prop;
+
 pub(crate) use model::{AuthUser, Role, TokenBody};
 pub(crate) use routes::routes;
 pub(crate) use service::{
