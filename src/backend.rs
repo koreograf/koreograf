@@ -11,9 +11,9 @@ use tokio_postgres::Client;
 use crate::config::{DatabaseConfig, PostgresConfig, SslMode};
 use crate::db::{
     self, ApiToken, ApiTokenTimes, Credential, CredentialUsage, Delivery, Environment, Hook,
-    Inventory, InventorySource, Job, JobActivity, JobEvent, JobQuery, Member, NewDelivery,
-    Organization, Project, Schedule, ServiceAccount, Session, Team, Template, TemplateGroup,
-    TemplateGroupDraft, User, UserMembership, Workflow, WorkflowJob, WorkflowNodeRow,
+    Inventory, InventorySource, Job, JobEvent, JobQuery, Member, NewDelivery, Organization,
+    Project, Schedule, ServiceAccount, Session, Team, Template, TemplateGroup, TemplateGroupDraft,
+    User, UserMembership, Workflow, WorkflowJob, WorkflowNodeRow,
 };
 use crate::error::{ApiError, AppResult};
 use crate::features::activity::{self as activity, Activity, ActivityQuery};
@@ -345,7 +345,13 @@ pub(crate) trait Backend: Send + Sync {
         cutoff: &str,
         limit: i64,
     ) -> AppResult<Vec<jobs::store::LaunchedTemplate>>;
-    fn job_activity(&self, team_id: &str, from: &str, to: &str) -> AppResult<Vec<JobActivity>>;
+    fn dashboard_activity(
+        &self,
+        team_id: &str,
+        from: &str,
+        to: &str,
+        buckets: &[String],
+    ) -> AppResult<jobs::store::DashboardActivity>;
     fn import_report(&self) -> AppResult<Option<serde_json::Value>>;
     fn first_workflow(&self, team_id: &str) -> AppResult<Option<Workflow>>;
     fn first_hook(&self, team_id: &str) -> AppResult<Option<Hook>>;
@@ -1425,9 +1431,15 @@ impl Backend for SqliteBackend {
         jobs::store::recent_launched_templates(&conn, team_id, cutoff, limit)
     }
 
-    fn job_activity(&self, team_id: &str, from: &str, to: &str) -> AppResult<Vec<JobActivity>> {
+    fn dashboard_activity(
+        &self,
+        team_id: &str,
+        from: &str,
+        to: &str,
+        buckets: &[String],
+    ) -> AppResult<jobs::store::DashboardActivity> {
         let conn = lock(&self.conn)?;
-        jobs::store::job_activity(&conn, team_id, from, to)
+        jobs::store::dashboard_activity(&conn, team_id, from, to, buckets)
     }
 
     fn import_report(&self) -> AppResult<Option<serde_json::Value>> {
@@ -4702,15 +4714,38 @@ impl Backend for PostgresBackend {
         })
     }
 
-    fn job_activity(&self, team_id: &str, from: &str, to: &str) -> AppResult<Vec<JobActivity>> {
+    fn dashboard_activity(
+        &self,
+        team_id: &str,
+        from: &str,
+        to: &str,
+        buckets: &[String],
+    ) -> AppResult<jobs::store::DashboardActivity> {
+        let started_sql = jobs::store::dashboard_started_sql(buckets.len());
+        let finished_sql =
+            jobs::store::dashboard_finished_sql(store::sql::Dialect::Postgres, buckets.len());
+        let mut params: Vec<&(dyn tokio_postgres::types::ToSql + Sync)> =
+            vec![&team_id, &from, &to];
+        for bucket in buckets {
+            params.push(bucket);
+        }
         self.with_client(|client| async move {
-            let rows = client
-                .query(
-                    &store::sql::postgres(jobs::store::JOB_ACTIVITY),
-                    &[&team_id, &from, &to],
-                )
+            let started = client
+                .query(&store::sql::postgres(&started_sql), &params)
                 .await?;
-            rows.iter().map(jobs::store::row_job_activity).collect()
+            let finished = client
+                .query(&store::sql::postgres(&finished_sql), &params)
+                .await?;
+            Ok(jobs::store::DashboardActivity {
+                started: started
+                    .iter()
+                    .map(jobs::store::row_dashboard_bucket)
+                    .collect::<AppResult<Vec<_>>>()?,
+                finished: finished
+                    .iter()
+                    .map(jobs::store::row_dashboard_row)
+                    .collect::<AppResult<Vec<_>>>()?,
+            })
         })
     }
 

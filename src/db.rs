@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::error::{ApiError, AppResult};
 
-pub(crate) const SCHEMA_VERSION: u32 = 16;
+pub(crate) const SCHEMA_VERSION: u32 = 17;
 const BASELINE_VERSION: u32 = 1;
 
 /// A session row moves its last-seen time at most once per interval, so a
@@ -156,6 +156,12 @@ pub(crate) const SQLITE_MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/sqlite/0016_overview_job_window.sql"),
         legacy_columns: &[],
     },
+    Migration {
+        version: 17,
+        name: "0017_job_finish_indexes",
+        sql: include_str!("../migrations/sqlite/0017_job_finish_indexes.sql"),
+        legacy_columns: &[],
+    },
 ];
 
 pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -260,6 +266,12 @@ pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 16,
         name: "0016_overview_job_window",
         sql: include_str!("../migrations/postgres/0016_overview_job_window.sql"),
+        legacy_columns: &[],
+    },
+    Migration {
+        version: 17,
+        name: "0017_job_finish_indexes",
+        sql: include_str!("../migrations/postgres/0017_job_finish_indexes.sql"),
         legacy_columns: &[],
     },
 ];
@@ -1293,15 +1305,7 @@ pub fn environment_visible(item: &Environment, team: &Team) -> bool {
     true
 }
 
-#[derive(Clone, Debug)]
-pub struct JobActivity {
-    pub status: String,
-    pub template_name: Option<String>,
-    pub started_at: Option<String>,
-    pub finished_at: Option<String>,
-}
-
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct NewDelivery<'a> {
     pub id: &'a str,
     pub hook_id: &'a str,

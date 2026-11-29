@@ -2,7 +2,7 @@ use std::sync::LazyLock;
 
 use rusqlite::{params, Connection};
 
-use crate::db::{self, Job, JobActivity, JobEvent, JobQuery};
+use crate::db::{self, Job, JobEvent, JobQuery};
 use crate::error::AppResult;
 use crate::store::sql::{self, Dialect, SqlRow};
 
@@ -121,13 +121,6 @@ pub(crate) const HOST_HISTORY_COUNT: &str = "SELECT COUNT(*) FROM host_results h
      JOIN jobs j ON j.id = h.job_id
      WHERE h.team_id = ?1 AND h.inventory_id = ?2 AND h.host = ?3";
 
-pub(crate) const JOB_ACTIVITY: &str = "SELECT j.status, t.name, j.started_at, j.finished_at
-     FROM jobs j
-     LEFT JOIN templates t ON t.id = j.template_id AND t.team_id = j.team_id
-     WHERE j.team_id = ?1
-       AND ((j.finished_at IS NOT NULL AND j.finished_at >= ?2 AND j.finished_at <= ?3)
-         OR (j.started_at IS NOT NULL AND j.started_at >= ?2 AND j.started_at <= ?3))";
-
 pub(crate) const JOBS_BUSY: &str =
     "SELECT COUNT(*) FROM jobs WHERE status IN ('pending', 'running')";
 
@@ -151,6 +144,84 @@ pub(crate) const FINISHED_JOB_COUNTS: &str = "SELECT status, COUNT(*) FROM jobs
      WHERE team_id = ?1 AND status IN ('successful', 'failed', 'canceled')
        AND finished_at IS NOT NULL AND finished_at >= ?2
      GROUP BY status";
+
+fn dashboard_bucket_case(column: &str, buckets: usize) -> String {
+    let mut sql = String::from("CAST(CASE");
+    for index in (0..buckets).rev() {
+        sql.push_str(&format!(" WHEN {column} >= ?{} THEN {index}", index + 4));
+    }
+    sql.push_str(" ELSE 0 END AS BIGINT)");
+    sql
+}
+
+fn dashboard_seconds(dialect: Dialect, prefix: &str) -> String {
+    let (finished, started) = match dialect {
+        Dialect::Sqlite => (
+            format!("CAST(strftime('%s', {prefix}finished_at) AS INTEGER)"),
+            format!("CAST(strftime('%s', {prefix}started_at) AS INTEGER)"),
+        ),
+        Dialect::Postgres => (
+            format!("EXTRACT(EPOCH FROM {prefix}finished_at::timestamptz)::bigint"),
+            format!("EXTRACT(EPOCH FROM {prefix}started_at::timestamptz)::bigint"),
+        ),
+    };
+    format!(
+        "CASE WHEN {prefix}started_at IS NOT NULL
+           AND {prefix}finished_at >= {prefix}started_at
+         THEN {finished} - {started} END"
+    )
+}
+
+pub(crate) fn dashboard_started_sql(buckets: usize) -> String {
+    let bucket = dashboard_bucket_case("started_at", buckets);
+    format!(
+        "SELECT {bucket} AS bucket, COUNT(*) FROM jobs
+         WHERE team_id = ?1 AND started_at IS NOT NULL
+           AND started_at >= ?2 AND started_at <= ?3
+         GROUP BY 1"
+    )
+}
+
+pub(crate) fn dashboard_finished_sql(dialect: Dialect, buckets: usize) -> String {
+    let bucket = dashboard_bucket_case("finished_at", buckets);
+    let seconds = dashboard_seconds(dialect, "");
+    format!(
+        "SELECT bucket, status, t.name,
+                CAST(SUM(runs) AS BIGINT),
+                CAST(SUM(seconds) AS BIGINT),
+                CAST(SUM(timed) AS BIGINT)
+         FROM (
+           SELECT {bucket} AS bucket, status, template_id, COUNT(*) AS runs,
+                  CAST(COALESCE(SUM({seconds}), 0) AS BIGINT) AS seconds,
+                  COUNT({seconds}) AS timed
+           FROM jobs
+           WHERE team_id = ?1 AND finished_at IS NOT NULL
+             AND finished_at >= ?2 AND finished_at <= ?3
+           GROUP BY 1, 2, 3
+         ) activity
+         LEFT JOIN templates t ON t.id = activity.template_id AND t.team_id = ?1
+         GROUP BY bucket, status, t.name"
+    )
+}
+
+pub(crate) struct DashboardActivity {
+    pub(crate) started: Vec<DashboardBucket>,
+    pub(crate) finished: Vec<DashboardRow>,
+}
+
+pub(crate) struct DashboardBucket {
+    pub(crate) bucket: i64,
+    pub(crate) jobs: i64,
+}
+
+pub(crate) struct DashboardRow {
+    pub(crate) bucket: i64,
+    pub(crate) status: String,
+    pub(crate) template_name: Option<String>,
+    pub(crate) runs: i64,
+    pub(crate) seconds: i64,
+    pub(crate) timed: i64,
+}
 
 /// The newest failed and canceled jobs in the attention window. The overview
 /// lists them even when newer successful jobs push them out of the recents.
@@ -238,16 +309,19 @@ pub(crate) struct LaunchedTemplate {
 /// keeps the answer team-scoped even when a job row names another team's
 /// template.
 pub(crate) const RECENT_LAUNCHED_TEMPLATES: &str = "SELECT t.id, t.name, t.tool,
-        MAX(j.finished_at) AS last_launched_at
-     FROM jobs j
-     JOIN templates t ON t.id = j.template_id
-     WHERE j.team_id = ?1 AND t.team_id = ?1
-       AND j.template_id IS NOT NULL
-       AND j.finished_at IS NOT NULL
-       AND j.finished_at >= ?2
-       AND j.status IN ('successful', 'failed', 'canceled')
-     GROUP BY t.id, t.name, t.tool
-     ORDER BY last_launched_at DESC, t.name
+        j.last_launched_at
+     FROM (
+        SELECT template_id, MAX(finished_at) AS last_launched_at
+        FROM jobs
+        WHERE team_id = ?1
+          AND template_id IS NOT NULL
+          AND finished_at IS NOT NULL
+          AND finished_at >= ?2
+          AND status IN ('successful', 'failed', 'canceled')
+        GROUP BY template_id
+     ) j
+     JOIN templates t ON t.id = j.template_id AND t.team_id = ?1
+     ORDER BY j.last_launched_at DESC, t.name
      LIMIT ?3";
 
 pub(crate) fn row_launched_template<R: SqlRow>(row: &R) -> AppResult<LaunchedTemplate> {
@@ -539,18 +613,28 @@ fn sqlite_row_glance_host(row: &rusqlite::Row<'_>) -> AppResult<GlanceHost> {
     row_glance_host(row)
 }
 
-pub(crate) fn job_activity(
+pub(crate) fn dashboard_activity(
     c: &Connection,
     team_id: &str,
     from: &str,
     to: &str,
-) -> AppResult<Vec<JobActivity>> {
-    sql::sqlite_all(
+    buckets: &[String],
+) -> AppResult<DashboardActivity> {
+    let mut params: Vec<&dyn rusqlite::ToSql> = vec![&team_id, &from, &to];
+    params.extend(buckets.iter().map(|bucket| bucket as &dyn rusqlite::ToSql));
+    let started = sql::sqlite_all(
         c,
-        JOB_ACTIVITY,
-        params![team_id, from, to],
-        sqlite_row_job_activity,
-    )
+        &dashboard_started_sql(buckets.len()),
+        params.as_slice(),
+        sqlite_row_dashboard_bucket,
+    )?;
+    let finished = sql::sqlite_all(
+        c,
+        &dashboard_finished_sql(Dialect::Sqlite, buckets.len()),
+        params.as_slice(),
+        sqlite_row_dashboard_row,
+    )?;
+    Ok(DashboardActivity { started, finished })
 }
 
 pub(crate) fn mark_running(c: &Connection, id: &str) -> AppResult<bool> {
@@ -835,12 +919,21 @@ pub(crate) fn row_job<R: SqlRow>(row: &R) -> AppResult<Job> {
     })
 }
 
-pub(crate) fn row_job_activity<R: SqlRow>(row: &R) -> AppResult<JobActivity> {
-    Ok(JobActivity {
-        status: row.get(0)?,
-        template_name: row.get(1)?,
-        started_at: row.get(2)?,
-        finished_at: row.get(3)?,
+pub(crate) fn row_dashboard_bucket<R: SqlRow>(row: &R) -> AppResult<DashboardBucket> {
+    Ok(DashboardBucket {
+        bucket: row.get(0)?,
+        jobs: row.get(1)?,
+    })
+}
+
+pub(crate) fn row_dashboard_row<R: SqlRow>(row: &R) -> AppResult<DashboardRow> {
+    Ok(DashboardRow {
+        bucket: row.get(0)?,
+        status: row.get(1)?,
+        template_name: row.get(2)?,
+        runs: row.get(3)?,
+        seconds: row.get(4)?,
+        timed: row.get(5)?,
     })
 }
 
@@ -857,8 +950,12 @@ fn sqlite_row_job(row: &rusqlite::Row<'_>) -> AppResult<Job> {
     row_job(row)
 }
 
-fn sqlite_row_job_activity(row: &rusqlite::Row<'_>) -> AppResult<JobActivity> {
-    row_job_activity(row)
+fn sqlite_row_dashboard_bucket(row: &rusqlite::Row<'_>) -> AppResult<DashboardBucket> {
+    row_dashboard_bucket(row)
+}
+
+fn sqlite_row_dashboard_row(row: &rusqlite::Row<'_>) -> AppResult<DashboardRow> {
+    row_dashboard_row(row)
 }
 
 fn sqlite_row_job_event(row: &rusqlite::Row<'_>) -> AppResult<JobEvent> {

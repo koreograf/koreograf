@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{
-    DateTime, Duration as ChronoDuration, NaiveDate, SecondsFormat, TimeZone, Timelike, Utc,
+    DateTime, Duration as ChronoDuration, NaiveDate, NaiveTime, SecondsFormat, TimeZone, Utc,
 };
 use chrono_tz::Tz;
 use serde::{Deserialize, Serialize};
@@ -914,39 +914,29 @@ struct DashboardTemplate {
     timed: u64,
 }
 
-fn parse_utc(value: Option<&str>) -> Option<DateTime<Utc>> {
-    value
-        .and_then(|text| DateTime::parse_from_rfc3339(text).ok())
-        .map(|stamp| stamp.with_timezone(&Utc))
-}
-
-fn day_offset(first: NaiveDate, date: NaiveDate, days: i64) -> Option<usize> {
-    let offset = (date - first).num_days();
-    if (0..days).contains(&offset) {
-        Some(offset as usize)
-    } else {
-        None
-    }
-}
-
-fn bucket_offset(
-    hourly: bool,
-    first: NaiveDate,
-    today: NaiveDate,
-    days: i64,
-    timezone: Tz,
-    stamp: DateTime<Utc>,
-) -> Option<usize> {
-    let local = stamp.with_timezone(&timezone);
-    if hourly {
-        if local.date_naive() == today {
-            Some(local.hour() as usize)
-        } else {
-            None
+fn local_bucket_start(timezone: Tz, date: NaiveDate, hour: u32) -> DateTime<Utc> {
+    let time = NaiveTime::from_hms_opt(hour, 0, 0).unwrap_or_default();
+    let wall = date.and_time(time);
+    let mut shifted = wall;
+    for _ in 0..=12 {
+        if let Some(local) = timezone.from_local_datetime(&shifted).earliest() {
+            return local.with_timezone(&Utc);
         }
-    } else {
-        day_offset(first, local.date_naive(), days)
+        shifted += ChronoDuration::minutes(5);
     }
+    Utc.from_utc_datetime(&wall)
+}
+
+fn bucket_starts(first: NaiveDate, count: usize, hourly: bool, timezone: Tz) -> Vec<DateTime<Utc>> {
+    (0..count)
+        .map(|offset| {
+            if hourly {
+                local_bucket_start(timezone, first, offset as u32)
+            } else {
+                local_bucket_start(timezone, first + ChronoDuration::days(offset as i64), 0)
+            }
+        })
+        .collect()
 }
 
 fn average(total: u64, count: u64) -> u64 {
@@ -975,17 +965,23 @@ pub async fn dashboard(
     let now = Utc::now();
     let today = now.with_timezone(&timezone).date_naive();
     let first = today - ChronoDuration::days(days - 1);
-    let start = first
-        .and_hms_opt(0, 0, 0)
-        .and_then(|local| timezone.from_local_datetime(&local).earliest())
-        .map(|local| local.with_timezone(&Utc))
-        .unwrap_or(now - ChronoDuration::days(days));
-    let from = start.to_rfc3339_opts(SecondsFormat::Secs, true);
-    let to = now.to_rfc3339_opts(SecondsFormat::Secs, true);
-    let activity = state.store().job_activity(&team, &from, &to)?;
-    let cache = cacheinfo::team_cache(&state.cfg.data_dir, &team);
     let hourly = days == 1;
     let bucket_count = if hourly { 24 } else { days as usize };
+    let starts = bucket_starts(first, bucket_count, hourly, timezone);
+    let from = starts
+        .first()
+        .copied()
+        .unwrap_or(now)
+        .to_rfc3339_opts(SecondsFormat::Secs, true);
+    let to = now.to_rfc3339_opts(SecondsFormat::Secs, true);
+    let stamps: Vec<String> = starts
+        .iter()
+        .map(|stamp| stamp.to_rfc3339_opts(SecondsFormat::Secs, true))
+        .collect();
+    let activity = state
+        .store()
+        .dashboard_activity(&team, &from, &to, &stamps)?;
+    let cache = cacheinfo::team_cache(&state.cfg.data_dir, &team);
     let mut buckets = vec![DashboardDay::default(); bucket_count];
     let mut totals = DashboardTotalsResponse {
         started: 0,
@@ -998,56 +994,51 @@ pub async fn dashboard(
     let mut templates: HashMap<String, DashboardTemplate> = HashMap::new();
     let mut duration_sum = 0_u64;
     let mut duration_count = 0_u64;
-    for item in activity {
-        let started = parse_utc(item.started_at.as_deref());
-        let finished = parse_utc(item.finished_at.as_deref());
-        let elapsed = match (started, finished) {
-            (Some(start), Some(end)) => {
-                let secs = (end - start).num_seconds();
-                (secs >= 0).then_some(secs as u64)
-            }
-            _ => None,
+    for item in activity.started {
+        let Some(day) = usize::try_from(item.bucket)
+            .ok()
+            .and_then(|index| buckets.get_mut(index))
+        else {
+            continue;
         };
-        if let Some(stamp) = started {
-            if let Some(index) = bucket_offset(hourly, first, today, days, timezone, stamp) {
-                buckets[index].started += 1;
-                totals.started += 1;
+        let count = rows(item.jobs);
+        day.started += count;
+        totals.started += count;
+    }
+    for item in activity.finished {
+        let Some(day) = usize::try_from(item.bucket)
+            .ok()
+            .and_then(|index| buckets.get_mut(index))
+        else {
+            continue;
+        };
+        let runs = rows(item.runs);
+        match item.status.as_str() {
+            "successful" => {
+                day.successful += runs;
+                totals.successful += runs;
             }
+            "failed" => {
+                day.failed += runs;
+                totals.failed += runs;
+            }
+            "canceled" => {
+                day.canceled += runs;
+                totals.canceled += runs;
+            }
+            _ => {}
         }
-        if let Some(stamp) = finished {
-            if let Some(index) = bucket_offset(hourly, first, today, days, timezone, stamp) {
-                match item.status.as_str() {
-                    "successful" => {
-                        buckets[index].successful += 1;
-                        totals.successful += 1;
-                    }
-                    "failed" => {
-                        buckets[index].failed += 1;
-                        totals.failed += 1;
-                    }
-                    "canceled" => {
-                        buckets[index].canceled += 1;
-                        totals.canceled += 1;
-                    }
-                    _ => {}
-                }
-                totals.finished += 1;
-                if let Some(elapsed) = elapsed {
-                    duration_sum += elapsed;
-                    duration_count += 1;
-                }
-                if let Some(name) = item.template_name {
-                    let entry = templates.entry(name).or_default();
-                    entry.runs += 1;
-                    if item.status == "failed" {
-                        entry.failed += 1;
-                    }
-                    if let Some(elapsed) = elapsed {
-                        entry.duration_secs += elapsed;
-                        entry.timed += 1;
-                    }
-                }
+        totals.finished += runs;
+        duration_sum += rows(item.seconds);
+        duration_count += rows(item.timed);
+        if let Some(name) = item.template_name {
+            let entry = templates.entry(name).or_default();
+            entry.runs += runs;
+            if item.status == "failed" {
+                entry.failed += runs;
             }
+            entry.duration_secs += rows(item.seconds);
+            entry.timed += rows(item.timed);
         }
     }
     totals.mean_duration = average(duration_sum, duration_count);

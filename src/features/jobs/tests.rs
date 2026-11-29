@@ -1613,3 +1613,143 @@ fn the_prune_visits_only_finished_jobs_with_events_in_batches() {
     drop(backend);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+fn query_plan(conn: &rusqlite::Connection, sql: &str, params: &[&dyn rusqlite::ToSql]) -> String {
+    let mut statement = conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .expect("query plan");
+    statement
+        .query_map(params, |row| row.get::<_, String>(3))
+        .expect("plan rows")
+        .map(|line| line.expect("plan line"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn the_dashboard_and_glance_queries_use_their_indexes() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("koreograf-overview-plan-{nanos}"));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let conn = crate::db::open(&dir.join("koreograf.db")).expect("database");
+    conn.execute(
+        "INSERT INTO teams (id, name, description, created_at)
+         VALUES ('team', 'Plan', '', '2026-01-01T00:00:00Z')",
+        [],
+    )
+    .expect("team");
+    for index in 0..6 {
+        conn.execute(
+            "INSERT INTO templates (id, team_id, name, tool, created_at)
+             VALUES (?1, 'team', ?2, 'ansible', '2026-01-01T00:00:00Z')",
+            rusqlite::params![format!("tpl-{index}"), format!("Template {index}")],
+        )
+        .expect("template");
+    }
+    for index in 0..5000 {
+        let status = match index % 50 {
+            0 => "failed",
+            1 => "canceled",
+            2 => "running",
+            3 => "pending",
+            _ => "successful",
+        };
+        let stamp = crate::db::plus_secs(-600 * index);
+        let (started, finished) = match status {
+            "running" | "pending" => (None, None),
+            _ => (Some(stamp.clone()), Some(stamp.clone())),
+        };
+        conn.execute(
+            "INSERT INTO jobs (id, team_id, template_id, name, tool, status, extra_vars,
+                launched_by, trigger, started_at, finished_at, created_at)
+             VALUES (?1, 'team', ?2, ?1, 'ansible', ?3, '{}', 'admin', 'manual', ?4, ?5, ?6)",
+            rusqlite::params![
+                format!("job-{index}"),
+                format!("tpl-{}", index % 6),
+                status,
+                started,
+                finished,
+                stamp
+            ],
+        )
+        .expect("job");
+    }
+    for index in 0..1000 {
+        let status = match index % 20 {
+            0 => "running",
+            1 => "failed",
+            _ => "successful",
+        };
+        let stamp = crate::db::plus_secs(-600 * index);
+        let finished = (status != "running").then(|| stamp.clone());
+        conn.execute(
+            "INSERT INTO workflow_jobs (id, workflow_id, team_id, name, status, extra_vars,
+                launched_by, trigger, created_at, finished_at)
+             VALUES (?1, NULL, 'team', ?1, ?2, '{}', 'admin', 'manual', ?3, ?4)",
+            rusqlite::params![format!("run-{index}"), status, stamp, finished],
+        )
+        .expect("workflow run");
+    }
+    conn.execute("ANALYZE", []).expect("analyze");
+
+    let cutoff = crate::db::plus_secs(-86_400);
+    let buckets: Vec<String> = (0..14)
+        .map(|day| crate::db::plus_secs(-86_400 * day))
+        .collect();
+    let mut dashboard_params: Vec<&dyn rusqlite::ToSql> = vec![&"team", &cutoff, &cutoff];
+    dashboard_params.extend(buckets.iter().map(|bucket| bucket as &dyn rusqlite::ToSql));
+    let plan = query_plan(
+        &conn,
+        &crate::features::jobs::store::dashboard_started_sql(buckets.len()),
+        &dashboard_params,
+    );
+    assert!(plan.contains("idx_jobs_team_started"), "{plan}");
+    let plan = query_plan(
+        &conn,
+        &crate::features::jobs::store::dashboard_finished_sql(
+            crate::store::sql::Dialect::Sqlite,
+            buckets.len(),
+        ),
+        &dashboard_params,
+    );
+    assert!(plan.contains("idx_jobs_team_finished"), "{plan}");
+    assert!(!plan.contains("SCAN jobs"), "{plan}");
+
+    let plan = query_plan(
+        &conn,
+        crate::features::jobs::store::FINISHED_JOB_COUNTS,
+        &[&"team", &cutoff],
+    );
+    assert!(plan.contains("idx_jobs_team_finished"), "{plan}");
+    let failed = crate::features::jobs::store::failed_jobs_sql();
+    let plan = query_plan(&conn, &failed, &[&"team", &cutoff, &5_i64]);
+    assert!(plan.contains("idx_jobs_team"), "{plan}");
+    assert!(!plan.contains("SCAN jobs"), "{plan}");
+    let plan = query_plan(
+        &conn,
+        crate::features::jobs::store::RECENT_LAUNCHED_TEMPLATES,
+        &[&"team", &cutoff, &5_i64],
+    );
+    assert!(plan.contains("idx_jobs_team"), "{plan}");
+    assert!(!plan.contains("SCAN jobs"), "{plan}");
+    let plan = query_plan(&conn, crate::features::jobs::store::JOBS_BUSY, &[]);
+    assert!(plan.contains("idx_jobs_status"), "{plan}");
+    let plan = query_plan(
+        &conn,
+        crate::features::jobs::store::GLOBAL_RUNNING_JOBS,
+        &[],
+    );
+    assert!(plan.contains("idx_jobs_status"), "{plan}");
+    let running = crate::features::workflows::store::workflow_glance_running_sql();
+    let plan = query_plan(&conn, &running, &[&"team", &5_i64]);
+    assert!(plan.contains("idx_workflow_jobs_team_status"), "{plan}");
+    let failed = crate::features::workflows::store::workflow_glance_failed_sql();
+    let plan = query_plan(&conn, &failed, &[&"team", &cutoff, &5_i64]);
+    assert!(plan.contains("idx_workflow_jobs_team_status"), "{plan}");
+
+    drop(conn);
+    let _ = std::fs::remove_dir_all(dir);
+}
