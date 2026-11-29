@@ -2363,6 +2363,91 @@ async fn deleting_an_inventory_keeps_shortcut_credentials_from_sources() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn deleting_an_inventory_leaves_every_credential_row_untouched() {
+    let harness = TestApp::boot("inv-cred-rows", Options::default());
+    let (cookie, team) = harness.sign_in().await;
+
+    let (status, credential) = harness
+        .call(
+            "POST",
+            "/api/credentials",
+            Some(&cookie),
+            Some(&team),
+            Some(json!({
+                "name": "Source Token",
+                "kind": "github",
+                "secret": {"token": "keep-me"}
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{credential}");
+    let credential_id = credential["id"].as_str().unwrap().to_string();
+
+    let (status, inventory) = harness
+        .call(
+            "POST",
+            "/api/inventories",
+            Some(&cookie),
+            Some(&team),
+            Some(json!({"name": "Sourced", "body": "[web]\nweb-1\n"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{inventory}");
+    let inventory_id = inventory["id"].as_str().unwrap().to_string();
+
+    harness
+        .execute_sql(&format!(
+            "INSERT INTO inventory_sources (id, inventory_id, name, kind, source_json, \
+             credential_id, body, position, created_at) VALUES ('source-{inventory_id}', \
+             '{inventory_id}', 'source', 'ini', '{{}}', '{credential_id}', '', 1, \
+             '2024-01-01T00:00:00Z')"
+        ))
+        .await;
+
+    let snapshot = format!(
+        "SELECT id || '|' || name || '|' || kind || '|' || created_at || '|' || auto || '|' \
+         || disabled FROM credentials WHERE id = '{credential_id}'"
+    );
+    let before = harness.sql_text(&snapshot).await;
+    assert_eq!(before.len(), 1, "{before:?}");
+    let rows = harness.sql_i64("SELECT COUNT(*) FROM credentials").await;
+
+    let (status, deleted) = harness
+        .call(
+            "DELETE",
+            &format!("/api/inventories/{inventory_id}"),
+            Some(&cookie),
+            Some(&team),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{deleted}");
+
+    let after = harness.sql_text(&snapshot).await;
+    assert_eq!(before, after);
+    assert_eq!(
+        harness.sql_i64("SELECT COUNT(*) FROM credentials").await,
+        rows
+    );
+    assert_eq!(
+        harness
+            .sql_i64(&format!(
+                "SELECT COUNT(*) FROM inventory_sources WHERE inventory_id = '{inventory_id}'"
+            ))
+            .await,
+        0
+    );
+    assert_eq!(
+        harness
+            .sql_i64(&format!(
+                "SELECT COUNT(*) FROM inventories WHERE id = '{inventory_id}'"
+            ))
+            .await,
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_broken_ini_inventory_is_rejected_with_the_line_number() {
     let harness = TestApp::boot("bad-ini", Options::default());
     let app = harness.app.clone();
