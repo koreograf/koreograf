@@ -439,15 +439,7 @@ pub fn effective_vars(data: &InventoryData, host_name: &str) -> Vec<EffectiveVar
     let mut vars = BTreeMap::new();
     for (_, group) in ordered_groups(data, &host_groups(data, host_name)) {
         if let Some(item) = data.groups.iter().find(|item| item.name == group) {
-            for (key, value) in &item.vars {
-                vars.insert(key.clone(), (value.clone(), group.clone(), false));
-            }
-            for path in &item.masked {
-                vars.insert(
-                    path.clone(),
-                    (MASKED_VALUE.to_string(), group.clone(), true),
-                );
-            }
+            apply_group_vars(&mut vars, item);
         }
     }
     for (key, value) in &host.vars {
@@ -459,14 +451,7 @@ pub fn effective_vars(data: &InventoryData, host_name: &str) -> Vec<EffectiveVar
             (MASKED_VALUE.to_string(), "host".to_string(), true),
         );
     }
-    vars.into_iter()
-        .map(|(name, (value, origin, masked))| EffectiveVar {
-            name,
-            value,
-            origin,
-            masked,
-        })
-        .collect()
+    effective_map(vars)
 }
 
 /// Effective variables of a group in Ansible precedence order.
@@ -486,17 +471,25 @@ pub fn effective_group_vars(data: &InventoryData, group_name: &str) -> Vec<Effec
     let mut vars = BTreeMap::new();
     for (_, group) in ordered_groups(data, &names.into_iter().collect::<Vec<_>>()) {
         if let Some(item) = data.groups.iter().find(|item| item.name == group) {
-            for (key, value) in &item.vars {
-                vars.insert(key.clone(), (value.clone(), group.clone(), false));
-            }
-            for path in &item.masked {
-                vars.insert(
-                    path.clone(),
-                    (MASKED_VALUE.to_string(), group.clone(), true),
-                );
-            }
+            apply_group_vars(&mut vars, item);
         }
     }
+    effective_map(vars)
+}
+
+fn apply_group_vars(vars: &mut BTreeMap<String, (String, String, bool)>, group: &InventoryGroup) {
+    for (key, value) in &group.vars {
+        vars.insert(key.clone(), (value.clone(), group.name.clone(), false));
+    }
+    for path in &group.masked {
+        vars.insert(
+            path.clone(),
+            (MASKED_VALUE.to_string(), group.name.clone(), true),
+        );
+    }
+}
+
+fn effective_map(vars: BTreeMap<String, (String, String, bool)>) -> Vec<EffectiveVar> {
     vars.into_iter()
         .map(|(name, (value, origin, masked))| EffectiveVar {
             name,
@@ -2263,58 +2256,48 @@ fn flag(text: &str, key: &str) -> Option<bool> {
     }
 }
 
-fn list_items(text: &str, key: &str) -> Vec<String> {
-    let mut items = Vec::new();
+fn list_lines<'a>(text: &'a str, key: &str) -> impl Iterator<Item = &'a str> + 'a {
+    let prefix = format!("{key}:");
     let mut inside = false;
-    for raw in text.lines() {
+    let mut stopped = false;
+    text.lines().filter_map(move |raw| {
+        if stopped {
+            return None;
+        }
         let line = raw.split('#').next().unwrap_or("").trim();
-        if line.starts_with(&format!("{key}:")) {
+        if line.starts_with(&prefix) {
             inside = true;
-            continue;
+            return None;
         }
         if !inside {
-            continue;
+            return None;
         }
         if raw.trim_start().len() == raw.len() && line.ends_with(':') {
-            break;
+            stopped = true;
+            return None;
         }
-        if let Some(value) = line.strip_prefix("- ") {
-            let value = value.trim().trim_matches('"').trim_matches('\'');
-            if !value.is_empty() && !value.contains(':') {
-                items.push(value.to_string());
-            }
-        }
-    }
-    items
+        line.strip_prefix("- ")
+    })
+}
+
+fn list_items(text: &str, key: &str) -> Vec<String> {
+    list_lines(text, key)
+        .filter_map(|line| {
+            let value = line.trim_matches('"').trim_matches('\'');
+            (!value.is_empty() && !value.contains(':')).then(|| value.to_string())
+        })
+        .collect()
 }
 
 fn query_items(text: &str, key: &str) -> Vec<(String, String)> {
-    let mut items = Vec::new();
-    let mut inside = false;
-    for raw in text.lines() {
-        let line = raw.split('#').next().unwrap_or("").trim();
-        if line.starts_with(&format!("{key}:")) {
-            inside = true;
-            continue;
-        }
-        if !inside {
-            continue;
-        }
-        if raw.trim_start().len() == raw.len() && line.ends_with(':') {
-            break;
-        }
-        let Some(value) = line.strip_prefix("- ") else {
-            continue;
-        };
-        if let Some((left, right)) = value.split_once(':').or_else(|| value.split_once('=')) {
+    list_lines(text, key)
+        .filter_map(|line| {
+            let (left, right) = line.split_once(':').or_else(|| line.split_once('='))?;
             let left = left.trim();
             let right = right.trim().trim_matches('"').trim_matches('\'');
-            if !left.is_empty() && !right.is_empty() {
-                items.push((left.to_string(), right.to_string()));
-            }
-        }
-    }
-    items
+            (!left.is_empty() && !right.is_empty()).then(|| (left.to_string(), right.to_string()))
+        })
+        .collect()
 }
 
 const SKIP_DIRS: &[&str] = &[

@@ -297,15 +297,12 @@ pub(crate) struct GlanceHosts {
 
 pub(crate) const PENDING: &str = "pending";
 
-fn job_filter(dialect: Dialect) -> &'static str {
-    match dialect {
-        Dialect::Sqlite => {
-            "team_id = ?1
+const JOB_FILTER: &str = "team_id = ?1
   AND (?2 = ''
-    OR instr(lower(name), lower(?2)) > 0
-    OR instr(lower(tool), lower(?2)) > 0
-    OR instr(lower(status), lower(?2)) > 0
-    OR instr(lower(trigger), lower(?2)) > 0)
+    OR {CONTAINS}(lower(name), lower(?2)) > 0
+    OR {CONTAINS}(lower(tool), lower(?2)) > 0
+    OR {CONTAINS}(lower(status), lower(?2)) > 0
+    OR {CONTAINS}(lower(trigger), lower(?2)) > 0)
   AND (?3 = '' OR status = ?3)
   AND (?4 = '' OR tool = ?4)
   AND (?5 = '' OR trigger = ?5)
@@ -315,27 +312,14 @@ fn job_filter(dialect: Dialect) -> &'static str {
     OR ((created_at >= ?7 OR ?7 = '') AND (created_at <= ?8 OR ?8 = ''))
     OR (started_at IS NOT NULL AND (started_at >= ?7 OR ?7 = '') AND (started_at <= ?8 OR ?8 = ''))
     OR (finished_at IS NOT NULL AND (finished_at >= ?7 OR ?7 = '') AND (finished_at <= ?8 OR ?8 = ''))
-  )"
-        }
-        Dialect::Postgres => {
-            "team_id = ?1
-  AND (?2 = ''
-    OR strpos(lower(name), lower(?2)) > 0
-    OR strpos(lower(tool), lower(?2)) > 0
-    OR strpos(lower(status), lower(?2)) > 0
-    OR strpos(lower(trigger), lower(?2)) > 0)
-  AND (?3 = '' OR status = ?3)
-  AND (?4 = '' OR tool = ?4)
-  AND (?5 = '' OR trigger = ?5)
-  AND (?6 = '' OR template_id = ?6)
-  AND (
-    (?7 = '' AND ?8 = '')
-    OR ((created_at >= ?7 OR ?7 = '') AND (created_at <= ?8 OR ?8 = ''))
-    OR (started_at IS NOT NULL AND (started_at >= ?7 OR ?7 = '') AND (started_at <= ?8 OR ?8 = ''))
-    OR (finished_at IS NOT NULL AND (finished_at >= ?7 OR ?7 = '') AND (finished_at <= ?8 OR ?8 = ''))
-  )"
-        }
-    }
+  )";
+
+fn job_filter(dialect: Dialect) -> String {
+    let contains = match dialect {
+        Dialect::Sqlite => "instr",
+        Dialect::Postgres => "strpos",
+    };
+    JOB_FILTER.replace("{CONTAINS}", contains)
 }
 
 pub(crate) fn job_by_id_sql() -> String {
