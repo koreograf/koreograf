@@ -12,6 +12,7 @@ use crate::ansible_events;
 use crate::cacheinfo::dir_size;
 use crate::config::{LocalJobs, RunnerMode};
 use crate::db::{self, Environment, Project, Template};
+use crate::features::jobs::output::OutputQueue;
 use crate::features::operations::{job_labels, log_cache, JobMeta, ProxySettings};
 use crate::tofu_events;
 use crate::Shared;
@@ -1032,23 +1033,6 @@ fn classify_inspect(success: bool, stdout: &str, stderr: &str) -> ContainerPrese
 }
 
 pub async fn execute(state: Shared, job_id: String) {
-    let watcher = FlushWatch(tokio::spawn(crate::features::jobs::watch(
-        state.clone(),
-        job_id.clone(),
-    )));
-    execute_job(state, job_id).await;
-    drop(watcher);
-}
-
-struct FlushWatch(tokio::task::JoinHandle<()>);
-
-impl Drop for FlushWatch {
-    fn drop(&mut self) {
-        self.0.abort();
-    }
-}
-
-async fn execute_job(state: Shared, job_id: String) {
     let started = state.store().mark_running(&job_id).unwrap_or(false);
     if !started {
         // This task never stored a process. A duplicate start must not clear
@@ -4144,11 +4128,31 @@ async fn pump<R>(
     let mut lines = BufReader::new(reader);
     let mut buf = Vec::new();
     let mut kept = OutputTail::new(output_lines);
+    let mut queue = OutputQueue::new();
     let mut tofu = tofu_scrub.map(tofu_events::Capture::new);
     let mut discarded = false;
+    let (tick, mut ticks) = tokio::sync::mpsc::unbounded_channel();
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ticker = {
+        let stop = stop.clone();
+        std::thread::spawn(move || {
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(crate::features::jobs::output::FLUSH_AFTER);
+                if stop.load(std::sync::atomic::Ordering::Relaxed) || tick.send(()).is_err() {
+                    break;
+                }
+            }
+        })
+    };
     loop {
         buf.clear();
-        let read = lines.read_until(b'\n', &mut buf).await;
+        let read = tokio::select! {
+            _ = ticks.recv() => {
+                queue.flush(state.store(), &job_id);
+                continue;
+            }
+            read = lines.read_until(b'\n', &mut buf) => read,
+        };
         match read {
             Ok(0) => break,
             Ok(_) => {
@@ -4161,7 +4165,8 @@ async fn pump<R>(
                 if canceled(&state, &job_id) {
                     if !discarded {
                         discarded = true;
-                        flush_tail(&state, &job_id, &stream, &mut kept);
+                        flush_tail(&state, &job_id, &stream, &mut kept, &mut queue);
+                        queue.flush(state.store(), &job_id);
                         log(
                             &state,
                             &job_id,
@@ -4172,40 +4177,53 @@ async fn pump<R>(
                     continue;
                 }
                 let line = String::from_utf8_lossy(&buf).to_string();
-                accept_output_line(&state, &job_id, &stream, &mut kept, tofu.as_mut(), line);
+                accept_output_line(
+                    &state,
+                    &job_id,
+                    &stream,
+                    &mut kept,
+                    &mut queue,
+                    tofu.as_mut(),
+                    line,
+                );
+                if queue.due() {
+                    queue.flush(state.store(), &job_id);
+                }
             }
             Err(_) => break,
         }
     }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    drop(ticks);
+    drop(ticker);
     if !discarded {
-        flush_tail(&state, &job_id, &stream, &mut kept);
+        flush_tail(&state, &job_id, &stream, &mut kept, &mut queue);
     }
+    queue.flush(state.store(), &job_id);
     state.flush_pending_job_output(&job_id);
 }
 
-/// Parses one OpenTofu JSON UI line when the job captures them, then stores
-/// the bounded structured event and every human line it replaces. Every other
-/// line, including `tofu init`, keeps the plain raw-log path.
 fn accept_output_line(
     state: &Shared,
     job_id: &str,
     stream: &str,
     kept: &mut OutputTail,
+    queue: &mut OutputQueue,
     tofu: Option<&mut tofu_events::Capture>,
     raw: String,
 ) {
     if let Some(capture) = tofu {
         if let Some(parsed) = capture.accept(&raw) {
             for event in parsed.structured {
-                store_event(state, job_id, tofu_events::STREAM, &event);
+                queue.push(tofu_events::STREAM, &event);
             }
             for human in parsed.human {
-                store_human_line(state, job_id, stream, kept, human);
+                store_human_line(state, job_id, stream, kept, queue, human);
             }
             return;
         }
     }
-    store_human_line(state, job_id, stream, kept, raw);
+    store_human_line(state, job_id, stream, kept, queue, raw);
 }
 
 fn store_human_line(
@@ -4213,6 +4231,7 @@ fn store_human_line(
     job_id: &str,
     stream: &str,
     kept: &mut OutputTail,
+    queue: &mut OutputQueue,
     line: String,
 ) {
     let mut line = line;
@@ -4225,11 +4244,17 @@ fn store_human_line(
         state.metrics.observe(job_id, &line);
     }
     if let Some(line) = kept.accept(line) {
-        store_event(state, job_id, stream, &line);
+        queue.push(stream, &line);
     }
 }
 
-fn flush_tail(state: &Shared, job_id: &str, stream: &str, kept: &mut OutputTail) {
+fn flush_tail(
+    state: &Shared,
+    job_id: &str,
+    stream: &str,
+    kept: &mut OutputTail,
+    queue: &mut OutputQueue,
+) {
     if kept.flushed {
         return;
     }
@@ -4247,12 +4272,8 @@ fn flush_tail(state: &Shared, job_id: &str, stream: &str, kept: &mut OutputTail)
         );
     }
     for line in kept.tail.drain(..) {
-        store_event(state, job_id, stream, &line);
+        queue.push(stream, &line);
     }
-}
-
-fn store_event(state: &Shared, job_id: &str, stream: &str, line: &str) {
-    state.output.event(state.store(), job_id, stream, line);
 }
 
 fn note_hosts(state: &Shared, job_id: &str, stream: &str, line: &str) {
@@ -4263,9 +4284,8 @@ fn note_hosts(state: &Shared, job_id: &str, stream: &str, line: &str) {
 }
 
 fn log(state: &Shared, job_id: &str, stream: &str, line: &str) {
-    store_event(state, job_id, stream, line);
+    let _ = state.store().insert_event(job_id, stream, line);
     note_hosts(state, job_id, stream, line);
-    state.flush_pending_job_output(job_id);
 }
 
 fn host_line(line: &str) -> bool {
