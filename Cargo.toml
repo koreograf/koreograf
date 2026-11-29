@@ -49,6 +49,10 @@ uuid = { version = "1", features = ["v4"] }
 zip = { version = "9", default-features = false }
 deadpool-postgres = "0.14.2"
 
+[dev-dependencies]
+proptest = "1"
+serde_yaml_ng = "0.10"
+
 [lints.rust]
 unsafe_code = "forbid"
 

@@ -9,6 +9,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::Router;
+use proptest::prelude::*;
 use serde_json::json;
 
 use super::*;
@@ -999,6 +1000,43 @@ fn quotes_yaml_float_words_and_unsafe_strings() {
     let parsed = parse_hosts(&body);
     assert_eq!(parsed[0].vars.get("low").map(String::as_str), Some("-.inf"));
     assert_eq!(parsed[0].vars.get("nan").map(String::as_str), Some(".nan"));
+}
+
+#[test]
+fn quotes_yaml_host_names_that_read_as_non_strings() {
+    for name in ["-1", "-0", ".5", "1e3"] {
+        let device = json!({
+            "id": 5,
+            "name": name,
+            "primary_ip4": {"address": "10.0.0.5/24"},
+            "config_context": {"x": 1}
+        });
+        let host = host_from_json(&device, false, &[], false, true).unwrap();
+        let body = render_yaml(&[host]);
+        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&body).unwrap();
+        let hosts = doc
+            .get("all")
+            .and_then(|item| item.get("hosts"))
+            .and_then(|item| item.as_mapping())
+            .unwrap();
+        let parsed: Vec<&str> = hosts.keys().map(|key| key.as_str().unwrap()).collect();
+        assert_eq!(parsed, vec![name], "{body}");
+    }
+}
+
+proptest! {
+    #[test]
+    fn yaml_key_round_trips_sanitized_names(name in "[-A-Za-z0-9._/]{0,24}") {
+        let name = sanitize(&name);
+        let key = yaml_key(&name);
+        let doc: serde_yaml_ng::Value =
+            serde_yaml_ng::from_str(&format!("{key}: 1\n")).unwrap();
+        let parsed = doc
+            .as_mapping()
+            .and_then(|map| map.keys().next())
+            .and_then(|key| key.as_str());
+        prop_assert_eq!(parsed, Some(name.as_str()));
+    }
 }
 
 #[tokio::test]
