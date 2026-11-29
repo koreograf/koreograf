@@ -193,8 +193,7 @@ pub fn verify_password(stored: &str, password: &str) -> bool {
         password.as_bytes(),
         &mut out,
     );
-    use subtle::ConstantTimeEq;
-    bool::from(out.ct_eq(&expected))
+    aws_lc_rs::constant_time::verify_slices_are_equal(&out, &expected).is_ok()
 }
 
 pub fn random_token() -> String {
@@ -222,11 +221,7 @@ pub fn random_password() -> String {
 }
 
 pub fn tokens_equal(left: &str, right: &str) -> bool {
-    use subtle::ConstantTimeEq;
-    if left.len() != right.len() {
-        return false;
-    }
-    bool::from(left.as_bytes().ct_eq(right.as_bytes()))
+    aws_lc_rs::constant_time::verify_slices_are_equal(left.as_bytes(), right.as_bytes()).is_ok()
 }
 
 #[cfg(test)]
