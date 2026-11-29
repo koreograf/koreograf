@@ -400,3 +400,141 @@ proptest! {
         }
     }
 }
+
+mod actor_props {
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use proptest::prelude::*;
+    use proptest::test_runner::{Config as ProptestConfig, TestRunner};
+
+    use super::super::*;
+    use crate::backend::Backend;
+    use crate::config::DatabaseConfig;
+    use crate::features::identity::Role;
+
+    fn actor_text() -> impl Strategy<Value = String> {
+        proptest::string::string_regex("[ -~]{0,20}").expect("valid actor regex")
+    }
+
+    fn role() -> impl Strategy<Value = Option<Role>> {
+        prop_oneof![
+            Just(None),
+            Just(Some(Role::Viewer)),
+            Just(Some(Role::Operator)),
+            Just(Some(Role::Owner)),
+        ]
+    }
+
+    fn temp_backend(label: &str) -> (Box<dyn Backend>, PathBuf) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("koreograf-{label}-{nanos}"));
+        std::fs::create_dir_all(&dir).expect("temp directory");
+        let store = crate::backend::open(&DatabaseConfig::Sqlite, &dir).expect("database");
+        (store, dir)
+    }
+
+    fn cleanup(dir: &Path) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn schedule(created_by: &str, updated_by: &str) -> Schedule {
+        Schedule {
+            id: "schedule".into(),
+            team_id: "team".into(),
+            name: "Schedule".into(),
+            target_kind: "template".into(),
+            target_id: "template".into(),
+            timezone: "Europe/Berlin".into(),
+            start_date: "2026-01-05".into(),
+            start_time: "10:00".into(),
+            frequency: "daily".into(),
+            weekdays: String::new(),
+            end_kind: "never".into(),
+            end_count: None,
+            end_date: None,
+            enabled: true,
+            next_run_at: None,
+            missed_at: None,
+            occurrence_count: 0,
+            created_by: created_by.into(),
+            updated_by: updated_by.into(),
+            created_at: "2026-01-01T00:00:00Z".into(),
+            updated_at: "2026-01-01T00:00:00Z".into(),
+            launch_block: None,
+        }
+    }
+
+    #[test]
+    fn a_scheduled_run_needs_an_active_operator() {
+        let (store, dir) = temp_backend("prop-schedule-actor");
+        let counter = AtomicUsize::new(0);
+        let mut runner = TestRunner::new(ProptestConfig {
+            cases: 256,
+            max_shrink_iters: 64,
+            ..ProptestConfig::default()
+        });
+        runner
+            .run(
+                &(any::<bool>(), any::<bool>(), any::<bool>(), role()),
+                |(exists, disabled, is_admin, member)| {
+                    let unique = counter.fetch_add(1, Ordering::Relaxed);
+                    let username = format!("actor-{unique}");
+                    let user_id = format!("user-{unique}");
+                    let team_id = format!("team-{unique}");
+                    if exists {
+                        store
+                            .insert_user(&user_id, &username, "Actor", None, "local", is_admin)
+                            .expect("user");
+                        if disabled {
+                            store
+                                .update_user(&user_id, "Actor", is_admin, true, None)
+                                .expect("disable");
+                        }
+                        if let Some(role) = member {
+                            store
+                                .insert_team(&team_id, "org", &format!("Team {unique}"), "", None)
+                                .expect("team");
+                            store
+                                .upsert_membership(&team_id, &user_id, role.as_str(), "manual")
+                                .expect("membership");
+                        }
+                    }
+                    let allowed = exists
+                        && !disabled
+                        && (is_admin || member.is_some_and(|role| role >= Role::Operator));
+                    let result = actor_may_launch(&*store, &team_id, &username);
+                    prop_assert_eq!(result.is_ok_and(|value| value), allowed);
+                    Ok(())
+                },
+            )
+            .expect("a scheduled run follows the editor's role");
+        drop(store);
+        cleanup(&dir);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig { cases: 128, max_shrink_iters: 64, ..ProptestConfig::default() })]
+
+        #[test]
+        fn the_last_editor_is_the_actor(
+            created_by in actor_text(),
+            updated_by in actor_text(),
+        ) {
+        let item = schedule(&created_by, &updated_by);
+        let expected = if updated_by.is_empty() {
+            if created_by.is_empty() {
+                "schedule"
+            } else {
+                created_by.as_str()
+            }
+        } else {
+            updated_by.as_str()
+        };
+            prop_assert_eq!(launch_actor(&item), expected);
+        }
+    }
+}

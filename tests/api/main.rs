@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod access_props;
 mod admins;
 mod auth;
 mod backup;
@@ -15,6 +16,7 @@ mod inventories;
 mod jobs;
 mod projects;
 mod retention;
+mod route_table;
 mod routes;
 mod schedules;
 mod service_accounts;

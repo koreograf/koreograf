@@ -251,6 +251,9 @@ pub(crate) async fn get_workflow(
 ) -> AppResult<Json<WorkflowResponse>> {
     let db = state.store();
     let item = db.workflow(&id)?.ok_or(ApiError::NotFound)?;
+    if !user.is_admin && db.role_of(&item.team_id, &user.id)?.is_none() {
+        return Err(ApiError::NotFound);
+    }
     crate::features::identity::authorize(db, &user, &item.team_id, Role::Viewer)?;
     let last = db.list_workflow_jobs(&item.team_id, &item.id, 1)?;
     Ok(Json(WorkflowResponse::new(&item, last.first())))
@@ -752,6 +755,9 @@ pub async fn test_hook(
     let hook = {
         let db = state.store();
         let hook = db.hook(&id)?.ok_or(ApiError::NotFound)?;
+        if !user.is_admin && db.role_of(&hook.team_id, &user.id)?.is_none() {
+            return Err(ApiError::NotFound);
+        }
         crate::features::identity::authorize(db, &user, &hook.team_id, Role::Operator)?;
         hook
     };

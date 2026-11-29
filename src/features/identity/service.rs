@@ -564,13 +564,13 @@ pub fn cn_from_dn(dn: &str) -> Option<String> {
     }
 }
 
-struct Ava {
-    type_name: String,
-    value: String,
+pub(super) struct Ava {
+    pub(super) type_name: String,
+    pub(super) value: String,
 }
 
 /// RDNs in order. Each RDN is the set of its attribute-value pairs.
-fn parse_rdns(dn: &str) -> Vec<Vec<Ava>> {
+pub(super) fn parse_rdns(dn: &str) -> Vec<Vec<Ava>> {
     let mut rdns = Vec::new();
     for raw_rdn in split_unescaped(dn, b',') {
         let raw_rdn = trim_insignificant(raw_rdn);
@@ -697,7 +697,7 @@ fn unescape_dn(value: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn escape_rdn_value(value: &str) -> String {
+pub(super) fn escape_rdn_value(value: &str) -> String {
     let chars: Vec<char> = value.chars().collect();
     let mut out = String::with_capacity(value.len());
     for (index, ch) in chars.iter().copied().enumerate() {

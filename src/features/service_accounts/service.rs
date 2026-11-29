@@ -101,17 +101,27 @@ pub(super) fn visible_account(
     }
     let memberships = state.store().list_user_memberships(id)?;
     if memberships.is_empty() {
-        return Err(ApiError::Forbidden);
+        return Err(ApiError::NotFound);
     }
+    let mut known = false;
+    let mut missing = false;
     for membership in memberships {
-        if state
+        match state
             .store()
             .role_of(&membership.team_id, &user.id)?
             .as_deref()
-            != Some("owner")
         {
-            return Err(ApiError::Forbidden);
+            Some("owner") => known = true,
+            Some(_) => return Err(ApiError::Forbidden),
+            None => missing = true,
         }
+    }
+    if missing {
+        return if known {
+            Err(ApiError::Forbidden)
+        } else {
+            Err(ApiError::NotFound)
+        };
     }
     Ok(account)
 }
