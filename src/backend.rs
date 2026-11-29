@@ -88,10 +88,18 @@ pub(crate) trait Backend: Send + Sync {
         disabled: bool,
         password_hash: Option<&str>,
     ) -> AppResult<()>;
+    fn update_user_guarded(
+        &self,
+        id: &str,
+        display_name: &str,
+        is_admin: bool,
+        disabled: bool,
+        password_hash: Option<&str>,
+    ) -> AppResult<bool>;
     fn delete_user_sessions(&self, user_id: &str) -> AppResult<()>;
     fn delete_other_user_sessions(&self, user_id: &str, keep_session_id: &str) -> AppResult<()>;
     fn delete_user(&self, id: &str) -> AppResult<bool>;
-    fn other_active_admins(&self, user_id: &str) -> AppResult<i64>;
+    fn delete_user_guarded(&self, id: &str) -> AppResult<bool>;
     fn create_api_token(
         &self,
         id: &str,
@@ -613,6 +621,25 @@ impl Backend for SqliteBackend {
         identity_store::update_user(&conn, id, display_name, is_admin, disabled, password_hash)
     }
 
+    fn update_user_guarded(
+        &self,
+        id: &str,
+        display_name: &str,
+        is_admin: bool,
+        disabled: bool,
+        password_hash: Option<&str>,
+    ) -> AppResult<bool> {
+        let conn = lock(&self.conn)?;
+        identity_store::update_user_guarded(
+            &conn,
+            id,
+            display_name,
+            is_admin,
+            disabled,
+            password_hash,
+        )
+    }
+
     fn delete_user_sessions(&self, user_id: &str) -> AppResult<()> {
         let conn = lock(&self.conn)?;
         identity_store::delete_user_sessions(&conn, user_id)
@@ -628,9 +655,9 @@ impl Backend for SqliteBackend {
         identity_store::delete_user(&conn, id)
     }
 
-    fn other_active_admins(&self, user_id: &str) -> AppResult<i64> {
+    fn delete_user_guarded(&self, id: &str) -> AppResult<bool> {
         let conn = lock(&self.conn)?;
-        identity_store::other_active_admins(&conn, user_id)
+        identity_store::delete_user_guarded(&conn, id)
     }
 
     fn create_api_token(
@@ -2236,6 +2263,63 @@ impl Backend for PostgresBackend {
         })
     }
 
+    fn update_user_guarded(
+        &self,
+        id: &str,
+        display_name: &str,
+        is_admin: bool,
+        disabled: bool,
+        password_hash: Option<&str>,
+    ) -> AppResult<bool> {
+        self.with_client(|client| async move {
+            client.batch_execute("BEGIN").await?;
+            let changed = async {
+                client
+                    .query(
+                        &store::sql::postgres(identity_store::LOCK_ACTIVE_ADMINS),
+                        &[],
+                    )
+                    .await?;
+                let changed = if let Some(password_hash) = password_hash {
+                    client
+                        .execute(
+                            &store::sql::postgres(identity_store::UPDATE_USER_PASSWORD_GUARDED),
+                            &[
+                                &id,
+                                &display_name,
+                                &(is_admin as i32),
+                                &(disabled as i32),
+                                &password_hash,
+                            ],
+                        )
+                        .await?
+                } else {
+                    client
+                        .execute(
+                            &store::sql::postgres(identity_store::UPDATE_USER_GUARDED),
+                            &[&id, &display_name, &(is_admin as i32), &(disabled as i32)],
+                        )
+                        .await?
+                };
+                Ok::<u64, ApiError>(changed)
+            }
+            .await;
+            match changed {
+                Ok(changed) => match client.batch_execute("COMMIT").await {
+                    Ok(()) => Ok(changed > 0),
+                    Err(err) => {
+                        let _ = client.batch_execute("ROLLBACK").await;
+                        Err(err.into())
+                    }
+                },
+                Err(err) => {
+                    let _ = client.batch_execute("ROLLBACK").await;
+                    Err(err)
+                }
+            }
+        })
+    }
+
     fn delete_user_sessions(&self, user_id: &str) -> AppResult<()> {
         self.with_client(|client| async move {
             client
@@ -2269,15 +2353,38 @@ impl Backend for PostgresBackend {
         })
     }
 
-    fn other_active_admins(&self, user_id: &str) -> AppResult<i64> {
+    fn delete_user_guarded(&self, id: &str) -> AppResult<bool> {
         self.with_client(|client| async move {
-            let row = client
-                .query_one(
-                    &store::sql::postgres(identity_store::OTHER_ACTIVE_ADMINS),
-                    &[&user_id],
-                )
-                .await?;
-            Ok(row.get(0))
+            client.batch_execute("BEGIN").await?;
+            let changed = async {
+                client
+                    .query(
+                        &store::sql::postgres(identity_store::LOCK_ACTIVE_ADMINS),
+                        &[],
+                    )
+                    .await?;
+                let changed = client
+                    .execute(
+                        &store::sql::postgres(identity_store::DELETE_USER_GUARDED),
+                        &[&id],
+                    )
+                    .await?;
+                Ok::<u64, ApiError>(changed)
+            }
+            .await;
+            match changed {
+                Ok(changed) => match client.batch_execute("COMMIT").await {
+                    Ok(()) => Ok(changed > 0),
+                    Err(err) => {
+                        let _ = client.batch_execute("ROLLBACK").await;
+                        Err(err.into())
+                    }
+                },
+                Err(err) => {
+                    let _ = client.batch_execute("ROLLBACK").await;
+                    Err(err)
+                }
+            }
         })
     }
 
@@ -5157,6 +5264,121 @@ impl Backend for PostgresBackend {
                 .await?;
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod admin_race_tests {
+    use std::sync::{Arc, Barrier};
+
+    use super::*;
+
+    fn backend(label: &str) -> (Arc<SqliteBackend>, std::path::PathBuf) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("koreograf-{label}-{nanos}"));
+        std::fs::create_dir_all(&dir).expect("temp directory");
+        let backend = SqliteBackend::open(&sqlite_path(&dir)).expect("sqlite backend");
+        let conn = backend.conn.lock().expect("connection");
+        conn.execute_batch(
+            "INSERT INTO users
+                (id, username, display_name, password_hash, auth_source,
+                 is_admin, disabled, created_at)
+             VALUES
+                ('first', 'first', 'First', NULL, 'local', 1, 0, '2020-01-01T00:00:00Z'),
+                ('second', 'second', 'Second', NULL, 'local', 1, 0, '2020-01-01T00:00:00Z');",
+        )
+        .expect("two administrators");
+        drop(conn);
+        (Arc::new(backend), dir)
+    }
+
+    fn active_admins(backend: &SqliteBackend) -> i64 {
+        let conn = backend.conn.lock().expect("connection");
+        conn.query_row(
+            "SELECT COUNT(*) FROM users WHERE is_admin = 1 AND disabled = 0",
+            [],
+            |row| row.get(0),
+        )
+        .expect("active administrators")
+    }
+
+    fn race<T, F>(backend: &Arc<SqliteBackend>, first: T, second: T, run: F) -> (bool, bool)
+    where
+        T: Send + 'static,
+        F: Fn(&SqliteBackend, T) -> bool + Send + Sync + 'static,
+    {
+        let barrier = Arc::new(Barrier::new(2));
+        let run = Arc::new(run);
+        let mut handles = Vec::new();
+        for id in [first, second] {
+            let backend = backend.clone();
+            let barrier = barrier.clone();
+            let run = run.clone();
+            handles.push(std::thread::spawn(move || {
+                barrier.wait();
+                run(&backend, id)
+            }));
+        }
+        let mut results = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("thread"));
+        (
+            results.next().expect("first result"),
+            results.next().expect("second result"),
+        )
+    }
+
+    #[test]
+    fn two_guarded_demotions_leave_one_active_admin() {
+        let (backend, dir) = backend("admin-demote-race");
+        let (first, second) = race(
+            &backend,
+            ("first", "second"),
+            ("second", "first"),
+            |backend, (id, name)| {
+                backend
+                    .update_user_guarded(id, name, false, false, None)
+                    .expect("guarded demotion")
+            },
+        );
+        assert_eq!(first as usize + second as usize, 1);
+        assert_eq!(active_admins(&backend), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn two_guarded_disables_leave_one_active_admin() {
+        let (backend, dir) = backend("admin-disable-race");
+        let (first, second) = race(
+            &backend,
+            ("first", "second"),
+            ("second", "first"),
+            |backend, (id, name)| {
+                backend
+                    .update_user_guarded(id, name, true, true, None)
+                    .expect("guarded disable")
+            },
+        );
+        assert_eq!(first as usize + second as usize, 1);
+        assert_eq!(active_admins(&backend), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn two_guarded_deletes_leave_one_active_admin() {
+        let (backend, dir) = backend("admin-delete-race");
+        let (first, second) = race(
+            &backend,
+            ("first", "second"),
+            ("second", "first"),
+            |backend, (_, target)| backend.delete_user_guarded(target).expect("guarded delete"),
+        );
+        assert_eq!(first as usize + second as usize, 1);
+        assert_eq!(active_admins(&backend), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

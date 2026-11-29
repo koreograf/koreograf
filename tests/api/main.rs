@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod admins;
 mod auth;
 mod backup;
 mod cache;
