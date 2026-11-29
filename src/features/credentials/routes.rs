@@ -181,11 +181,12 @@ async fn delete_credential(
         .filter(|item| item.team_id == team)
         .map(|item| item.name)
         .unwrap_or_default();
-    let names = db
+    let mut names = db
         .credential_usages(&id, &team)?
         .into_iter()
         .map(|usage| usage_label(&usage))
         .collect::<Vec<_>>();
+    names.extend(db.workflows_using_credential(&id, &team)?);
     if !names.is_empty() {
         return Err(ApiError::conflict_vars(
             "credential_is_in_use",
