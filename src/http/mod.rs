@@ -1,6 +1,7 @@
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
 
+use aws_lc_rs::digest::{digest, SHA256};
 use axum::extract::{Path as UrlPath, Request, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
@@ -9,7 +10,6 @@ use axum::routing::{any, get, post};
 use axum::Json;
 use axum::Router;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use tower_http::compression::CompressionLayer;
 use tower_http::set_header::response::SetMultipleResponseHeadersLayer;
 use tower_http::trace::TraceLayer;
@@ -460,7 +460,7 @@ fn bytes_response(
     content_type: &'static str,
     request_headers: &HeaderMap,
 ) -> Response {
-    let etag = format!("\"{}\"", hex::encode(Sha256::digest(bytes)));
+    let etag = format!("\"{}\"", hex::encode(digest(&SHA256, bytes)));
     let Ok(etag_header) = HeaderValue::from_str(&etag) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
