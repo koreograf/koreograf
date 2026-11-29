@@ -19,3 +19,6 @@ pub(crate) use service::settle;
 #[cfg(test)]
 #[path = "prop.rs"]
 mod prop;
+#[cfg(test)]
+#[path = "state_prop.rs"]
+mod state_prop;
