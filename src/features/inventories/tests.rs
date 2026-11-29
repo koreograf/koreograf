@@ -347,6 +347,34 @@ all:
 }
 
 #[test]
+fn trims_plugin_list_items_and_query_pairs() {
+    let source = parse_plugin(
+        "\
+plugin: netbox.netbox.nb_inventory
+api_endpoint: https://nb.example
+group_by:
+  -   site
+  -  'rack'
+query_filters:
+  -   status: active
+  - name = 'web'
+",
+    )
+    .expect("netbox plugin");
+    assert_eq!(
+        source.group_by,
+        vec!["site".to_string(), "rack".to_string()]
+    );
+    assert_eq!(
+        source.query,
+        vec![
+            ("status".to_string(), "active".to_string()),
+            ("name".to_string(), "web".to_string()),
+        ]
+    );
+}
+
+#[test]
 fn computes_effective_variables_for_ini() {
     let body = "\
 [all:vars]

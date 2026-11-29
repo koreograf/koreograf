@@ -2276,7 +2276,7 @@ fn list_lines<'a>(text: &'a str, key: &str) -> impl Iterator<Item = &'a str> + '
             stopped = true;
             return None;
         }
-        line.strip_prefix("- ")
+        line.strip_prefix("- ").map(str::trim)
     })
 }
 

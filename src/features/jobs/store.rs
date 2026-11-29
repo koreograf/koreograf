@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use rusqlite::{params, Connection};
 
 use crate::db::{self, Job, JobActivity, JobEvent, JobQuery};
@@ -314,12 +316,14 @@ const JOB_FILTER: &str = "team_id = ?1
     OR (finished_at IS NOT NULL AND (finished_at >= ?7 OR ?7 = '') AND (finished_at <= ?8 OR ?8 = ''))
   )";
 
-fn job_filter(dialect: Dialect) -> String {
-    let contains = match dialect {
-        Dialect::Sqlite => "instr",
-        Dialect::Postgres => "strpos",
-    };
-    JOB_FILTER.replace("{CONTAINS}", contains)
+fn job_filter(dialect: Dialect) -> &'static str {
+    static SQLITE: LazyLock<String> = LazyLock::new(|| JOB_FILTER.replace("{CONTAINS}", "instr"));
+    static POSTGRES: LazyLock<String> =
+        LazyLock::new(|| JOB_FILTER.replace("{CONTAINS}", "strpos"));
+    match dialect {
+        Dialect::Sqlite => &SQLITE,
+        Dialect::Postgres => &POSTGRES,
+    }
 }
 
 pub(crate) fn job_by_id_sql() -> String {
