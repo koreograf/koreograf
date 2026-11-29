@@ -674,6 +674,10 @@ pub fn no_content() -> Response {
 }
 
 #[cfg(test)]
+#[path = "prop.rs"]
+mod prop;
+
+#[cfg(test)]
 mod tests {
     use axum::http::Method;
 

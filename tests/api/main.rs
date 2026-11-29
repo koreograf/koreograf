@@ -22,6 +22,7 @@ mod settings;
 mod sources;
 mod teams;
 mod templates;
+mod validation_props;
 mod web_assets;
 mod work;
 mod workflows;
