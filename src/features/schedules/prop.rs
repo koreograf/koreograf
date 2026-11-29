@@ -490,6 +490,18 @@ mod actor_props {
                             .insert_user(&user_id, &username, "Actor", None, "local", is_admin)
                             .expect("user");
                         if disabled {
+                            if is_admin {
+                                store
+                                    .insert_user(
+                                        &format!("keeper-{unique}"),
+                                        &format!("keeper-{unique}"),
+                                        "Keeper",
+                                        None,
+                                        "local",
+                                        true,
+                                    )
+                                    .expect("keeper");
+                            }
                             store
                                 .update_user(&user_id, "Actor", is_admin, true, None)
                                 .expect("disable");

@@ -1978,7 +1978,18 @@ impl Backend for PostgresBackend {
     fn restore_sqlite(&self, source: &Path) -> AppResult<()> {
         self.with_client(|client| async move {
             client.batch_execute("BEGIN").await?;
-            match crate::portable::copy_from_sqlite(&client, source, true).await {
+            let result = async {
+                client
+                    .batch_execute("ALTER TABLE users DISABLE TRIGGER users_keep_an_admin")
+                    .await?;
+                crate::portable::copy_from_sqlite(&client, source, true).await?;
+                client
+                    .batch_execute("ALTER TABLE users ENABLE TRIGGER users_keep_an_admin")
+                    .await?;
+                Ok::<(), ApiError>(())
+            }
+            .await;
+            match result {
                 Ok(()) => {
                     client.batch_execute("COMMIT").await?;
                     Ok(())
@@ -3960,22 +3971,101 @@ impl Backend for PostgresBackend {
     }
 
     fn insert_template_group(&self, item: &TemplateGroup) -> AppResult<()> {
-        self.with_client(|client| async move {
+        self.with_client(|mut client| async move {
             let position = projects::template_group_position(item.position)?;
-            client
+            let transaction = client.transaction().await?;
+            let rows = transaction
+                .query(
+                    &store::sql::postgres(projects::store::LIST_TEMPLATE_GROUPS),
+                    &[&item.team_id],
+                )
+                .await?;
+            let groups: Vec<TemplateGroup> = rows
+                .iter()
+                .map(projects::store::row_template_group)
+                .collect::<AppResult<_>>()?;
+            if let Some(group) = groups
+                .iter()
+                .find(|group| group.position == i64::from(position))
+            {
+                let used: HashSet<i64> = groups.iter().map(|group| group.position).collect();
+                let mut candidate = 0i64;
+                while used.contains(&candidate) {
+                    candidate = candidate.saturating_add(1);
+                }
+                let free = projects::template_group_position(candidate)?;
+                transaction
+                    .execute(
+                        &store::sql::postgres(projects::store::UPDATE_TEMPLATE_GROUP_POSITION),
+                        &[&group.id, &group.team_id, &free],
+                    )
+                    .await?;
+            }
+            transaction
                 .execute(
                     &store::sql::postgres(projects::store::INSERT_TEMPLATE_GROUP),
                     &[&item.id, &item.team_id, &item.name, &position],
                 )
                 .await?;
+            transaction.commit().await?;
             Ok(())
         })
     }
 
     fn update_template_group(&self, item: &TemplateGroup) -> AppResult<()> {
-        self.with_client(|client| async move {
+        self.with_client(|mut client| async move {
             let position = projects::template_group_position(item.position)?;
-            let changed = client
+            let transaction = client.transaction().await?;
+            let row = transaction
+                .query_opt(
+                    &store::sql::postgres(projects::store::TEMPLATE_GROUP_BY_ID),
+                    &[&item.id],
+                )
+                .await?;
+            let existing = row
+                .as_ref()
+                .map(projects::store::row_template_group)
+                .transpose()?
+                .ok_or(ApiError::NotFound)?;
+            if existing.team_id != item.team_id {
+                return Err(ApiError::NotFound);
+            }
+            if existing.position != i64::from(position) {
+                transaction
+                    .execute(
+                        &store::sql::postgres(projects::store::UPDATE_TEMPLATE_GROUP_POSITION),
+                        &[&item.id, &item.team_id, &-1i32],
+                    )
+                    .await?;
+                let rows = transaction
+                    .query(
+                        &store::sql::postgres(projects::store::LIST_TEMPLATE_GROUPS),
+                        &[&item.team_id],
+                    )
+                    .await?;
+                let groups: Vec<TemplateGroup> = rows
+                    .iter()
+                    .map(projects::store::row_template_group)
+                    .collect::<AppResult<_>>()?;
+                if let Some(group) = groups
+                    .iter()
+                    .find(|group| group.position == i64::from(position))
+                {
+                    let used: HashSet<i64> = groups.iter().map(|group| group.position).collect();
+                    let mut candidate = 0i64;
+                    while used.contains(&candidate) {
+                        candidate = candidate.saturating_add(1);
+                    }
+                    let free = projects::template_group_position(candidate)?;
+                    transaction
+                        .execute(
+                            &store::sql::postgres(projects::store::UPDATE_TEMPLATE_GROUP_POSITION),
+                            &[&group.id, &group.team_id, &free],
+                        )
+                        .await?;
+                }
+            }
+            let changed = transaction
                 .execute(
                     &store::sql::postgres(projects::store::UPDATE_TEMPLATE_GROUP),
                     &[&item.id, &item.team_id, &item.name, &position],
@@ -3984,6 +4074,7 @@ impl Backend for PostgresBackend {
             if changed == 0 {
                 return Err(ApiError::NotFound);
             }
+            transaction.commit().await?;
             Ok(())
         })
     }
@@ -4047,10 +4138,11 @@ impl Backend for PostgresBackend {
                 if let Some(id) = item.id.as_deref() {
                     if existing_ids.contains(id) {
                         let temp = format!("__koreograf_tmp_{index}_{}", Uuid::new_v4());
+                        let temp_position = -i32::try_from(index).unwrap_or(i32::MAX) - 1;
                         transaction
                             .execute(
                                 &store::sql::postgres(projects::store::UPDATE_TEMPLATE_GROUP),
-                                &[&id, &team_id, &temp, &0],
+                                &[&id, &team_id, &temp, &temp_position],
                             )
                             .await?;
                     }
@@ -4091,6 +4183,9 @@ impl Backend for PostgresBackend {
                 .iter()
                 .map(projects::store::row_template_group)
                 .collect::<AppResult<Vec<_>>>()?;
+            debug_assert!(groups.iter().enumerate().all(|(index, group)| {
+                i64::try_from(index).is_ok_and(|position| position == group.position)
+            }));
             transaction.commit().await?;
             Ok(groups)
         })

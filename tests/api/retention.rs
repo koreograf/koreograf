@@ -502,13 +502,13 @@ fn seed_workflow_runs(team: &str, old: &str, recent: &str) -> String {
              '{{}}', 'admin', 'manual', '{recent}', '{recent}'),
             ('wf-retention-running', NULL, '{team}', 'Running', 'running',
              '{{}}', 'admin', 'manual', '{old}', NULL),
-            ('wf-retention-no-finish', NULL, '{team}', 'No finish', 'successful',
+            ('wf-retention-no-finish', NULL, '{team}', 'No finish', 'pending',
              '{{}}', 'admin', 'manual', '{old}', NULL);
          INSERT INTO workflow_nodes (workflow_job_id, node_id, phase, job_id) VALUES
             ('wf-retention-successful', 'one', 'successful', NULL),
             ('wf-retention-successful', 'two', 'skipped', NULL),
             ('wf-retention-failed', 'one', 'failed', NULL),
-            ('wf-retention-canceled', 'one', 'canceled', NULL),
+            ('wf-retention-canceled', 'one', 'failed', NULL),
             ('wf-retention-recent', 'one', 'successful', NULL),
             ('wf-retention-recent', 'two', 'successful', NULL),
             ('wf-retention-running', 'one', 'running', NULL),

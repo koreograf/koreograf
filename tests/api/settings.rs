@@ -4809,23 +4809,27 @@ async fn overview_glance_survives_a_restart_with_an_empty_metrics_book() {
     let app = koreograf::router(state.clone());
     {
         let db = state.db().expect("database");
-        db.execute(
-            "UPDATE jobs SET status = 'pending', started_at = NULL, finished_at = NULL
-             WHERE id IN ('glance-pending-a', 'glance-pending-a2')",
-            [],
-        )
-        .unwrap();
-        db.execute(
-            "UPDATE jobs SET status = 'running', finished_at = NULL
-             WHERE id IN ('glance-running-a', 'glance-running-b')",
-            [],
-        )
-        .unwrap();
-        db.execute(
-            "UPDATE workflow_jobs SET status = 'running', finished_at = NULL
-             WHERE team_id = ?1 AND id LIKE 'glance-run-running-%'",
-            [&team],
-        )
+        db.execute_batch(&format!(
+            "CREATE TEMP TABLE glance_restore_jobs AS
+             SELECT * FROM jobs WHERE id IN
+                ('glance-pending-a', 'glance-pending-a2', 'glance-running-a', 'glance-running-b');
+             UPDATE glance_restore_jobs
+             SET status = 'pending', started_at = NULL, finished_at = NULL;
+             DELETE FROM jobs WHERE id IN
+                ('glance-pending-a', 'glance-pending-a2', 'glance-running-a', 'glance-running-b');
+             INSERT INTO jobs SELECT * FROM glance_restore_jobs;
+             UPDATE jobs SET status = 'running'
+             WHERE id IN ('glance-running-a', 'glance-running-b');
+             DROP TABLE glance_restore_jobs;
+             CREATE TEMP TABLE glance_restore_runs AS
+             SELECT * FROM workflow_jobs
+             WHERE team_id = '{team}' AND id LIKE 'glance-run-running-%';
+             UPDATE glance_restore_runs SET status = 'running', finished_at = NULL;
+             DELETE FROM workflow_jobs
+             WHERE team_id = '{team}' AND id LIKE 'glance-run-running-%';
+             INSERT INTO workflow_jobs SELECT * FROM glance_restore_runs;
+             DROP TABLE glance_restore_runs;"
+        ))
         .unwrap();
     }
     let (status, _, cookie) = call(

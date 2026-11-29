@@ -644,6 +644,9 @@ async fn one(state: &Shared, item: &Schedule, now: DateTime<Utc>, startup: bool)
         .await
         .map_err(ApiError::bad)?;
     let next = decided.next_run.map(format_utc);
+    if let (Some(old), Some(new)) = (item.next_run_at.as_deref(), next.as_deref()) {
+        debug_assert!(new > old);
+    }
     let count = i64::from(decided.occurrence_count);
     match decided.action {
         Action::Idle => {
