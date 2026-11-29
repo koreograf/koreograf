@@ -42,9 +42,6 @@ pub(crate) struct Migration {
     pub(crate) version: u32,
     pub(crate) name: &'static str,
     pub(crate) sql: &'static str,
-    /// A legacy database already has these columns when this migration runs.
-    /// Skip the SQL but still record the version.
-    pub(crate) legacy_columns: &'static [(&'static str, &'static str)],
 }
 
 pub(crate) const SQLITE_MIGRATIONS: &[Migration] = &[
@@ -52,115 +49,86 @@ pub(crate) const SQLITE_MIGRATIONS: &[Migration] = &[
         version: 1,
         name: "0001_baseline",
         sql: include_str!("../migrations/sqlite/0001_baseline.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 2,
         name: "0002_workflow_version",
         sql: include_str!("../migrations/sqlite/0002_workflow_version.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 3,
         name: "0003_host_results",
         sql: include_str!("../migrations/sqlite/0003_host_results.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 4,
         name: "0004_sync_actor",
         sql: include_str!("../migrations/sqlite/0004_sync_actor.sql"),
-        legacy_columns: &[
-            ("projects", "last_sync_by"),
-            ("inventories", "last_sync_at"),
-            ("inventories", "last_sync_status"),
-            ("inventories", "last_sync_by"),
-        ],
     },
     Migration {
         version: 5,
         name: "0005_activity",
         sql: include_str!("../migrations/sqlite/0005_activity.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 6,
         name: "0006_api_token_expiry",
         sql: include_str!("../migrations/sqlite/0006_api_token_expiry.sql"),
-        legacy_columns: &[("api_tokens", "expires_at")],
     },
     Migration {
         version: 7,
         name: "0007_session_identity",
         sql: include_str!("../migrations/sqlite/0007_session_identity.sql"),
-        legacy_columns: &[
-            ("sessions", "id"),
-            ("sessions", "created_at"),
-            ("sessions", "last_seen_at"),
-        ],
     },
     Migration {
         version: 8,
         name: "0008_api_token_scope",
         sql: include_str!("../migrations/sqlite/0008_api_token_scope.sql"),
-        legacy_columns: &[("api_tokens", "scope")],
     },
     Migration {
         version: 9,
         name: "0009_hook_delivery_indexes",
         sql: include_str!("../migrations/sqlite/0009_hook_delivery_indexes.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 10,
         name: "0010_inventory_vars",
         sql: include_str!("../migrations/sqlite/0010_inventory_vars.sql"),
-        legacy_columns: &[
-            ("inventories", "vars_json"),
-            ("inventory_sources", "vars_json"),
-        ],
     },
     Migration {
         version: 11,
         name: "0011_service_accounts",
         sql: include_str!("../migrations/sqlite/0011_service_accounts.sql"),
-        legacy_columns: &[("users", "created_by")],
     },
     Migration {
         version: 12,
         name: "0012_prompt_fields",
         sql: include_str!("../migrations/sqlite/0012_prompt_fields.sql"),
-        legacy_columns: &[("templates", "prompt_fields")],
     },
     Migration {
         version: 13,
         name: "0013_template_groups",
         sql: include_str!("../migrations/sqlite/0013_template_groups.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 14,
         name: "0014_template_single_group",
         sql: include_str!("../migrations/sqlite/0014_template_single_group.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 15,
         name: "0015_host_latest",
         sql: include_str!("../migrations/sqlite/0015_host_latest.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 16,
         name: "0016_overview_job_window",
         sql: include_str!("../migrations/sqlite/0016_overview_job_window.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 17,
         name: "0017_job_finish_indexes",
         sql: include_str!("../migrations/sqlite/0017_job_finish_indexes.sql"),
-        legacy_columns: &[],
     },
 ];
 
@@ -169,110 +137,86 @@ pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 1,
         name: "0001_baseline",
         sql: include_str!("../migrations/postgres/0001_baseline.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 2,
         name: "0002_workflow_version",
         sql: include_str!("../migrations/postgres/0002_workflow_version.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 3,
         name: "0003_host_results",
         sql: include_str!("../migrations/postgres/0003_host_results.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 4,
         name: "0004_sync_actor",
         sql: include_str!("../migrations/postgres/0004_sync_actor.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 5,
         name: "0005_activity",
         sql: include_str!("../migrations/postgres/0005_activity.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 6,
         name: "0006_api_token_expiry",
         sql: include_str!("../migrations/postgres/0006_api_token_expiry.sql"),
-        legacy_columns: &[("api_tokens", "expires_at")],
     },
     Migration {
         version: 7,
         name: "0007_session_identity",
         sql: include_str!("../migrations/postgres/0007_session_identity.sql"),
-        legacy_columns: &[
-            ("sessions", "id"),
-            ("sessions", "created_at"),
-            ("sessions", "last_seen_at"),
-        ],
     },
     Migration {
         version: 8,
         name: "0008_api_token_scope",
         sql: include_str!("../migrations/postgres/0008_api_token_scope.sql"),
-        legacy_columns: &[("api_tokens", "scope")],
     },
     Migration {
         version: 9,
         name: "0009_hook_delivery_indexes",
         sql: include_str!("../migrations/postgres/0009_hook_delivery_indexes.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 10,
         name: "0010_inventory_vars",
         sql: include_str!("../migrations/postgres/0010_inventory_vars.sql"),
-        legacy_columns: &[
-            ("inventories", "vars_json"),
-            ("inventory_sources", "vars_json"),
-        ],
     },
     Migration {
         version: 11,
         name: "0011_service_accounts",
         sql: include_str!("../migrations/postgres/0011_service_accounts.sql"),
-        legacy_columns: &[("users", "created_by")],
     },
     Migration {
         version: 12,
         name: "0012_prompt_fields",
         sql: include_str!("../migrations/postgres/0012_prompt_fields.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 13,
         name: "0013_template_groups",
         sql: include_str!("../migrations/postgres/0013_template_groups.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 14,
         name: "0014_template_single_group",
         sql: include_str!("../migrations/postgres/0014_template_single_group.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 15,
         name: "0015_host_latest",
         sql: include_str!("../migrations/postgres/0015_host_latest.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 16,
         name: "0016_overview_job_window",
         sql: include_str!("../migrations/postgres/0016_overview_job_window.sql"),
-        legacy_columns: &[],
     },
     Migration {
         version: 17,
         name: "0017_job_finish_indexes",
         sql: include_str!("../migrations/postgres/0017_job_finish_indexes.sql"),
-        legacy_columns: &[],
     },
 ];
 
@@ -280,352 +224,6 @@ const META_TABLE: &str = "CREATE TABLE IF NOT EXISTS schema_meta (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 )";
-
-const LEGACY_MARKER: &str = "legacy_reconciled";
-
-fn column_exists(c: &Connection, table: &str, column: &str) -> AppResult<bool> {
-    let mut stmt = c.prepare(&format!("PRAGMA table_info({table})"))?;
-    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
-    for name in rows {
-        if name? == column {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn legacy_migrate(c: &Connection) -> AppResult<()> {
-    if !column_exists(c, "users", "disabled")? {
-        c.execute(
-            "ALTER TABLE users ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-    }
-    if !column_exists(c, "users", "email")? {
-        c.execute("ALTER TABLE users ADD COLUMN email TEXT", [])?;
-    }
-    if !column_exists(c, "teams", "organization_id")? {
-        c.execute("ALTER TABLE teams ADD COLUMN organization_id TEXT", [])?;
-    }
-    if !column_exists(c, "projects", "organization_id")? {
-        c.execute("ALTER TABLE projects ADD COLUMN organization_id TEXT", [])?;
-    }
-    let mut stmt = c.prepare(
-        "SELECT id, name FROM teams WHERE organization_id IS NULL OR organization_id = ''",
-    )?;
-    let pending = stmt.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    let pending = pending.collect::<Result<Vec<_>, _>>()?;
-    drop(stmt);
-    for (team_id, name) in pending {
-        let org_id = format!("org-{team_id}");
-        let org_name = match c.query_row(
-            "SELECT id FROM organizations WHERE name = ?1",
-            [&name],
-            |row| row.get::<_, String>(0),
-        ) {
-            Ok(existing) => {
-                c.execute(
-                    "UPDATE teams SET organization_id = ?2 WHERE id = ?1",
-                    params![team_id, existing],
-                )?;
-                continue;
-            }
-            Err(rusqlite::Error::QueryReturnedNoRows) => name,
-            Err(err) => return Err(err.into()),
-        };
-        c.execute(
-            "INSERT INTO organizations (id, name, description, created_at) VALUES (?1, ?2, '', ?3)",
-            params![org_id, org_name, now()],
-        )?;
-        c.execute(
-            "UPDATE teams SET organization_id = ?2 WHERE id = ?1",
-            params![team_id, org_id],
-        )?;
-    }
-    c.execute(
-        "UPDATE projects SET organization_id = (
-            SELECT organization_id FROM teams WHERE teams.id = projects.team_id
-         ) WHERE organization_id IS NULL OR organization_id = ''",
-        [],
-    )?;
-    if !column_exists(c, "inventories", "source_kind")? {
-        c.execute(
-            "ALTER TABLE inventories ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'ini'",
-            [],
-        )?;
-    }
-    if !column_exists(c, "inventories", "source_json")? {
-        c.execute(
-            "ALTER TABLE inventories ADD COLUMN source_json TEXT NOT NULL DEFAULT '{}'",
-            [],
-        )?;
-    }
-    if !column_exists(c, "inventories", "credential_id")? {
-        c.execute("ALTER TABLE inventories ADD COLUMN credential_id TEXT", [])?;
-    }
-    if !column_exists(c, "credentials", "auto")? {
-        c.execute(
-            "ALTER TABLE credentials ADD COLUMN auto INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-    }
-    if !column_exists(c, "credentials", "disabled")? {
-        c.execute(
-            "ALTER TABLE credentials ADD COLUMN disabled INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-    }
-    c.execute("UPDATE credentials SET auto = 0 WHERE auto = 1", [])?;
-    c.execute(
-        "INSERT INTO inventory_sources (
-            id, inventory_id, name, kind, source_json, credential_id, body, position, created_at
-         )
-         SELECT i.id || '-quelle', i.id,
-            CASE i.source_kind
-                WHEN 'netbox' THEN 'NetBox'
-                WHEN 'project' THEN 'Project'
-                WHEN 'mixed' THEN 'Mixed'
-                ELSE 'Manual'
-            END,
-            CASE WHEN i.source_kind = 'mixed' THEN 'ini' ELSE i.source_kind END,
-            COALESCE(NULLIF(i.source_json, ''), '{}'),
-            i.credential_id,
-            i.body,
-            0,
-            i.created_at
-         FROM inventories i
-         WHERE NOT EXISTS (
-            SELECT 1 FROM inventory_sources s WHERE s.inventory_id = i.id
-         )",
-        [],
-    )?;
-    if !column_exists(c, "jobs", "parameters")? {
-        c.execute(
-            "ALTER TABLE jobs ADD COLUMN parameters TEXT NOT NULL DEFAULT '{}'",
-            [],
-        )?;
-    }
-    if !column_exists(c, "jobs", "failed_hosts")? {
-        c.execute(
-            "ALTER TABLE jobs ADD COLUMN failed_hosts TEXT NOT NULL DEFAULT '[]'",
-            [],
-        )?;
-    }
-    c.execute(
-        "INSERT INTO template_credentials (template_id, credential_id, position)
-         SELECT t.id, t.credential_id, 0
-         FROM templates t
-         WHERE t.credential_id IS NOT NULL
-           AND t.credential_id != ''
-           AND EXISTS (SELECT 1 FROM credentials c WHERE c.id = t.credential_id)
-           AND NOT EXISTS (
-                SELECT 1 FROM template_credentials tc WHERE tc.template_id = t.id
-           )",
-        [],
-    )?;
-    if !column_exists(c, "environments", "organization_id")? {
-        c.execute(
-            "ALTER TABLE environments ADD COLUMN organization_id TEXT",
-            [],
-        )?;
-    }
-    if !column_exists(c, "environments", "network")? {
-        c.execute(
-            "ALTER TABLE environments ADD COLUMN network TEXT NOT NULL DEFAULT ''",
-            [],
-        )?;
-    }
-    if !column_exists(c, "environments", "tool")? {
-        c.execute(
-            "ALTER TABLE environments ADD COLUMN tool TEXT NOT NULL DEFAULT 'any'",
-            [],
-        )?;
-    }
-    if !column_exists(c, "templates", "no_environment")? {
-        c.execute(
-            "ALTER TABLE templates ADD COLUMN no_environment INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-        c.execute(
-            "UPDATE templates SET no_environment = 1
-             WHERE environment_id IS NULL OR environment_id = ''",
-            [],
-        )?;
-    }
-    if !column_exists(c, "templates", "update_on_launch")? {
-        c.execute(
-            "ALTER TABLE templates ADD COLUMN update_on_launch INTEGER NOT NULL DEFAULT 1",
-            [],
-        )?;
-    }
-    if !column_exists(c, "projects", "admin_saved")? {
-        c.execute(
-            "ALTER TABLE projects ADD COLUMN admin_saved INTEGER NOT NULL DEFAULT 1",
-            [],
-        )?;
-    }
-    if !column_exists(c, "projects", "credential_id")? {
-        c.execute("ALTER TABLE projects ADD COLUMN credential_id TEXT", [])?;
-    }
-    for column in [
-        "last_sync_at",
-        "last_sync_commit",
-        "last_sync_status",
-        "last_sync_by",
-    ] {
-        if !column_exists(c, "projects", column)? {
-            c.execute(
-                &format!("ALTER TABLE projects ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"),
-                [],
-            )?;
-        }
-    }
-    for column in ["last_sync_at", "last_sync_status", "last_sync_by"] {
-        if !column_exists(c, "inventories", column)? {
-            c.execute(
-                &format!("ALTER TABLE inventories ADD COLUMN {column} TEXT NOT NULL DEFAULT ''"),
-                [],
-            )?;
-        }
-    }
-    if !column_exists(c, "templates", "admin_saved")? {
-        c.execute(
-            "ALTER TABLE templates ADD COLUMN admin_saved INTEGER NOT NULL DEFAULT 1",
-            [],
-        )?;
-    }
-    if !column_exists(c, "templates", "prompt_on_launch")? {
-        c.execute(
-            "ALTER TABLE templates ADD COLUMN prompt_on_launch INTEGER NOT NULL DEFAULT 0",
-            [],
-        )?;
-    }
-    if !column_exists(c, "inventories", "admin_saved")? {
-        c.execute(
-            "ALTER TABLE inventories ADD COLUMN admin_saved INTEGER NOT NULL DEFAULT 1",
-            [],
-        )?;
-    }
-    if !column_exists(c, "workflows", "admin_saved")? {
-        c.execute(
-            "ALTER TABLE workflows ADD COLUMN admin_saved INTEGER NOT NULL DEFAULT 1",
-            [],
-        )?;
-    }
-    c.execute_batch(
-        "CREATE TABLE IF NOT EXISTS api_tokens (
-  id TEXT PRIMARY KEY,
-  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  name TEXT NOT NULL,
-  prefix TEXT NOT NULL,
-  token_hash TEXT NOT NULL UNIQUE,
-  created_at TEXT NOT NULL,
-  last_used_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_api_tokens_user ON api_tokens(user_id);
-CREATE TABLE IF NOT EXISTS schedules (
-  id TEXT PRIMARY KEY,
-  team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
-  name TEXT NOT NULL,
-  target_kind TEXT NOT NULL,
-  target_id TEXT NOT NULL,
-  timezone TEXT NOT NULL,
-  start_date TEXT NOT NULL,
-  start_time TEXT NOT NULL,
-  frequency TEXT NOT NULL,
-  weekdays TEXT NOT NULL DEFAULT '',
-  end_kind TEXT NOT NULL,
-  end_count INTEGER,
-  end_date TEXT,
-  enabled INTEGER NOT NULL DEFAULT 1,
-  next_run_at TEXT,
-  missed_at TEXT,
-  occurrence_count INTEGER NOT NULL DEFAULT 0,
-  created_by TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL,
-  UNIQUE (target_kind, target_id, name)
-);
-CREATE INDEX IF NOT EXISTS idx_schedules_due ON schedules(enabled, next_run_at);
-CREATE INDEX IF NOT EXISTS idx_schedules_target ON schedules(target_kind, target_id);",
-    )?;
-    if !column_exists(c, "schedules", "updated_by")? {
-        c.execute(
-            "ALTER TABLE schedules ADD COLUMN updated_by TEXT NOT NULL DEFAULT ''",
-            [],
-        )?;
-        c.execute(
-            "UPDATE schedules SET updated_by = created_by WHERE updated_by = ''",
-            [],
-        )?;
-    }
-    if !column_exists(c, "schedules", "launch_block")? {
-        c.execute("ALTER TABLE schedules ADD COLUMN launch_block TEXT", [])?;
-    }
-    c.execute_batch(
-        "CREATE INDEX IF NOT EXISTS idx_jobs_team_created ON jobs(team_id, created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_jobs_team_status ON jobs(team_id, status, created_at DESC);",
-    )?;
-    let sources = {
-        let mut stmt = c.prepare("SELECT id, source_json FROM inventory_sources")?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?;
-        rows.collect::<Result<Vec<_>, _>>()?
-    };
-    for (id, raw) in sources {
-        let Ok(mut value) = serde_json::from_str::<Value>(&raw) else {
-            continue;
-        };
-        let Some(object) = value.as_object_mut() else {
-            continue;
-        };
-        let has_ca = object
-            .get("ca_file")
-            .and_then(Value::as_str)
-            .is_some_and(|text| !text.is_empty());
-        if !has_ca {
-            continue;
-        }
-        object.remove("ca_file");
-        if object.get("validate_certs").and_then(Value::as_bool) == Some(false) {
-            object.insert("validate_certs".to_string(), Value::Bool(true));
-        }
-        c.execute(
-            "UPDATE inventory_sources SET source_json = ?2 WHERE id = ?1",
-            params![id, value.to_string()],
-        )?;
-    }
-    let legacy_ldap_ca = c
-        .query_row(
-            "SELECT value FROM settings WHERE key = 'ldap_ca_file'",
-            [],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?;
-    if let Some(ca_file) = legacy_ldap_ca.as_deref() {
-        if !ca_file.is_empty() {
-            let insecure = c
-                .query_row(
-                    "SELECT value FROM settings WHERE key = 'ldap_tls_insecure'",
-                    [],
-                    |row| row.get::<_, String>(0),
-                )
-                .optional()?
-                .is_some_and(|value| value == "1" || value == "true");
-            if insecure {
-                c.execute(
-                    "UPDATE settings SET value = '0' WHERE key = 'ldap_tls_insecure'",
-                    [],
-                )?;
-            }
-        }
-        c.execute("DELETE FROM settings WHERE key = 'ldap_ca_file'", [])?;
-    }
-    Ok(())
-}
 
 pub(crate) fn schema_version(c: &Connection) -> AppResult<u32> {
     Ok(c.query_row("PRAGMA user_version", [], |row| row.get(0))?)
@@ -640,24 +238,33 @@ fn check_supported(found: u32) -> AppResult<()> {
     Ok(())
 }
 
-fn legacy_reconciled(c: &Connection) -> AppResult<bool> {
+fn baseline_recorded(c: &Connection) -> AppResult<bool> {
+    let has_meta: i64 = c.query_row(
+        "SELECT EXISTS (
+            SELECT 1 FROM sqlite_master
+            WHERE type = 'table' AND name = 'schema_meta'
+         )",
+        [],
+        |row| row.get(0),
+    )?;
+    if has_meta == 0 {
+        return Ok(false);
+    }
     let value = c
         .query_row(
-            "SELECT value FROM schema_meta WHERE key = ?1",
-            [LEGACY_MARKER],
+            "SELECT value FROM schema_meta WHERE key = 'migration:1'",
+            [],
             |row| row.get::<_, String>(0),
         )
         .optional()?;
-    Ok(value.is_some())
+    Ok(value.as_deref() == Some("0001_baseline"))
 }
 
-fn mark_legacy_reconciled(c: &Connection) -> AppResult<()> {
-    c.execute(
-        "INSERT INTO schema_meta (key, value) VALUES (?1, '1')
-         ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-        [LEGACY_MARKER],
-    )?;
-    Ok(())
+fn legacy_database_error() -> ApiError {
+    ApiError::Internal(
+        "The database predates the numbered baseline migration. Start Koreograf once on a release between 0.1.0-alpha.13 and this one to upgrade it, then start this build again."
+            .to_string(),
+    )
 }
 
 fn apply_sqlite_migrations(c: &Connection, migrations: &[Migration]) -> AppResult<()> {
@@ -667,16 +274,7 @@ fn apply_sqlite_migrations(c: &Connection, migrations: &[Migration]) -> AppResul
             continue;
         }
         let transaction = c.unchecked_transaction()?;
-        let mut resolved_by_legacy = !migration.legacy_columns.is_empty();
-        for (table, column) in migration.legacy_columns {
-            if !column_exists(&transaction, table, column)? {
-                resolved_by_legacy = false;
-                break;
-            }
-        }
-        if !resolved_by_legacy {
-            transaction.execute_batch(migration.sql)?;
-        }
+        transaction.execute_batch(migration.sql)?;
         transaction.pragma_update(None, "user_version", migration.version)?;
         transaction.execute(
             "INSERT INTO schema_meta (key, value) VALUES (?1, ?2)
@@ -700,20 +298,10 @@ pub(crate) fn ensure_schema(c: &Connection) -> AppResult<()> {
         [],
         |row| row.get(0),
     )?;
+    if found <= BASELINE_VERSION && !baseline_recorded(c)? && (found > 0 || had_tables == 1) {
+        return Err(legacy_database_error());
+    }
     c.execute_batch(META_TABLE)?;
-    if found < BASELINE_VERSION {
-        apply_sqlite_migrations(c, &SQLITE_MIGRATIONS[..1])?;
-    }
-    if found <= BASELINE_VERSION && !legacy_reconciled(c)? {
-        if had_tables == 1 {
-            let transaction = c.unchecked_transaction()?;
-            legacy_migrate(&transaction)?;
-            mark_legacy_reconciled(&transaction)?;
-            transaction.commit()?;
-        } else {
-            mark_legacy_reconciled(c)?;
-        }
-    }
     apply_sqlite_migrations(c, SQLITE_MIGRATIONS)
 }
 
@@ -732,31 +320,6 @@ pub(crate) async fn ensure_postgres_schema(client: &tokio_postgres::Client) -> A
         .unwrap_or(0);
     check_supported(found)?;
     apply_postgres_migrations(client, POSTGRES_MIGRATIONS, found).await?;
-    if found <= BASELINE_VERSION && !postgres_legacy_reconciled(client).await? {
-        mark_postgres_legacy_reconciled(client).await?;
-    }
-    Ok(())
-}
-
-async fn postgres_legacy_reconciled(client: &tokio_postgres::Client) -> AppResult<bool> {
-    let value: Option<String> = client
-        .query_opt(
-            "SELECT value FROM schema_meta WHERE key = $1",
-            &[&LEGACY_MARKER],
-        )
-        .await?
-        .map(|row| row.get(0));
-    Ok(value.is_some())
-}
-
-async fn mark_postgres_legacy_reconciled(client: &tokio_postgres::Client) -> AppResult<()> {
-    client
-        .execute(
-            "INSERT INTO schema_meta (key, value) VALUES ($1, '1')
-             ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            &[&LEGACY_MARKER],
-        )
-        .await?;
     Ok(())
 }
 
@@ -1360,10 +923,7 @@ mod tests {
         grant_manual_membership, insert_organization, insert_team, list_members, team_by_id,
         upsert_membership,
     };
-    use crate::features::inventories::store::inventory;
     use crate::features::jobs::store::{insert_job, list_jobs};
-    use crate::features::projects::store::{list_projects, project};
-    use crate::features::workflows::store::workflow;
     use crate::store::environments::{environment, insert_environment, list_environments};
 
     fn sample_job(id: &str, team_id: &str, name: &str, created_at: &str) -> Job {
@@ -1385,20 +945,6 @@ mod tests {
             parameters: "{}".into(),
             failed_hosts: "[]".into(),
         }
-    }
-
-    fn forget_legacy_marker(conn: &Connection) {
-        conn.execute("DELETE FROM schema_meta WHERE key = ?1", [LEGACY_MARKER])
-            .unwrap();
-    }
-
-    fn rewind_to_legacy(conn: &Connection) {
-        conn.execute("ALTER TABLE workflows DROP COLUMN version", [])
-            .unwrap();
-        conn.execute("ALTER TABLE templates DROP COLUMN group_id", [])
-            .unwrap();
-        conn.pragma_update(None, "user_version", BASELINE_VERSION)
-            .unwrap();
     }
 
     fn job_database(prefix: &str) -> (std::path::PathBuf, Connection) {
@@ -1558,295 +1104,6 @@ mod tests {
     }
 
     #[test]
-    fn an_old_template_keeps_running_without_an_environment() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("koreograf-template-env-{nanos}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let conn = open(&dir.join("koreograf.db")).unwrap();
-        conn.execute("PRAGMA foreign_keys = OFF", []).unwrap();
-        conn.execute("ALTER TABLE templates DROP COLUMN no_environment", [])
-            .unwrap();
-        conn.execute(
-            "INSERT INTO templates (
-                id, team_id, name, description, tool, environment_id, entrypoint,
-                extra_vars, spec, created_at
-             ) VALUES
-                ('old', 'team', 'Alt', '', 'shell', NULL, '', '{}', '{}', '2020-01-01T00:00:00Z'),
-                ('with-env', 'team', 'Alt mit Umgebung', '', 'shell', 'ee', '', '{}', '{}', '2020-01-01T00:00:00Z')",
-            [],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO environments (id, name, tool, image, pull_policy, created_at)
-             VALUES ('ee', 'Alt', 'any', 'quay.io/example/ee:1', 'if_not_present', '2020-01-01T00:00:00Z')",
-            [],
-        )
-        .unwrap();
-        forget_legacy_marker(&conn);
-        rewind_to_legacy(&conn);
-        ensure_schema(&conn).unwrap();
-        let old: i64 = conn
-            .query_row(
-                "SELECT no_environment FROM templates WHERE id = 'old'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let with_env: i64 = conn
-            .query_row(
-                "SELECT no_environment FROM templates WHERE id = 'with-env'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(old, 1);
-        assert_eq!(with_env, 0);
-        assert_eq!(environment(&conn, "ee").unwrap().unwrap().tool, "any");
-        drop(conn);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn an_old_template_updates_on_launch() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("koreograf-template-sync-{nanos}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let conn = open(&dir.join("koreograf.db")).unwrap();
-        conn.execute("PRAGMA foreign_keys = OFF", []).unwrap();
-        conn.execute("ALTER TABLE templates DROP COLUMN update_on_launch", [])
-            .unwrap();
-        conn.execute("ALTER TABLE templates DROP COLUMN admin_saved", [])
-            .unwrap();
-        conn.execute("ALTER TABLE templates DROP COLUMN prompt_on_launch", [])
-            .unwrap();
-        conn.execute(
-            "INSERT INTO templates (
-                id, team_id, name, description, tool, entrypoint, extra_vars, spec, created_at
-             ) VALUES ('t1', 'team', 'Alt', '', 'shell', '', '{}', '{}', '2020-01-01T00:00:00Z')",
-            [],
-        )
-        .unwrap();
-        forget_legacy_marker(&conn);
-        rewind_to_legacy(&conn);
-        ensure_schema(&conn).unwrap();
-        let value: i64 = conn
-            .query_row(
-                "SELECT update_on_launch FROM templates WHERE id = 't1'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(value, 1);
-        let saved: i64 = conn
-            .query_row(
-                "SELECT admin_saved FROM templates WHERE id = 't1'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(saved, 1);
-        let prompt: i64 = conn
-            .query_row(
-                "SELECT prompt_on_launch FROM templates WHERE id = 't1'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(prompt, 0);
-        drop(conn);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn an_old_inventory_and_workflow_stay_released() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("koreograf-release-migrate-{nanos}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let conn = open(&dir.join("koreograf.db")).unwrap();
-        conn.execute("PRAGMA foreign_keys = OFF", []).unwrap();
-        conn.execute("ALTER TABLE inventories DROP COLUMN admin_saved", [])
-            .unwrap();
-        conn.execute("ALTER TABLE workflows DROP COLUMN admin_saved", [])
-            .unwrap();
-        conn.execute(
-            "INSERT INTO inventories (id, team_id, name, body, created_at)
-             VALUES ('i1', 'team', 'Old', '', '2020-01-01T00:00:00Z')",
-            [],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO workflows (id, team_id, name, graph, created_at)
-             VALUES ('w1', 'team', 'Old', '{}', '2020-01-01T00:00:00Z')",
-            [],
-        )
-        .unwrap();
-        forget_legacy_marker(&conn);
-        rewind_to_legacy(&conn);
-        ensure_schema(&conn).unwrap();
-        let inventory = inventory(&conn, "i1").unwrap().unwrap();
-        let workflow = workflow(&conn, "w1").unwrap().unwrap();
-        assert!(inventory.admin_saved);
-        assert!(workflow.admin_saved);
-        drop(conn);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn migration_drops_legacy_ca_files_and_keeps_verification_on() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("koreograf-migrate-ca-{nanos}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let conn = Connection::open(dir.join("koreograf.db")).unwrap();
-        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
-        conn.execute_batch(SQLITE_MIGRATIONS[0].sql).unwrap();
-        conn.execute(
-            "INSERT INTO inventory_sources (id, inventory_id, name, kind, source_json, created_at)
-             VALUES ('s1', 'i1', 'NetBox', 'netbox', ?1, '2020-01-01T00:00:00Z')",
-            [r#"{"api_endpoint":"https://netbox.example","validate_certs":false,"ca_file":"/etc/ca.pem"}"#],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO settings (key, value) VALUES ('ldap_ca_file', '/etc/ldap.pem')",
-            [],
-        )
-        .unwrap();
-        conn.execute(
-            "INSERT INTO settings (key, value) VALUES ('ldap_tls_insecure', '1')",
-            [],
-        )
-        .unwrap();
-        ensure_schema(&conn).unwrap();
-        let raw: String = conn
-            .query_row(
-                "SELECT source_json FROM inventory_sources WHERE id = 's1'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        let value: Value = serde_json::from_str(&raw).unwrap();
-        assert!(value.get("ca_file").is_none(), "{raw}");
-        assert_eq!(value["validate_certs"], Value::Bool(true));
-        let insecure: Option<String> = conn
-            .query_row(
-                "SELECT value FROM settings WHERE key = 'ldap_tls_insecure'",
-                [],
-                |row| row.get(0),
-            )
-            .ok();
-        assert_eq!(insecure.as_deref(), Some("0"));
-        conn.execute(
-            "INSERT INTO settings (key, value) VALUES ('ldap_ca_file', '')",
-            [],
-        )
-        .unwrap();
-        conn.execute(
-            "UPDATE settings SET value = '1' WHERE key = 'ldap_tls_insecure'",
-            [],
-        )
-        .unwrap();
-        forget_legacy_marker(&conn);
-        rewind_to_legacy(&conn);
-        ensure_schema(&conn).unwrap();
-        let insecure: Option<String> = conn
-            .query_row(
-                "SELECT value FROM settings WHERE key = 'ldap_tls_insecure'",
-                [],
-                |row| row.get(0),
-            )
-            .ok();
-        assert_eq!(
-            insecure.as_deref(),
-            Some("1"),
-            "a blank path keeps the opt-out"
-        );
-        let ca: Option<String> = conn
-            .query_row(
-                "SELECT value FROM settings WHERE key = 'ldap_ca_file'",
-                [],
-                |row| row.get(0),
-            )
-            .ok();
-        assert!(ca.is_none());
-        drop(conn);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn migrates_existing_teams_into_organizations() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("koreograf-migrate-{nanos}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("koreograf.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE organizations (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL UNIQUE,
-                    description TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL
-                );
-                CREATE TABLE teams (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL UNIQUE,
-                    description TEXT NOT NULL DEFAULT '',
-                    ldap_group TEXT,
-                    created_at TEXT NOT NULL
-                );
-                CREATE TABLE projects (
-                    id TEXT PRIMARY KEY,
-                    team_id TEXT NOT NULL,
-                    name TEXT NOT NULL,
-                    source_type TEXT NOT NULL,
-                    source TEXT NOT NULL,
-                    revision TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL
-                );
-                INSERT INTO organizations (id, name, description, created_at)
-                    VALUES ('keep-me', 'Alpha', '', '2020-01-01T00:00:00Z');
-                INSERT INTO teams (id, name, description, created_at)
-                    VALUES ('alpha', 'Alpha', '', '2020-01-01T00:00:00Z');
-                INSERT INTO teams (id, name, description, created_at)
-                    VALUES ('beta', 'Beta', '', '2020-01-01T00:00:00Z');
-                INSERT INTO projects (id, team_id, name, source_type, source, created_at)
-                    VALUES ('p1', 'beta', 'Demo', 'path', '/tmp', '2020-01-01T00:00:00Z');",
-            )
-            .unwrap();
-        }
-        let conn = open(&path).unwrap();
-        let alpha = team_by_id(&conn, "alpha").unwrap().unwrap();
-        let beta = team_by_id(&conn, "beta").unwrap().unwrap();
-        assert_eq!(alpha.organization_id, "keep-me");
-        assert_eq!(alpha.organization_name, "Alpha");
-        assert_eq!(beta.organization_id, "org-beta");
-        assert_eq!(beta.organization_name, "Beta");
-        let project = project(&conn, "p1").unwrap().unwrap();
-        assert_eq!(project.organization_id, beta.organization_id);
-        assert!(project.admin_saved);
-        assert!(list_projects(&conn, "beta")
-            .unwrap()
-            .iter()
-            .any(|item| item.id == "p1"));
-        drop(conn);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn manual_grant_leaves_an_ldap_membership() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1960,47 +1217,6 @@ mod tests {
     }
 
     #[test]
-    fn migrates_environments_without_an_organization_column() {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("koreograf-env-migrate-{nanos}"));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("koreograf.db");
-        {
-            let conn = Connection::open(&path).unwrap();
-            conn.execute_batch(
-                "CREATE TABLE environments (
-                    id TEXT PRIMARY KEY,
-                    team_id TEXT,
-                    name TEXT NOT NULL,
-                    image TEXT NOT NULL,
-                    pull_policy TEXT NOT NULL,
-                    description TEXT NOT NULL DEFAULT '',
-                    created_at TEXT NOT NULL
-                );
-                INSERT INTO environments (
-                    id, team_id, name, image, pull_policy, description, created_at
-                ) VALUES (
-                    'ee', 'team-a', 'Alt', 'quay.io/ansible/awx-ee:latest',
-                    'if_not_present', '', '2020-01-01T00:00:00Z'
-                );",
-            )
-            .unwrap();
-        }
-        let conn = open(&path).unwrap();
-        let item = environment(&conn, "ee").unwrap().unwrap();
-        assert_eq!(item.scope, "team");
-        assert_eq!(item.team_id.as_deref(), Some("team-a"));
-        assert!(item.organization_id.is_none());
-        assert_eq!(item.network, "");
-        assert_eq!(item.tool, "any");
-        drop(conn);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn the_migrations_end_at_the_supported_version() {
         assert_eq!(SQLITE_MIGRATIONS.last().unwrap().version, SCHEMA_VERSION);
         assert_eq!(POSTGRES_MIGRATIONS.last().unwrap().version, SCHEMA_VERSION);
@@ -2071,7 +1287,6 @@ mod tests {
             version: SCHEMA_VERSION + 1,
             name: "9999_broken",
             sql: "CREATE TABLE broken (id TEXT",
-            legacy_columns: &[],
         }];
         assert!(apply_sqlite_migrations(&conn, &migrations).is_err());
         assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
@@ -2088,11 +1303,9 @@ mod tests {
     #[test]
     fn the_expiry_migration_keeps_existing_tokens_valid() {
         let conn = Connection::open_in_memory().unwrap();
-        ensure_schema(&conn).unwrap();
-        conn.execute("ALTER TABLE api_tokens DROP COLUMN expires_at", [])
-            .unwrap();
-        conn.execute("ALTER TABLE api_tokens DROP COLUMN scope", [])
-            .unwrap();
+        conn.execute_batch(META_TABLE).unwrap();
+        apply_sqlite_migrations(&conn, &SQLITE_MIGRATIONS[..5]).unwrap();
+        conn.execute("PRAGMA foreign_keys = OFF", []).unwrap();
         conn.execute(
             "INSERT INTO users (id, username, display_name, password_hash, auth_source,
                 is_admin, disabled, created_at)
@@ -2106,9 +1319,6 @@ mod tests {
             [],
         )
         .unwrap();
-        conn.execute("ALTER TABLE templates DROP COLUMN group_id", [])
-            .unwrap();
-        conn.pragma_update(None, "user_version", 5).unwrap();
         ensure_schema(&conn).unwrap();
         let (expires, scope): (Option<String>, String) = conn
             .query_row(
@@ -2208,34 +1418,28 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_database_is_reconciled_once() {
-        let conn = Connection::open_in_memory().unwrap();
-        ensure_schema(&conn).unwrap();
-        assert!(legacy_reconciled(&conn).unwrap());
-        conn.execute(
-            "INSERT INTO settings (key, value) VALUES ('ldap_ca_file', '/keep')",
-            [],
-        )
-        .unwrap();
-        ensure_schema(&conn).unwrap();
-        let kept: Option<String> = conn
-            .query_row(
-                "SELECT value FROM settings WHERE key = 'ldap_ca_file'",
-                [],
-                |row| row.get(0),
-            )
-            .ok();
-        assert_eq!(kept.as_deref(), Some("/keep"));
-        forget_legacy_marker(&conn);
-        rewind_to_legacy(&conn);
-        ensure_schema(&conn).unwrap();
-        let removed: Option<String> = conn
-            .query_row(
-                "SELECT value FROM settings WHERE key = 'ldap_ca_file'",
-                [],
-                |row| row.get(0),
-            )
-            .ok();
-        assert!(removed.is_none());
+    fn a_version_one_database_without_the_baseline_marker_is_refused() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("koreograf-baseline-marker-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("koreograf.db");
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SQLITE_MIGRATIONS[0].sql).unwrap();
+            conn.pragma_update(None, "user_version", BASELINE_VERSION)
+                .unwrap();
+        }
+        let err = match open(&path) {
+            Ok(_) => panic!("a pre-baseline database must not open"),
+            Err(err) => err,
+        };
+        assert!(
+            err.to_string().contains("0.1.0-alpha.13"),
+            "the error names the minimum upgrade release: {err}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
