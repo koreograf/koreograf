@@ -3965,6 +3965,15 @@ fn seed_glance_rows(
             (team_id, inventory, host, result, ts),
         )
         .unwrap();
+        db.execute(
+            "INSERT INTO host_latest (team_id, inventory_id, host, result, ts)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (team_id, inventory_id, host) DO UPDATE
+             SET result = excluded.result, ts = excluded.ts
+             WHERE excluded.ts >= host_latest.ts",
+            (team_id, inventory, host, result, ts),
+        )
+        .unwrap();
     };
     insert_host("glance-inv-a", team, "web-a", "failed", &finished);
     insert_host(
@@ -4858,6 +4867,92 @@ async fn overview_glance_counts_finished_jobs_on_postgres() {
     .await;
     assert_eq!(status, StatusCode::OK, "{second}");
     assert_eq!(glance(&second), glance(&first));
+}
+
+#[cfg(feature = "test-helpers")]
+#[tokio::test(flavor = "multi_thread")]
+async fn overview_host_glance_follows_the_latest_result() {
+    let harness = TestApp::boot("host-glance-latest", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+    let (cookie, team) = harness.sign_in().await;
+    let now = chrono::Utc::now();
+    let stamp = |offset: chrono::Duration| (now + offset).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let created = stamp(chrono::Duration::zero());
+    harness
+        .execute_sql(&format!(
+            "INSERT INTO inventories (id, team_id, name, body, created_at)
+             VALUES ('glance-latest-inv', '{team}', 'Latest', '', '{created}')"
+        ))
+        .await;
+
+    let record = |host: &str, result: &str, at: &str| {
+        harness
+            .state
+            .record_host_result_for_test(
+                "glance-latest-job",
+                &team,
+                Some("glance-latest-inv"),
+                host,
+                result,
+                at,
+            )
+            .expect("host result");
+    };
+    let glance = |overview: &Value| overview["glance"]["hosts"].clone();
+
+    record("web-1", "failed", &stamp(chrono::Duration::hours(-2)));
+    let (status, failed, _) = call(
+        &app,
+        "GET",
+        "/api/v1/overview",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{failed}");
+    assert_eq!(glance(&failed)["failed"], 1);
+    assert_eq!(glance(&failed)["stale"], 0);
+    assert_eq!(glance(&failed)["items"][0]["host"], "web-1");
+    assert_eq!(glance(&failed)["items"][0]["result"], "failed");
+
+    record("web-1", "ok", &stamp(chrono::Duration::hours(-1)));
+    let (status, recovered, _) = call(
+        &app,
+        "GET",
+        "/api/v1/overview",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{recovered}");
+    assert_eq!(glance(&recovered)["failed"], 0);
+    assert_eq!(glance(&recovered)["stale"], 0);
+    assert_eq!(glance(&recovered)["items"], json!([]));
+
+    record("web-1", "unreachable", &stamp(chrono::Duration::hours(-3)));
+    let (status, older, _) = call(
+        &app,
+        "GET",
+        "/api/v1/overview",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{older}");
+    assert_eq!(glance(&older)["failed"], 0);
+    assert_eq!(glance(&older)["items"], json!([]));
+    assert_eq!(
+        harness
+            .sql_i64("SELECT COUNT(*) FROM host_results WHERE host = 'web-1'")
+            .await,
+        3
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]

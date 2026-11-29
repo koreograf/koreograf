@@ -306,6 +306,31 @@ impl AppState {
         Ok(id)
     }
 
+    #[cfg(feature = "test-helpers")]
+    pub fn record_host_result_for_test(
+        &self,
+        job_id: &str,
+        team_id: &str,
+        inventory_id: Option<&str>,
+        host: &str,
+        result: &str,
+        at: &str,
+    ) -> Result<(), ApiError> {
+        let run = db::HostRun {
+            host: host.to_string(),
+            playbook: "site.yml".to_string(),
+            role: "common".to_string(),
+            result: result.to_string(),
+            ok: 1,
+            changed: 0,
+            failed: u64::from(result == "failed"),
+            unreachable: u64::from(result == "unreachable"),
+            skipped: 0,
+        };
+        self.store()
+            .insert_host_results(job_id, team_id, inventory_id, &[run], at)
+    }
+
     pub(crate) fn replace_cipher(&self, cipher: crypto::Cipher) -> Result<(), ApiError> {
         let mut guard = self
             .cipher

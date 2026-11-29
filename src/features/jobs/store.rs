@@ -103,6 +103,13 @@ pub(crate) const INSERT_HOST_RESULT: &str = "INSERT INTO host_results (
         ok, changed, failed, unreachable, skipped, ts
      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)";
 
+pub(crate) const UPSERT_HOST_LATEST: &str = "INSERT INTO host_latest (
+        team_id, inventory_id, host, result, ts
+     ) VALUES (?1, ?2, ?3, ?4, ?5)
+     ON CONFLICT (team_id, inventory_id, host) DO UPDATE
+     SET result = excluded.result, ts = excluded.ts
+     WHERE excluded.ts >= host_latest.ts";
+
 pub(crate) const HOST_HISTORY: &str = "SELECT h.id, h.job_id, j.name, j.status,
         h.host, h.playbook, h.role, h.result,
         h.ok, h.changed, h.failed, h.unreachable, h.skipped, h.ts
@@ -159,36 +166,23 @@ pub(crate) fn failed_jobs_sql() -> String {
 }
 
 /// The hosts whose latest result failed, was unreachable, or is older than the
-/// stale cutoff. The window keeps one row per inventory and host; the count
-/// and the limited list share the same latest-row definition.
+/// stale cutoff. `host_latest` keeps one row per inventory and host, so the
+/// count and the limited list share the same latest-row definition.
 const LATEST_TEAM_HOSTS: &str = "SELECT h.inventory_id, i.name AS inventory_name, h.host,
             h.result, h.ts
-     FROM (
-        SELECT inventory_id, host, result, ts,
-               ROW_NUMBER() OVER (
-                   PARTITION BY inventory_id, host ORDER BY ts DESC, id DESC
-               ) AS latest
-        FROM host_results
-        WHERE team_id = ?1 AND inventory_id IS NOT NULL AND inventory_id <> ''
-     ) h
-     JOIN inventories i ON i.id = h.inventory_id AND i.team_id = ?1
-     WHERE h.latest = 1";
+     FROM host_latest h
+     JOIN inventories i ON i.id = h.inventory_id AND i.team_id = h.team_id
+     WHERE h.team_id = ?1";
 
 /// A host whose inventory was deleted has no row here, so the glance cannot
-/// point at a missing inventory. The window still keeps one row per inventory
+/// point at a missing inventory. `host_latest` keeps one row per inventory
 /// and host, and the count uses the same inventory check.
 pub(crate) const HOST_GLANCE_COUNTS: &str = "SELECT
-        COALESCE(SUM(CASE WHEN latest.result IN ('failed', 'unreachable') THEN 1 ELSE 0 END), 0),
-        COALESCE(SUM(CASE WHEN latest.ts < ?2 THEN 1 ELSE 0 END), 0)
-     FROM (
-        SELECT h.result, h.ts,
-               ROW_NUMBER() OVER (
-                   PARTITION BY h.inventory_id, h.host ORDER BY h.ts DESC, h.id DESC
-               ) AS latest
-        FROM host_results h
-        JOIN inventories i ON i.id = h.inventory_id AND i.team_id = h.team_id
-        WHERE h.team_id = ?1 AND h.inventory_id IS NOT NULL AND h.inventory_id <> ''
-     ) latest WHERE latest.latest = 1";
+        COALESCE(SUM(CASE WHEN h.result IN ('failed', 'unreachable') THEN 1 ELSE 0 END), 0),
+        COALESCE(SUM(CASE WHEN h.ts < ?2 THEN 1 ELSE 0 END), 0)
+     FROM host_latest h
+     JOIN inventories i ON i.id = h.inventory_id AND i.team_id = h.team_id
+     WHERE h.team_id = ?1";
 
 /// The live inventory join decides which hosts the dashboard shows. Per-host
 /// history keeps its rows when an inventory is deleted; the glance stays quiet
@@ -739,6 +733,7 @@ pub(crate) fn insert_host_results(
     runs: &[db::HostRun],
     at: &str,
 ) -> AppResult<()> {
+    let inventory = inventory_id.filter(|value| !value.is_empty());
     for run in runs {
         c.execute(
             INSERT_HOST_RESULT,
@@ -758,6 +753,12 @@ pub(crate) fn insert_host_results(
                 at
             ],
         )?;
+        if let Some(inventory_id) = inventory {
+            c.execute(
+                UPSERT_HOST_LATEST,
+                params![team_id, inventory_id, run.host, run.result, at],
+            )?;
+        }
     }
     Ok(())
 }

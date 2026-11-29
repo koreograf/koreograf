@@ -4460,6 +4460,8 @@ impl Backend for PostgresBackend {
     ) -> AppResult<()> {
         self.with_client(|client| async move {
             let sql = store::sql::postgres(jobs::store::INSERT_HOST_RESULT);
+            let latest = store::sql::postgres(jobs::store::UPSERT_HOST_LATEST);
+            let inventory = inventory_id.filter(|value| !value.is_empty());
             for run in runs {
                 client
                     .execute(
@@ -4481,6 +4483,14 @@ impl Backend for PostgresBackend {
                         ],
                     )
                     .await?;
+                if let Some(inventory_id) = inventory {
+                    client
+                        .execute(
+                            &latest,
+                            &[&team_id, &inventory_id, &run.host, &run.result, &at],
+                        )
+                        .await?;
+                }
             }
             Ok(())
         })

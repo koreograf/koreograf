@@ -25,6 +25,7 @@ pub(crate) const TABLES: &[&str] = &[
     "workflow_jobs",
     "jobs",
     "job_events",
+    "host_latest",
     "host_results",
     "activity",
     "workflow_nodes",
