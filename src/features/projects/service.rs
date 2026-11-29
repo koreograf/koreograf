@@ -181,3 +181,7 @@ pub(crate) fn read_project_file(root: &std::path::Path, rel: &str) -> AppResult<
     }
     std::fs::read_to_string(full).map_err(|err| ApiError::bad(err.to_string()))
 }
+
+#[cfg(test)]
+#[path = "prop.rs"]
+mod prop;
