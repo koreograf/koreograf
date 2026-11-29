@@ -1185,6 +1185,7 @@ pub fn cancel(state: &Shared, job_id: &str) -> AppResult<()> {
         if matches!(job.status.as_str(), "successful" | "failed" | "canceled") {
             return Ok(());
         }
+        state.flush_job_output(job_id);
         let changed = db.finish_job(job_id, "canceled")?;
         db.insert_event(job_id, "system", "Cancel requested.")?;
         changed.then(|| crate::features::operations::job_labels(&job))

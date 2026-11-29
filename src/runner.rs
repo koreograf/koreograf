@@ -12,6 +12,7 @@ use crate::ansible_events;
 use crate::cacheinfo::dir_size;
 use crate::config::{LocalJobs, RunnerMode};
 use crate::db::{self, Environment, Project, Template};
+use crate::features::jobs::output::OutputQueue;
 use crate::features::operations::{job_labels, log_cache, JobMeta, ProxySettings};
 use crate::tofu_events;
 use crate::Shared;
@@ -1058,6 +1059,7 @@ pub async fn execute(state: Shared, job_id: String) {
             finish(&state, &job_id, false);
         }
     }
+    state.flush_job_output(&job_id);
     close_observation(&state, &job_id);
     forget_run(&state, &job_id);
 }
@@ -4126,24 +4128,34 @@ async fn pump<R>(
     let mut lines = BufReader::new(reader);
     let mut buf = Vec::new();
     let mut kept = OutputTail::new(output_lines);
+    let mut queue = OutputQueue::new();
     let mut tofu = tofu_scrub.map(tofu_events::Capture::new);
     let mut discarded = false;
+    let mut flush_tick = tokio::time::interval(crate::features::jobs::output::FLUSH_AFTER);
+    flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        buf.clear();
-        let read = lines.read_until(b'\n', &mut buf).await;
+        let read = tokio::select! {
+            _ = flush_tick.tick() => {
+                queue.flush(state.store(), &job_id);
+                continue;
+            }
+            read = lines.read_until(b'\n', &mut buf) => read,
+        };
         match read {
             Ok(0) => break,
             Ok(_) => {
-                if buf.last() == Some(&b'\n') {
-                    buf.pop();
+                let mut line = std::mem::take(&mut buf);
+                if line.last() == Some(&b'\n') {
+                    line.pop();
                 }
-                if buf.last() == Some(&b'\r') {
-                    buf.pop();
+                if line.last() == Some(&b'\r') {
+                    line.pop();
                 }
                 if canceled(&state, &job_id) {
                     if !discarded {
                         discarded = true;
-                        flush_tail(&state, &job_id, &stream, &mut kept);
+                        flush_tail(&state, &job_id, &stream, &mut kept, &mut queue);
+                        queue.flush(state.store(), &job_id);
                         log(
                             &state,
                             &job_id,
@@ -4153,40 +4165,51 @@ async fn pump<R>(
                     }
                     continue;
                 }
-                let line = String::from_utf8_lossy(&buf).to_string();
-                accept_output_line(&state, &job_id, &stream, &mut kept, tofu.as_mut(), line);
+                let line = String::from_utf8_lossy(&line).to_string();
+                accept_output_line(
+                    &state,
+                    &job_id,
+                    &stream,
+                    &mut kept,
+                    &mut queue,
+                    tofu.as_mut(),
+                    line,
+                );
+                if queue.due() {
+                    queue.flush(state.store(), &job_id);
+                }
             }
             Err(_) => break,
         }
     }
     if !discarded {
-        flush_tail(&state, &job_id, &stream, &mut kept);
+        flush_tail(&state, &job_id, &stream, &mut kept, &mut queue);
     }
+    queue.flush(state.store(), &job_id);
+    state.flush_pending_job_output(&job_id);
 }
 
-/// Parses one OpenTofu JSON UI line when the job captures them, then stores
-/// the bounded structured event and every human line it replaces. Every other
-/// line, including `tofu init`, keeps the plain raw-log path.
 fn accept_output_line(
     state: &Shared,
     job_id: &str,
     stream: &str,
     kept: &mut OutputTail,
+    queue: &mut OutputQueue,
     tofu: Option<&mut tofu_events::Capture>,
     raw: String,
 ) {
     if let Some(capture) = tofu {
         if let Some(parsed) = capture.accept(&raw) {
             for event in parsed.structured {
-                store_event(state, job_id, tofu_events::STREAM, &event);
+                queue.push(tofu_events::STREAM, &event);
             }
             for human in parsed.human {
-                store_human_line(state, job_id, stream, kept, human);
+                store_human_line(state, job_id, stream, kept, queue, human);
             }
             return;
         }
     }
-    store_human_line(state, job_id, stream, kept, raw);
+    store_human_line(state, job_id, stream, kept, queue, raw);
 }
 
 fn store_human_line(
@@ -4194,6 +4217,7 @@ fn store_human_line(
     job_id: &str,
     stream: &str,
     kept: &mut OutputTail,
+    queue: &mut OutputQueue,
     line: String,
 ) {
     let mut line = line;
@@ -4206,11 +4230,17 @@ fn store_human_line(
         state.metrics.observe(job_id, &line);
     }
     if let Some(line) = kept.accept(line) {
-        store_event(state, job_id, stream, &line);
+        queue.push(stream, &line);
     }
 }
 
-fn flush_tail(state: &Shared, job_id: &str, stream: &str, kept: &mut OutputTail) {
+fn flush_tail(
+    state: &Shared,
+    job_id: &str,
+    stream: &str,
+    kept: &mut OutputTail,
+    queue: &mut OutputQueue,
+) {
     if kept.flushed {
         return;
     }
@@ -4228,28 +4258,19 @@ fn flush_tail(state: &Shared, job_id: &str, stream: &str, kept: &mut OutputTail)
         );
     }
     for line in kept.tail.drain(..) {
-        store_event(state, job_id, stream, &line);
+        queue.push(stream, &line);
     }
-}
-
-fn store_event(state: &Shared, job_id: &str, stream: &str, line: &str) {
-    let _ = state.store().insert_event(job_id, stream, line);
 }
 
 fn note_hosts(state: &Shared, job_id: &str, stream: &str, line: &str) {
     if !(matches!(stream, "stdout" | "stderr") && host_line(line)) {
         return;
     }
-    let db = state.store();
-    if let Ok(Some(job)) = db.job(job_id) {
-        if let Some(next) = observe_host_line(&job.failed_hosts, line) {
-            let _ = db.set_failed_hosts(job_id, &next);
-        }
-    }
+    state.output.host_line(state.store(), job_id, line);
 }
 
 fn log(state: &Shared, job_id: &str, stream: &str, line: &str) {
-    store_event(state, job_id, stream, line);
+    let _ = state.store().insert_event(job_id, stream, line);
     note_hosts(state, job_id, stream, line);
 }
 
@@ -4295,6 +4316,7 @@ fn saved_id(params: &Value, key: &str) -> Option<String> {
 
 fn finish(state: &Shared, job_id: &str, success: bool) {
     let status = if success { "successful" } else { "failed" };
+    state.flush_job_output(job_id);
     let _ = state.store().finish_job(job_id, status);
 }
 
@@ -6586,6 +6608,59 @@ exit 0
         let text = event_text(&state, "job-short");
         assert_eq!(text, "one\ntwo\nthree");
         assert!(!text.contains("Omitted"));
+        let _ = std::fs::remove_dir_all(&state.cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn job_end_flushes_the_last_output_batch_in_order() {
+        let state = output_state(8_000);
+        insert_output_job(&state, "job-batch");
+        let body: String = (1..=120).map(|i| format!("row-{i:03}\n")).collect();
+        pump(
+            state.clone(),
+            "job-batch".into(),
+            "stdout".into(),
+            std::io::Cursor::new(body.into_bytes()),
+            8_000,
+            None,
+        )
+        .await;
+        let db = state.db().unwrap();
+        let events = crate::features::jobs::store::events_after(&db, "job-batch", 0, 200).unwrap();
+        let lines: Vec<&str> = events.iter().map(|event| event.line.as_str()).collect();
+        assert_eq!(events.len(), 120);
+        assert_eq!(lines.first(), Some(&"row-001"));
+        assert_eq!(lines.last(), Some(&"row-120"));
+        assert!(events.windows(2).all(|pair| pair[0].id < pair[1].id));
+        let _ = std::fs::remove_dir_all(&state.cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn a_partial_line_survives_a_flush_tick() {
+        use tokio::io::AsyncWriteExt;
+
+        let state = output_state(8_000);
+        insert_output_job(&state, "job-partial");
+        let (mut writer, reader) = tokio::io::duplex(64);
+        let writing = tokio::spawn(async move {
+            writer.write_all(b"first-half-").await.unwrap();
+            writer.flush().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            writer.write_all(b"second-half\n").await.unwrap();
+            writer.shutdown().await.unwrap();
+        });
+        pump(
+            state.clone(),
+            "job-partial".into(),
+            "stdout".into(),
+            reader,
+            8_000,
+            None,
+        )
+        .await;
+        writing.await.unwrap();
+        let text = event_text(&state, "job-partial");
+        assert_eq!(text, "first-half-second-half");
         let _ = std::fs::remove_dir_all(&state.cfg.data_dir);
     }
 

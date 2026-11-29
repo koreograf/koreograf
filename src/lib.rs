@@ -79,6 +79,7 @@ pub struct AppState {
     /// delete.
     pub(crate) cache: Mutex<()>,
     pub(crate) procs: Mutex<HashMap<String, RunningProc>>,
+    pub(crate) output: features::jobs::JobOutput,
     /// Jobs whose later output is discarded. Set when cancel commits.
     pub(crate) canceled: Mutex<HashSet<String>>,
     /// One permit per running job. Every launch waits here before the runner
@@ -228,6 +229,14 @@ impl AppState {
     /// a day. The server calls this after the port is bound.
     pub fn spawn_log_retention(self: &Shared) {
         features::jobs::spawn_log_retention(self.clone());
+    }
+
+    pub(crate) fn flush_job_output(&self, job_id: &str) {
+        self.output.flush(self.store(), job_id);
+    }
+
+    pub(crate) fn flush_pending_job_output(&self, job_id: &str) {
+        self.output.flush_pending(self.store(), job_id);
     }
 
     /// Removes finished workflow runs and their nodes past
@@ -399,6 +408,7 @@ pub fn boot_with(mut cfg: Config, database: DatabaseConfig) -> anyhow::Result<Sh
         migration: Mutex::new(features::operations::Runtime::default()),
         cache: Mutex::new(()),
         procs: Mutex::new(HashMap::new()),
+        output: features::jobs::JobOutput::new(),
         canceled: Mutex::new(HashSet::new()),
         job_queue,
         preflight: Mutex::new(None),
