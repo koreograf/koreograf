@@ -1266,7 +1266,9 @@ pub fn cancel_workflow(state: &Shared, run_id: &str) -> AppResult<()> {
         if matches!(run.status.as_str(), "successful" | "failed" | "canceled") {
             return Ok(());
         }
-        db.set_workflow_status(run_id, "canceled", true)?;
+        if !db.set_workflow_status(run_id, "canceled", true)? {
+            return Ok(());
+        }
         db.workflow_nodes(run_id)?
             .into_iter()
             .filter_map(|node| node.job_id)
@@ -1376,18 +1378,14 @@ async fn drive(state: Shared, wf_job_id: String) -> AppResult<()> {
         let phase = refresh(&state, &wf_job_id, &graph)?;
         if workflow::settled(&graph, &phase) {
             let status = workflow::final_status(&graph, &phase);
-            state
-                .store()
-                .set_workflow_status(&wf_job_id, status, true)?;
+            settle(&state, &wf_job_id, status)?;
             return Ok(());
         }
         let steps = workflow::advance(&graph, &phase);
         if steps.is_empty() {
             let running = phase.values().any(|item| *item == NodePhase::Running);
             if !running {
-                state
-                    .store()
-                    .set_workflow_status(&wf_job_id, "failed", true)?;
+                settle(&state, &wf_job_id, "failed")?;
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(400)).await;
@@ -1397,9 +1395,12 @@ async fn drive(state: Shared, wf_job_id: String) -> AppResult<()> {
             apply_step(&state, &wf_job_id, &graph, &team_id, &extra, step)?;
         }
     }
-    state
-        .store()
-        .set_workflow_status(&wf_job_id, "failed", true)?;
+    settle(&state, &wf_job_id, "failed")?;
+    Ok(())
+}
+
+fn settle(state: &Shared, wf_job_id: &str, status: &str) -> AppResult<()> {
+    state.store().set_workflow_status(wf_job_id, status, true)?;
     Ok(())
 }
 

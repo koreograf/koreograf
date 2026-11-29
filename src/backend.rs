@@ -336,7 +336,7 @@ pub(crate) trait Backend: Send + Sync {
         limit: i64,
     ) -> AppResult<workflows::store::GlanceWorkflowRuns>;
     fn insert_workflow_job(&self, item: &WorkflowJob) -> AppResult<()>;
-    fn set_workflow_status(&self, id: &str, status: &str, finish: bool) -> AppResult<()>;
+    fn set_workflow_status(&self, id: &str, status: &str, finish: bool) -> AppResult<bool>;
     fn insert_workflow_node(&self, workflow_job_id: &str, node_id: &str) -> AppResult<()>;
     fn set_workflow_node(
         &self,
@@ -1417,7 +1417,7 @@ impl Backend for SqliteBackend {
         workflows::store::insert_workflow_job(&conn, item)
     }
 
-    fn set_workflow_status(&self, id: &str, status: &str, finish: bool) -> AppResult<()> {
+    fn set_workflow_status(&self, id: &str, status: &str, finish: bool) -> AppResult<bool> {
         let conn = lock(&self.conn)?;
         workflows::store::set_workflow_status(&conn, id, status, finish)
     }
@@ -4723,24 +4723,24 @@ impl Backend for PostgresBackend {
         })
     }
 
-    fn set_workflow_status(&self, id: &str, status: &str, finish: bool) -> AppResult<()> {
+    fn set_workflow_status(&self, id: &str, status: &str, finish: bool) -> AppResult<bool> {
         self.with_client(|client| async move {
-            if finish {
+            let changed = if finish {
                 client
                     .execute(
                         &store::sql::postgres(workflows::store::SET_WORKFLOW_STATUS_FINISHED),
                         &[&id, &status, &db::now()],
                     )
-                    .await?;
+                    .await?
             } else {
                 client
                     .execute(
                         &store::sql::postgres(workflows::store::SET_WORKFLOW_STATUS),
                         &[&id, &status],
                     )
-                    .await?;
-            }
-            Ok(())
+                    .await?
+            };
+            Ok(changed == 1)
         })
     }
 
