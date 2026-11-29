@@ -144,6 +144,23 @@ pub(crate) fn project_dir(state: &Shared, project: &Project) -> AppResult<PathBu
     }
 }
 
+pub(crate) const TEMPLATE_GROUP_POSITION_MAX: i64 = i32::MAX as i64;
+
+pub(crate) fn template_group_position(position: i64) -> AppResult<i32> {
+    i32::try_from(position)
+        .ok()
+        .filter(|value| *value >= 0)
+        .ok_or_else(|| {
+            ApiError::bad_vars(
+                "position_is_out_of_range",
+                [
+                    ("min", "0".to_string()),
+                    ("max", TEMPLATE_GROUP_POSITION_MAX.to_string()),
+                ],
+            )
+        })
+}
+
 pub(crate) fn read_project_file(root: &std::path::Path, rel: &str) -> AppResult<String> {
     let root = root
         .canonicalize()

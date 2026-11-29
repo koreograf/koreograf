@@ -152,6 +152,7 @@
   "plugin_files_are_not_copied_as_text_add": "Plugin-Dateien werden nicht als Text übernommen. NetBox trägst du als eigene Quelle ein.",
   "plugin_files_are_not_copied_as_text_add_2": "Plugin-Dateien werden nicht als Text übernommen. NetBox trägst du als Quelle ein, andere Plugins führt dieser Prototyp nicht aus.",
   "port": "Port",
+  "position_is_out_of_range": "Die Position muss zwischen {min} und {max} liegen.",
   "project.path_not_directory": "Projektpfad {path} ist kein Verzeichnis.",
   "project.unknown_source": "Unbekannte Projektquelle {source}.",
   "project_is_missing": "Projekt fehlt.",

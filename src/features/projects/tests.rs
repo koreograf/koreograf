@@ -149,6 +149,26 @@ mod template_groups {
             "that_name_is_already_used_in_this_team"
         );
 
+        for position in [i64::MAX, i64::from(i32::MAX) + 1, -1] {
+            let rejected = backend
+                .insert_template_group(&group("tg-out-of-range", "tg-team", "Out", position))
+                .unwrap_err();
+            assert_eq!(rejected.to_string(), "position_is_out_of_range");
+            assert!(backend.template_group("tg-out-of-range").unwrap().is_none());
+        }
+
+        let moved = group("tg-patchday", "tg-team", "Patchday", i64::MAX);
+        let rejected = backend.update_template_group(&moved).unwrap_err();
+        assert_eq!(rejected.to_string(), "position_is_out_of_range");
+        assert_eq!(
+            backend
+                .template_group("tg-patchday")
+                .unwrap()
+                .unwrap()
+                .position,
+            0
+        );
+
         let names: Vec<String> = backend
             .list_template_groups("tg-team")
             .unwrap()

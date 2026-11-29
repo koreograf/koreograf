@@ -1066,3 +1066,141 @@ async fn the_old_group_ids_field_is_rejected() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_template_group_position_must_fit_the_stored_range() {
+    let harness = TestApp::boot("template-group-position", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().unwrap().to_string();
+
+    for position in [4294967297i64, 2147483648, -1] {
+        let (status, rejected, _) = call(
+            &app,
+            "POST",
+            "/api/v1/template-groups",
+            Some(&cookie),
+            Some(&team),
+            Some(json!({
+                "name": format!("Out of range {position}"),
+                "position": position,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+        assert_eq!(rejected["error"], "position_is_out_of_range");
+        assert_eq!(rejected["vars"]["min"], "0");
+        assert_eq!(rejected["vars"]["max"], "2147483647");
+    }
+
+    let (status, listed, _) = call(
+        &app,
+        "GET",
+        "/api/v1/template-groups",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert!(listed.as_array().unwrap().is_empty(), "{listed}");
+
+    let (status, created, _) = call(
+        &app,
+        "POST",
+        "/api/v1/template-groups",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"name": "Small", "position": 7})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["position"], 7);
+    let id = created["id"].as_str().unwrap().to_string();
+
+    let (status, fetched, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/template-groups/{id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{fetched}");
+    assert_eq!(fetched["position"], 7);
+
+    let (status, moved, _) = call(
+        &app,
+        "PUT",
+        &format!("/api/v1/template-groups/{id}"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"name": "Small", "position": 9})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(moved["position"], 9);
+
+    let (status, rejected, _) = call(
+        &app,
+        "PUT",
+        &format!("/api/v1/template-groups/{id}"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"name": "Small", "position": 2147483648i64})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    assert_eq!(rejected["error"], "position_is_out_of_range");
+
+    let (status, fetched, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/template-groups/{id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{fetched}");
+    assert_eq!(fetched["position"], 9);
+
+    let (status, maxed, _) = call(
+        &app,
+        "POST",
+        "/api/v1/template-groups",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"name": "Max", "position": 2147483647i64})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{maxed}");
+    assert_eq!(maxed["position"], 2147483647i64);
+    let maxed_id = maxed["id"].as_str().unwrap().to_string();
+
+    let (status, fetched, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/template-groups/{maxed_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{fetched}");
+    assert_eq!(fetched["position"], 2147483647i64);
+    let _ = std::fs::remove_dir_all(&dir);
+}
