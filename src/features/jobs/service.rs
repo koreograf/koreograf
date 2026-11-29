@@ -1260,23 +1260,17 @@ pub fn relaunch_workflow(state: &Shared, source_id: &str, launched_by: &str) -> 
 }
 
 pub fn cancel_workflow(state: &Shared, run_id: &str) -> AppResult<()> {
-    let job_ids = {
+    {
         let db = state.store();
         let run = db.workflow_job(run_id)?.ok_or(ApiError::NotFound)?;
-        if matches!(run.status.as_str(), "successful" | "failed" | "canceled") {
+        if workflow_finished(&run.status) {
             return Ok(());
         }
         if !db.set_workflow_status(run_id, "canceled", true)? {
             return Ok(());
         }
-        db.workflow_nodes(run_id)?
-            .into_iter()
-            .filter_map(|node| node.job_id)
-            .collect::<Vec<_>>()
-    };
-    for job_id in job_ids {
-        cancel(state, &job_id)?;
     }
+    stop_waiting(state, run_id, None)?;
     Ok(())
 }
 
@@ -1350,11 +1344,17 @@ pub fn launch_workflow(
     tokio::spawn(async move {
         if let Err(err) = drive(shared.clone(), run_id.clone()).await {
             tracing::error!(error = %err, workflow_job = %run_id, "workflow");
+            let _ = stop_waiting(&shared, &run_id, None);
             let _ = shared.store().set_workflow_status(&run_id, "failed", true);
         }
     });
     Ok(id)
 }
+
+const WORKFLOW_POLL_INTERVAL: Duration = Duration::from_millis(400);
+
+const WORKFLOW_STALL_REASON: &str =
+    "The workflow run stopped waiting for node jobs that did not finish.";
 
 async fn drive(state: Shared, wf_job_id: String) -> AppResult<()> {
     let (graph, team_id, extra) = {
@@ -1367,12 +1367,14 @@ async fn drive(state: Shared, wf_job_id: String) -> AppResult<()> {
             .map_err(|_| ApiError::bad("the_workflow_graph_is_invalid"))?;
         (graph, run.team_id, db::json_object(&run.extra_vars))
     };
-    for _ in 0..4_000 {
-        if state
-            .store()
-            .workflow_job(&wf_job_id)?
-            .is_some_and(|run| run.status == "canceled")
-        {
+    let (interval, idle_limit) = poll_settings(&state);
+    let mut idle = 0u64;
+    loop {
+        let Some(run) = state.store().workflow_job(&wf_job_id)? else {
+            return Ok(());
+        };
+        if workflow_finished(&run.status) {
+            stop_waiting(&state, &wf_job_id, None)?;
             return Ok(());
         }
         let phase = refresh(&state, &wf_job_id, &graph)?;
@@ -1382,20 +1384,73 @@ async fn drive(state: Shared, wf_job_id: String) -> AppResult<()> {
             return Ok(());
         }
         let steps = workflow::advance(&graph, &phase);
-        if steps.is_empty() {
-            let running = phase.values().any(|item| *item == NodePhase::Running);
-            if !running {
+        if !steps.is_empty() {
+            for step in steps {
+                apply_step(&state, &wf_job_id, &graph, &team_id, &extra, step)?;
+            }
+            idle = 0;
+            continue;
+        }
+        if phase.values().any(|item| *item == NodePhase::Running) {
+            idle = 0;
+        } else {
+            idle = idle.saturating_add(1);
+            if idle >= idle_limit {
+                tracing::warn!(
+                    workflow_job = %wf_job_id,
+                    reason = WORKFLOW_STALL_REASON,
+                    "workflow run stopped waiting"
+                );
+                stop_waiting(&state, &wf_job_id, Some(WORKFLOW_STALL_REASON))?;
                 settle(&state, &wf_job_id, "failed")?;
                 return Ok(());
             }
-            tokio::time::sleep(Duration::from_millis(400)).await;
-            continue;
         }
-        for step in steps {
-            apply_step(&state, &wf_job_id, &graph, &team_id, &extra, step)?;
+        tokio::time::sleep(interval).await;
+    }
+}
+
+fn poll_settings(state: &Shared) -> (Duration, u64) {
+    if let Ok(poll) = state.workflow_poll.lock() {
+        if let Some((interval, limit)) = *poll {
+            return (interval, limit);
         }
     }
-    settle(&state, &wf_job_id, "failed")?;
+    let timeout = crate::features::operations::load(state)
+        .map(|settings| settings.job_timeout_secs)
+        .unwrap_or(state.cfg.job_timeout_secs);
+    (
+        WORKFLOW_POLL_INTERVAL,
+        idle_limit(timeout, WORKFLOW_POLL_INTERVAL),
+    )
+}
+
+fn idle_limit(job_timeout_secs: u64, interval: Duration) -> u64 {
+    let budget = Duration::from_secs(job_timeout_secs.saturating_mul(2));
+    let step = interval.as_millis().max(1);
+    u64::try_from(budget.as_millis() / step)
+        .unwrap_or(u64::MAX)
+        .max(1)
+}
+
+fn workflow_finished(status: &str) -> bool {
+    matches!(status, "successful" | "failed" | "canceled")
+}
+
+fn stop_waiting(state: &Shared, wf_job_id: &str, reason: Option<&str>) -> AppResult<()> {
+    let db = state.store();
+    for row in db.workflow_nodes(wf_job_id)? {
+        if NodePhase::parse(&row.phase).is_terminal() {
+            continue;
+        }
+        if let Some(job_id) = row.job_id.as_deref() {
+            if let Some(reason) = reason {
+                db.insert_event(job_id, "system", reason)?;
+            }
+            cancel(state, job_id)?;
+        }
+        db.set_workflow_node(wf_job_id, &row.node_id, NodePhase::Failed.as_db(), None)?;
+    }
     Ok(())
 }
 
@@ -1416,12 +1471,15 @@ fn refresh(
         let mut current = NodePhase::parse(&row.phase);
         if !current.is_terminal() {
             if let Some(job_id) = &row.job_id {
-                if let Some(job) = db.job(job_id)? {
-                    if matches!(job.status.as_str(), "successful" | "failed" | "canceled") {
+                match db.job(job_id)? {
+                    Some(job) if workflow_finished(&job.status) => {
                         current = NodePhase::parse(&job.status);
                         db.set_workflow_node(wf_job_id, &row.node_id, current.as_db(), None)?;
-                    } else {
-                        current = NodePhase::Running;
+                    }
+                    Some(_) => current = NodePhase::Running,
+                    None => {
+                        current = NodePhase::Failed;
+                        db.set_workflow_node(wf_job_id, &row.node_id, current.as_db(), None)?;
                     }
                 }
             }

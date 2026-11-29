@@ -1753,3 +1753,11 @@ fn the_dashboard_and_glance_queries_use_their_indexes() {
     drop(conn);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn the_workflow_idle_limit_follows_the_job_timeout() {
+    let interval = Duration::from_millis(400);
+    assert_eq!(idle_limit(1_800, interval), 9_000);
+    assert_eq!(idle_limit(60, interval), 300);
+    assert_eq!(idle_limit(60, Duration::from_millis(10)), 12_000);
+}

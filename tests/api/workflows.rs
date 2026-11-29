@@ -618,6 +618,76 @@ async fn a_running_workflow_run_can_be_canceled() {
     .await;
     assert_eq!(status, StatusCode::OK, "{settled}");
     assert_eq!(settled["status"], "canceled", "{settled}");
+    for node in settled["nodes"].as_array().expect("nodes") {
+        let phase = node["phase"].as_str().unwrap_or_default();
+        assert!(!matches!(phase, "running" | "pending"), "{settled}");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(feature = "test-helpers")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workflow_run_waits_for_a_node_job_past_the_poll_limit() {
+    let harness = TestApp::boot("workflow-long-node", Options::default());
+    harness
+        .state
+        .set_workflow_poll_for_test(Duration::from_millis(10), 3);
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+    let (cookie, team) = harness.sign_in().await;
+    let workflow_id = shell_workflow(&app, &cookie, &team, "Workflow slow node", "sleep 1\n").await;
+
+    let (status, run, _) = call(
+        &app,
+        "POST",
+        &format!("/api/workflows/{workflow_id}/launch"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"extra_vars": {}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{run}");
+    let run_id = run["id"].as_str().unwrap().to_string();
+
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let (status, live, _) = call(
+        &app,
+        "GET",
+        &format!("/api/workflow-jobs/{run_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{live}");
+    assert_eq!(live["status"], "running", "{live}");
+    assert_eq!(live["nodes"][0]["phase"], "running", "{live}");
+
+    let mut finished = None;
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (status, body, _) = call(
+            &app,
+            "GET",
+            &format!("/api/workflow-jobs/{run_id}"),
+            Some(&cookie),
+            Some(&team),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        if matches!(
+            body["status"].as_str(),
+            Some("successful" | "failed" | "canceled")
+        ) {
+            finished = Some(body);
+            break;
+        }
+    }
+    let finished = finished.expect("workflow run did not finish");
+    assert_eq!(finished["status"], "successful", "{finished}");
+    assert_eq!(finished["nodes"][0]["phase"], "successful", "{finished}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

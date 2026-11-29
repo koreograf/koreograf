@@ -39,6 +39,7 @@ mod tofu_events;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use rusqlite::Connection;
 
@@ -87,6 +88,7 @@ pub struct AppState {
     pub(crate) job_queue: features::jobs::queue::JobQueue,
     pub(crate) preflight: Mutex<Option<preflight::Report>>,
     pub(crate) catalogs: i18n::Catalogs,
+    pub(crate) workflow_poll: Mutex<Option<(Duration, u64)>>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -324,6 +326,13 @@ impl AppState {
     }
 
     #[cfg(feature = "test-helpers")]
+    pub fn set_workflow_poll_for_test(&self, interval: Duration, limit: u64) {
+        if let Ok(mut poll) = self.workflow_poll.lock() {
+            *poll = Some((interval, limit));
+        }
+    }
+
+    #[cfg(feature = "test-helpers")]
     pub fn record_host_result_for_test(
         &self,
         job_id: &str,
@@ -394,6 +403,7 @@ pub fn boot_with(mut cfg: Config, database: DatabaseConfig) -> anyhow::Result<Sh
         job_queue,
         preflight: Mutex::new(None),
         catalogs,
+        workflow_poll: Mutex::new(None),
     });
     // No runner exists before the port opens, so anything still pending or
     // running belongs to the previous process.
