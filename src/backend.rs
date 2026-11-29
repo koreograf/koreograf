@@ -5573,7 +5573,6 @@ mod migration_tests {
             version: db::SCHEMA_VERSION + 1,
             name: "9999_broken",
             sql: "CREATE TABLE broken (id TEXT",
-            legacy_columns: &[],
         }];
         assert!(
             db::apply_postgres_migrations(&client, &migrations, db::SCHEMA_VERSION)
