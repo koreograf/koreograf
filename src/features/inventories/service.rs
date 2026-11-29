@@ -2126,15 +2126,15 @@ fn yaml_value(value: &Value, unsafe_tag: bool) -> String {
 }
 
 fn plain_yaml(value: &str) -> bool {
-    !value.is_empty()
-        && !value.chars().next().is_some_and(|ch| ch.is_ascii_digit())
-        && !matches!(
-            value.to_ascii_lowercase().as_str(),
-            "null" | "true" | "false" | "yes" | "no" | "on" | "off" | ".inf" | "-.inf" | ".nan"
-        )
-        && value
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '/' | '-'))
+    matches!(
+        value.chars().next(),
+        Some(ch) if ch.is_ascii_alphabetic() || ch == '_'
+    ) && !matches!(
+        value.to_ascii_lowercase().as_str(),
+        "null" | "true" | "false" | "yes" | "no" | "on" | "off" | ".inf" | "-.inf" | ".nan"
+    ) && value
+        .chars()
+        .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '/' | '-'))
 }
 
 fn sanitize(value: &str) -> String {
