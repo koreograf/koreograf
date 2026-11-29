@@ -317,6 +317,7 @@ pub(crate) const TEMPLATE_BY_ID: &str =
         admin_saved, prompt_on_launch, prompt_fields, group_id
      FROM templates WHERE id = ?1";
 pub(crate) const DELETE_TEMPLATE: &str = "DELETE FROM templates WHERE id = ?1 AND team_id = ?2";
+pub(crate) const WORKFLOW_GRAPHS: &str = "SELECT name, graph FROM workflows WHERE team_id = ?1";
 pub(crate) const DELETE_TEMPLATE_SCHEDULES: &str =
     "DELETE FROM schedules WHERE target_kind = 'template' AND target_id = ?1";
 pub(crate) const TEMPLATE_CREDENTIAL_IDS: &str = "SELECT credential_id FROM template_credentials
@@ -416,6 +417,36 @@ pub(crate) fn delete_template(c: &Connection, id: &str, team_id: &str) -> AppRes
     }
     c.execute(DELETE_TEMPLATE_SCHEDULES, [id])?;
     Ok(())
+}
+
+pub(crate) fn workflows_using_template(
+    c: &Connection,
+    template_id: &str,
+    team_id: &str,
+) -> AppResult<Vec<String>> {
+    let rows = sql::sqlite_all(c, WORKFLOW_GRAPHS, [team_id], |row| {
+        Ok((
+            SqlRow::get::<String>(row, 0)?,
+            SqlRow::get::<String>(row, 1)?,
+        ))
+    })?;
+    let mut names = Vec::new();
+    for (name, graph) in rows {
+        if workflow_references_template(&graph, template_id) {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+pub(crate) fn workflow_references_template(graph: &str, template_id: &str) -> bool {
+    match serde_json::from_str::<crate::features::workflows::Graph>(graph) {
+        Ok(graph) => graph
+            .nodes
+            .iter()
+            .any(|node| node.template_id == template_id),
+        Err(_) => true,
+    }
 }
 
 pub(crate) fn template_credential_ids(c: &Connection, template_id: &str) -> AppResult<Vec<String>> {

@@ -56,6 +56,8 @@ struct CredentialUsageResponse {
     source_name: Option<String>,
     project_id: Option<String>,
     project_name: Option<String>,
+    template_id: Option<String>,
+    template_name: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -209,11 +211,14 @@ async fn delete_credential(
 fn usage_label(usage: &db::CredentialUsage) -> String {
     match (&usage.project_id, &usage.project_name) {
         (Some(_), Some(name)) => name.clone(),
-        _ => format!(
-            "{} / {}",
-            usage.inventory_name.as_deref().unwrap_or(""),
-            usage.source_name.as_deref().unwrap_or("")
-        ),
+        _ => match (&usage.template_id, &usage.template_name) {
+            (Some(_), Some(name)) => name.clone(),
+            _ => format!(
+                "{} / {}",
+                usage.inventory_name.as_deref().unwrap_or(""),
+                usage.source_name.as_deref().unwrap_or("")
+            ),
+        },
     }
 }
 
@@ -227,6 +232,8 @@ fn usage_list(c: &dyn Backend, id: &str, team: &str) -> AppResult<Vec<Credential
             source_name: usage.source_name,
             project_id: usage.project_id,
             project_name: usage.project_name,
+            template_id: usage.template_id,
+            template_name: usage.template_name,
         })
         .collect())
 }

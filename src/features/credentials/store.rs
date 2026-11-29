@@ -20,12 +20,13 @@ pub(crate) const UPDATE_CREDENTIAL: &str =
     "UPDATE credentials SET name = ?3, secret_blob = ?4, disabled = ?5
      WHERE id = ?1 AND team_id = ?2";
 pub(crate) const DELETE_CREDENTIAL: &str = "DELETE FROM credentials WHERE id = ?1 AND team_id = ?2";
-pub(crate) const CREDENTIAL_USAGES: &str = "SELECT i.id, i.name, s.id, s.name, NULL, NULL
+pub(crate) const CREDENTIAL_USAGES: &str = "SELECT i.id, i.name, s.id, s.name, NULL, NULL, NULL,
+       NULL
      FROM inventory_sources s
      JOIN inventories i ON i.id = s.inventory_id
      WHERE s.credential_id = ?1 AND i.team_id = ?2
      UNION ALL
-     SELECT NULL, NULL, NULL, NULL, p.id, p.name
+     SELECT NULL, NULL, NULL, NULL, p.id, p.name, NULL, NULL
      FROM projects p
      WHERE p.credential_id = ?1
        AND (
@@ -34,7 +35,18 @@ pub(crate) const CREDENTIAL_USAGES: &str = "SELECT i.id, i.name, s.id, s.name, N
            SELECT 1 FROM project_teams pt WHERE pt.project_id = p.id AND pt.team_id = ?2
          )
        )
-     ORDER BY 2, 4, 6";
+     UNION ALL
+     SELECT NULL, NULL, NULL, NULL, NULL, NULL, t.id, t.name
+     FROM templates t
+     WHERE t.team_id = ?2
+       AND (
+         t.credential_id = ?1
+         OR EXISTS (
+           SELECT 1 FROM template_credentials tc
+           WHERE tc.template_id = t.id AND tc.credential_id = ?1
+         )
+       )
+     ORDER BY 2, 4, 6, 8";
 pub(crate) const NETBOX_CREDENTIAL_ENDPOINTS: &str =
     "SELECT credential_id, source_json FROM inventory_sources
      WHERE credential_id IS NOT NULL AND kind = 'netbox'
@@ -111,6 +123,8 @@ pub(crate) fn credential_usages(
                 source_name: row.get(3)?,
                 project_id: row.get(4)?,
                 project_name: row.get(5)?,
+                template_id: row.get(6)?,
+                template_name: row.get(7)?,
             })
         },
     )
@@ -146,5 +160,7 @@ pub(crate) fn row_credential_usage<R: SqlRow>(row: &R) -> AppResult<CredentialUs
         source_name: row.get(3)?,
         project_id: row.get(4)?,
         project_name: row.get(5)?,
+        template_id: row.get(6)?,
+        template_name: row.get(7)?,
     })
 }

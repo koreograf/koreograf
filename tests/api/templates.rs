@@ -1204,3 +1204,181 @@ async fn a_template_group_position_must_fit_the_stored_range() {
     assert_eq!(fetched["position"], 2147483647i64);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+async fn templates_and_workflows_in_use_are_refused(harness: &TestApp) {
+    let app = harness.app.clone();
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().unwrap().to_string();
+
+    let (status, template, _) = call(
+        &app,
+        "POST",
+        "/api/templates",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Shared template",
+            "tool": "ansible",
+            "entrypoint": "site.yml"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{template}");
+    let template_id = template["id"].as_str().unwrap().to_string();
+
+    let (status, workflow, _) = call(
+        &app,
+        "POST",
+        "/api/workflows",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Uses shared template",
+            "description": "",
+            "graph": {
+                "nodes": [
+                    {"id": "one", "template_id": template_id, "name": "one"}
+                ],
+                "edges": []
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{workflow}");
+    let workflow_id = workflow["id"].as_str().unwrap().to_string();
+
+    let (status, template_hook, _) = call(
+        &app,
+        "POST",
+        "/api/hooks",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Template hook",
+            "match_alertname": "DiskSpaceLow",
+            "template_id": template_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{template_hook}");
+    let template_hook_id = template_hook["id"].as_str().unwrap().to_string();
+
+    let (status, workflow_hook, _) = call(
+        &app,
+        "POST",
+        "/api/hooks",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Workflow hook",
+            "match_alertname": "DiskSpaceLow",
+            "workflow_id": workflow_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{workflow_hook}");
+    let workflow_hook_id = workflow_hook["id"].as_str().unwrap().to_string();
+
+    let (status, refused, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/templates/{template_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "template_is_in_use");
+    let names = refused["vars"]["names"].as_str().unwrap_or("");
+    assert!(names.contains("Uses shared template"), "{names}");
+    assert!(names.contains("Template hook"), "{names}");
+    assert!(!names.contains("Workflow hook"), "{names}");
+
+    let (status, refused, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/workflows/{workflow_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "workflow_is_in_use");
+    assert_eq!(refused["vars"]["names"], "Workflow hook");
+
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/hooks/{template_hook_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let (status, refused, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/templates/{template_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["vars"]["names"], "Uses shared template");
+
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/hooks/{workflow_hook_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/workflows/{workflow_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/templates/{template_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_template_or_workflow_in_use_cannot_be_deleted() {
+    let harness = TestApp::boot("delete-in-use", Options::default());
+    templates_and_workflows_in_use_are_refused(&harness).await;
+    drop(harness);
+    if let Some(harness) = TestApp::boot_postgres("delete-in-use-pg", Options::default()).await {
+        templates_and_workflows_in_use_are_refused(&harness).await;
+    }
+}

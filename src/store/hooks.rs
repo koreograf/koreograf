@@ -25,6 +25,10 @@ pub(crate) const UPDATE_HOOK: &str =
         template_id = ?6, workflow_id = ?7, extra_vars = ?8
      WHERE id = ?1 AND team_id = ?2";
 pub(crate) const DELETE_HOOK: &str = "DELETE FROM hooks WHERE id = ?1 AND team_id = ?2";
+pub(crate) const HOOKS_USING_TEMPLATE: &str =
+    "SELECT name FROM hooks WHERE template_id = ?1 AND team_id = ?2 ORDER BY name";
+pub(crate) const HOOKS_USING_WORKFLOW: &str =
+    "SELECT name FROM hooks WHERE workflow_id = ?1 AND team_id = ?2 ORDER BY name";
 
 pub(crate) fn insert_hook(c: &Connection, item: &Hook) -> AppResult<()> {
     c.execute(
@@ -76,6 +80,32 @@ pub(crate) fn update_hook(c: &Connection, item: &Hook) -> AppResult<()> {
         return Err(ApiError::NotFound);
     }
     Ok(())
+}
+
+pub(crate) fn hooks_using_template(
+    c: &Connection,
+    template_id: &str,
+    team_id: &str,
+) -> AppResult<Vec<String>> {
+    sql::sqlite_all(
+        c,
+        HOOKS_USING_TEMPLATE,
+        params![template_id, team_id],
+        |row| SqlRow::get(row, 0),
+    )
+}
+
+pub(crate) fn hooks_using_workflow(
+    c: &Connection,
+    workflow_id: &str,
+    team_id: &str,
+) -> AppResult<Vec<String>> {
+    sql::sqlite_all(
+        c,
+        HOOKS_USING_WORKFLOW,
+        params![workflow_id, team_id],
+        |row| SqlRow::get(row, 0),
+    )
 }
 
 pub(crate) fn delete_hook(c: &mut Connection, id: &str, team_id: &str) -> AppResult<()> {

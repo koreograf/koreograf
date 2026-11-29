@@ -228,6 +228,9 @@ pub(crate) trait Backend: Send + Sync {
         inventory_id: &str,
         team_id: &str,
     ) -> AppResult<Vec<String>>;
+    fn workflows_using_template(&self, template_id: &str, team_id: &str) -> AppResult<Vec<String>>;
+    fn hooks_using_template(&self, template_id: &str, team_id: &str) -> AppResult<Vec<String>>;
+    fn hooks_using_workflow(&self, workflow_id: &str, team_id: &str) -> AppResult<Vec<String>>;
     fn list_credentials(&self, team_id: &str) -> AppResult<Vec<Credential>>;
     fn credential(&self, id: &str) -> AppResult<Option<Credential>>;
     fn insert_credential(&self, item: &Credential) -> AppResult<()>;
@@ -1059,6 +1062,21 @@ impl Backend for SqliteBackend {
     ) -> AppResult<Vec<String>> {
         let conn = lock(&self.conn)?;
         inventories::store::workflows_using_inventory(&conn, inventory_id, team_id)
+    }
+
+    fn workflows_using_template(&self, template_id: &str, team_id: &str) -> AppResult<Vec<String>> {
+        let conn = lock(&self.conn)?;
+        projects::store::workflows_using_template(&conn, template_id, team_id)
+    }
+
+    fn hooks_using_template(&self, template_id: &str, team_id: &str) -> AppResult<Vec<String>> {
+        let conn = lock(&self.conn)?;
+        store::hooks::hooks_using_template(&conn, template_id, team_id)
+    }
+
+    fn hooks_using_workflow(&self, workflow_id: &str, team_id: &str) -> AppResult<Vec<String>> {
+        let conn = lock(&self.conn)?;
+        store::hooks::hooks_using_workflow(&conn, workflow_id, team_id)
     }
 
     fn list_credentials(&self, team_id: &str) -> AppResult<Vec<Credential>> {
@@ -3347,6 +3365,50 @@ impl Backend for PostgresBackend {
                 }
             }
             Ok(names)
+        })
+    }
+
+    fn workflows_using_template(&self, template_id: &str, team_id: &str) -> AppResult<Vec<String>> {
+        self.with_client(|client| async move {
+            let rows = client
+                .query(
+                    &store::sql::postgres(projects::store::WORKFLOW_GRAPHS),
+                    &[&team_id],
+                )
+                .await?;
+            let mut names = Vec::new();
+            for row in rows {
+                let name: String = row.get(0);
+                let graph: String = row.get(1);
+                if projects::store::workflow_references_template(&graph, template_id) {
+                    names.push(name);
+                }
+            }
+            Ok(names)
+        })
+    }
+
+    fn hooks_using_template(&self, template_id: &str, team_id: &str) -> AppResult<Vec<String>> {
+        self.with_client(|client| async move {
+            let rows = client
+                .query(
+                    &store::sql::postgres(store::hooks::HOOKS_USING_TEMPLATE),
+                    &[&template_id, &team_id],
+                )
+                .await?;
+            Ok(rows.iter().map(|row| row.get(0)).collect())
+        })
+    }
+
+    fn hooks_using_workflow(&self, workflow_id: &str, team_id: &str) -> AppResult<Vec<String>> {
+        self.with_client(|client| async move {
+            let rows = client
+                .query(
+                    &store::sql::postgres(store::hooks::HOOKS_USING_WORKFLOW),
+                    &[&workflow_id, &team_id],
+                )
+                .await?;
+            Ok(rows.iter().map(|row| row.get(0)).collect())
         })
     }
 
