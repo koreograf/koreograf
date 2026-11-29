@@ -103,6 +103,10 @@ pub(crate) fn ensure_start_is_recent(
     timezone: Tz,
 ) -> Result<(), &'static str> {
     let today = Utc::now().with_timezone(&timezone).date_naive();
+    start_is_recent(start_date, today)
+}
+
+fn start_is_recent(start_date: NaiveDate, today: NaiveDate) -> Result<(), &'static str> {
     let Some(limit) = today.checked_sub_months(Months::new(12)) else {
         return Ok(());
     };
@@ -801,3 +805,7 @@ fn weekday(code: &str) -> Option<Weekday> {
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "prop.rs"]
+mod prop;
