@@ -8,4 +8,6 @@ mod tests;
 
 pub(crate) use model::LaunchBody;
 pub(crate) use routes::routes;
-pub(crate) use service::{project_dir, read_project_file, visible_project};
+pub(crate) use service::{
+    project_dir, read_project_file, template_group_position, visible_project,
+};

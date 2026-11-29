@@ -27,8 +27,8 @@ use super::model::{
     SyncProjectResponse, SyncResponse,
 };
 use super::service::{
-    check_team_ids, project_dir, validate_project_credential, validate_project_source,
-    visible_project,
+    check_team_ids, project_dir, template_group_position, validate_project_credential,
+    validate_project_source, visible_project,
 };
 
 pub(crate) fn routes() -> Router<Shared> {
@@ -664,7 +664,7 @@ pub async fn create_template_group(
         id: Uuid::new_v4().to_string(),
         team_id: team,
         name: require_name(&body.name)?,
-        position: body.position.unwrap_or(0).max(0),
+        position: i64::from(template_group_position(body.position.unwrap_or(0))?),
     };
     let db = state.store();
     db.insert_template_group(&group)?;
@@ -692,7 +692,9 @@ pub async fn update_template_group(
         id: existing.id,
         team_id: team,
         name: require_name(&body.name)?,
-        position: body.position.unwrap_or(existing.position).max(0),
+        position: i64::from(template_group_position(
+            body.position.unwrap_or(existing.position.max(0)),
+        )?),
     };
     db.update_template_group(&group)?;
     Ok(Json(TemplateGroupResponse::new(&group)))

@@ -3615,10 +3615,11 @@ impl Backend for PostgresBackend {
 
     fn insert_template_group(&self, item: &TemplateGroup) -> AppResult<()> {
         self.with_client(|client| async move {
+            let position = projects::template_group_position(item.position)?;
             client
                 .execute(
                     &store::sql::postgres(projects::store::INSERT_TEMPLATE_GROUP),
-                    &[&item.id, &item.team_id, &item.name, &(item.position as i32)],
+                    &[&item.id, &item.team_id, &item.name, &position],
                 )
                 .await?;
             Ok(())
@@ -3627,10 +3628,11 @@ impl Backend for PostgresBackend {
 
     fn update_template_group(&self, item: &TemplateGroup) -> AppResult<()> {
         self.with_client(|client| async move {
+            let position = projects::template_group_position(item.position)?;
             let changed = client
                 .execute(
                     &store::sql::postgres(projects::store::UPDATE_TEMPLATE_GROUP),
-                    &[&item.id, &item.team_id, &item.name, &(item.position as i32)],
+                    &[&item.id, &item.team_id, &item.name, &position],
                 )
                 .await?;
             if changed == 0 {

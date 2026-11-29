@@ -8,6 +8,8 @@ use crate::error::{ApiError, AppResult};
 use crate::http::require_name;
 use crate::store::sql::{self, SqlRow};
 
+use super::service::template_group_position;
+
 pub(crate) const INSERT_PROJECT: &str = "INSERT INTO projects (
         id, team_id, organization_id, name, source_type, source, revision, credential_id,
         created_at, admin_saved
@@ -452,15 +454,21 @@ pub(crate) fn save_template_credentials(
 pub(crate) fn insert_template_group(c: &Connection, item: &TemplateGroup) -> AppResult<()> {
     c.execute(
         INSERT_TEMPLATE_GROUP,
-        params![item.id, item.team_id, item.name, item.position as i32],
+        params![
+            item.id,
+            item.team_id,
+            item.name,
+            template_group_position(item.position)?
+        ],
     )?;
     Ok(())
 }
 
 pub(crate) fn update_template_group(c: &Connection, item: &TemplateGroup) -> AppResult<()> {
+    let position = template_group_position(item.position)?;
     let changed = c.execute(
         UPDATE_TEMPLATE_GROUP,
-        params![item.id, item.team_id, item.name, item.position as i32],
+        params![item.id, item.team_id, item.name, position],
     )?;
     if changed == 0 {
         return Err(ApiError::NotFound);
@@ -520,12 +528,10 @@ pub(crate) fn replace_template_groups(
     let mut position = 0i64;
     for item in items {
         let name = require_name(&item.name)?;
+        let stored = template_group_position(position)?;
         match item.id.as_deref() {
             Some(id) if existing_ids.contains(id) => {
-                c.execute(
-                    UPDATE_TEMPLATE_GROUP,
-                    params![id, team_id, name, position as i32],
-                )?;
+                c.execute(UPDATE_TEMPLATE_GROUP, params![id, team_id, name, stored])?;
             }
             Some(_) => continue,
             None => {
