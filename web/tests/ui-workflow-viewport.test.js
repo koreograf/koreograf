@@ -8,7 +8,15 @@ const test = require("node:test");
 const { stylesheet } = require("./css.js");
 
 const load = (path) => import(pathToFileURL(join(__dirname, "..", "js", path)).href);
-const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+function nodeInsideViewport(viewport, node, view, size, options = {}) {
+  const nodeWidth = options.nodeWidth || viewport.NODE_WIDTH;
+  const nodeHeight = options.nodeHeight || viewport.NODE_HEIGHT;
+  const box = viewport.visibleBox(view, size);
+  const x = Number(node.x) || 0;
+  const y = Number(node.y) || 0;
+  return x >= box.x && y >= box.y && x + nodeWidth <= box.x + box.width && y + nodeHeight <= box.y + box.height;
+}
 
 globalThis.Element.prototype.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1440, height: 900, right: 1440, bottom: 900 });
 
@@ -66,7 +74,7 @@ test("fit places all 30 nodes inside a 1440 by 900 viewport", async () => {
   const view = viewport.fitView(nodes, size);
   assert.ok(view.scale > viewport.MIN_SCALE && view.scale < 1, "the big graph does not fit at a smaller scale");
   for (const node of nodes) {
-    assert.ok(viewport.nodeInsideViewport(node, view, size), `${node.id} is outside the fitted viewport`);
+    assert.ok(nodeInsideViewport(viewport, node, view, size), `${node.id} is outside the fitted viewport`);
   }
   assert.deepEqual(viewport.fitView([], size), { x: viewport.FIT_PADDING, y: viewport.FIT_PADDING, scale: 1 });
 });

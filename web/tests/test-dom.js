@@ -466,19 +466,16 @@ class Document extends Element {
 
 function stateObject() {
   let value = null;
-  let index = 0;
   return {
     get state() {
       return value;
     },
     replaceState(next, _title, hash) {
       value = next;
-      index += 1;
       if (hash) globalThis.location.hash = hash;
     },
     pushState(next, _title, hash) {
       value = next;
-      index += 1;
       if (hash) globalThis.location.hash = hash;
     },
   };

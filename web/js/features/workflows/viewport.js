@@ -68,15 +68,6 @@ export function visibleBox(view, viewport) {
   };
 }
 
-export function nodeInsideViewport(node, view, viewport, options = {}) {
-  const nodeWidth = options.nodeWidth || NODE_WIDTH;
-  const nodeHeight = options.nodeHeight || NODE_HEIGHT;
-  const box = visibleBox(view, viewport);
-  const x = Number(node.x) || 0;
-  const y = Number(node.y) || 0;
-  return x >= box.x && y >= box.y && x + nodeWidth <= box.x + box.width && y + nodeHeight <= box.y + box.height;
-}
-
 export function autoPan(view, point, viewport, options = {}) {
   const margin = options.margin === undefined ? 48 : options.margin;
   const step = options.step === undefined ? 24 : options.step;
