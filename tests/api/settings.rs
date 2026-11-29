@@ -3,6 +3,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use chrono::Timelike;
 use koreograf::{LocalJobs, RunnerMode};
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -3693,6 +3694,111 @@ async fn dashboard_by_template_and_hourly_series_are_team_scoped() {
     assert_eq!(other_templates.len(), 1);
     assert_eq!(other_templates[0]["name"], "Other deploy");
     assert_eq!(other_templates[0]["failed"], 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dashboard_series_follows_the_request_timezone() {
+    let harness = TestApp::boot_sqlite("dashboard-timezone", Options::default());
+    let state = harness.state.clone();
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("admin cookie");
+    let team = me["teams"][0]["id"].as_str().unwrap().to_string();
+
+    let now = chrono::Utc::now();
+    let zone: chrono_tz::Tz = "Asia/Kathmandu".parse().unwrap();
+    let stamp = |ago: chrono::Duration| (now - ago).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let local_date =
+        |ago: chrono::Duration| (now - ago).with_timezone(&zone).date_naive().to_string();
+    let add = |id: &str, status: &str, ago: chrono::Duration| {
+        let at = stamp(ago);
+        let db = state.db().expect("database");
+        db.execute(
+            "INSERT INTO jobs (
+                id, team_id, name, tool, status, extra_vars, launched_by, trigger,
+                started_at, finished_at, created_at
+             ) VALUES (?1, ?2, ?1, 'shell', ?3, '{}', 'admin', 'manual', ?4, ?4, ?4)",
+            (id, team.as_str(), status, at.as_str()),
+        )
+        .unwrap();
+    };
+    add("recent", "successful", chrono::Duration::zero());
+    add("yesterday", "failed", chrono::Duration::hours(26));
+    add(
+        "older",
+        "canceled",
+        chrono::Duration::days(3) + chrono::Duration::hours(2),
+    );
+
+    let (status, week, _) = call(
+        &app,
+        "GET",
+        "/api/dashboard?days=7&tz=Asia/Kathmandu",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{week}");
+    assert_eq!(week["timezone"], "Asia/Kathmandu");
+    assert_eq!(week["totals"]["started"], 3);
+    assert_eq!(week["totals"]["finished"], 3);
+    let entry = |date: &str| {
+        week["series"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["date"] == date)
+            .cloned()
+            .unwrap_or_else(|| panic!("no bucket for {date}: {week}"))
+    };
+    let today = entry(&local_date(chrono::Duration::zero()));
+    assert_eq!(today["started"], 1);
+    assert_eq!(today["successful"], 1);
+    let yesterday = entry(&local_date(chrono::Duration::hours(26)));
+    assert_eq!(yesterday["started"], 1);
+    assert_eq!(yesterday["failed"], 1);
+    let older = entry(&local_date(
+        chrono::Duration::days(3) + chrono::Duration::hours(2),
+    ));
+    assert_eq!(older["started"], 1);
+    assert_eq!(older["canceled"], 1);
+
+    let (status, day, _) = call(
+        &app,
+        "GET",
+        "/api/dashboard?days=1&tz=Asia/Kathmandu",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{day}");
+    assert_eq!(day["totals"]["started"], 1);
+    assert_eq!(day["totals"]["finished"], 1);
+    let hour = now.with_timezone(&zone).hour();
+    let bucket = day["series"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["hour"] == hour)
+        .cloned()
+        .unwrap();
+    assert_eq!(bucket["started"], 1);
+    assert_eq!(bucket["successful"], 1);
 
     let _ = std::fs::remove_dir_all(&dir);
 }
