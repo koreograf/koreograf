@@ -31,7 +31,7 @@ pub fn launch(state: &Shared, req: LaunchRequest) -> AppResult<String> {
         let db = state.store();
         let template = db.template(&req.template_id)?.ok_or(ApiError::NotFound)?;
         if template.team_id != req.team_id {
-            return Err(ApiError::Forbidden);
+            return Err(ApiError::NotFound);
         }
         let local_tool = runner::local_tool_available(state, &template.tool);
         let controller_can_run =
@@ -1288,7 +1288,7 @@ pub fn launch_workflow(
         let db = state.store();
         let item = db.workflow(workflow_id)?.ok_or(ApiError::NotFound)?;
         if item.team_id != team_id {
-            return Err(ApiError::Forbidden);
+            return Err(ApiError::NotFound);
         }
         let graph: workflow::Graph = serde_json::from_str(&item.graph)
             .map_err(|_| ApiError::bad("the_workflow_graph_is_invalid"))?;

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 pub const ROUTE_PREFIX: &str = "/api";
+
 #[derive(Clone, Copy)]
 pub enum Shape {
     Strict(fn() -> Value),
@@ -466,6 +467,381 @@ pub const ROUTES: &[Route] = &[
         path: "/hooks/{id}/{token}",
         shape: Shape::AnyJson,
     },
+    Route {
+        method: "DELETE",
+        path: "/cache",
+        shape: Shape::None,
+    },
+    Route {
+        method: "DELETE",
+        path: "/credentials/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "DELETE",
+        path: "/environments/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "DELETE",
+        path: "/hooks/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "DELETE",
+        path: "/inventories/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "DELETE",
+        path: "/inventories/{id}/sources/{source_id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "DELETE",
+        path: "/me/sessions/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "DELETE",
+        path: "/me/tokens/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "DELETE",
+        path: "/projects/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "DELETE",
+        path: "/schedules/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "DELETE",
+        path: "/service-accounts/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "DELETE",
+        path: "/service-accounts/{id}/tokens/{token_id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "DELETE",
+        path: "/teams/{id}/members/{user_id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "DELETE",
+        path: "/template-groups/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "DELETE",
+        path: "/templates/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "DELETE",
+        path: "/users/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "DELETE",
+        path: "/workflows/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/activity",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/admin/backup",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/admin/database/status",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/assistant",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/cache",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/credentials",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/credentials/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/dashboard",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/environments",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/environments/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/hooks",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/hooks/{id}/deliveries",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/inventories",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/inventories/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/inventories/{id}/groups",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/inventories/{id}/groups/{name}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/inventories/{id}/hosts",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/inventories/{id}/hosts/{name}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/inventories/{id}/hosts/{name}/history",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/inventories/{id}/sources/{source_id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/jobs",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/jobs/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/jobs/{id}/ansible",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/jobs/{id}/events",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/jobs/{id}/output",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/maintenance",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/me",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/me/sessions",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/me/tokens",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/organizations",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/organizations/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/overview",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/plugins",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/projects",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/projects/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/projects/{id}/contents",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/runner",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/runner/preflight",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/schedules",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/service-accounts",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/service-accounts/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/service-accounts/{id}/tokens",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/settings",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/teams",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/teams/{id}/members",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/template-groups",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/template-groups/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/templates",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/templates/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/templates/{id}/schedules",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/users",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/users/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/version",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/workflow-jobs",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/workflow-jobs/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/workflows",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/workflows/{id}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/workflows/{id}/schedules",
+        shape: Shape::None,
+    },
 ];
 
 pub fn strict_routes() -> impl Iterator<Item = &'static Route> {
@@ -483,13 +859,12 @@ pub fn strict_body(route: &Route) -> Value {
 
 pub fn source_files() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let mut files: Vec<PathBuf> = std::fs::read_dir(root.join("src/features"))
+    let files: Vec<PathBuf> = std::fs::read_dir(root.join("src/features"))
         .expect("features directory")
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path().join("routes.rs"))
         .filter(|path| path.is_file())
         .collect();
-    files.push(root.join("src/http/mod.rs"));
     files
 }
 
@@ -518,7 +893,7 @@ pub fn collect_routes(text: &str, found: &mut BTreeSet<(String, String)>) {
             }
         }
         let chain = &args[..end];
-        for method in ["post", "put", "patch"] {
+        for method in ["get", "post", "put", "patch", "delete"] {
             if chain.contains(&format!("{method}(")) {
                 found.insert((method.to_uppercase(), path.to_string()));
             }
@@ -527,18 +902,20 @@ pub fn collect_routes(text: &str, found: &mut BTreeSet<(String, String)>) {
     }
 }
 
-pub fn registered_body_routes() -> BTreeSet<(String, String)> {
+pub fn registered_routes() -> BTreeSet<(String, String)> {
     let mut found = BTreeSet::new();
     for file in source_files() {
         let text = std::fs::read_to_string(&file).expect("route source");
         collect_routes(&text, &mut found);
     }
+    found.insert(("GET".to_string(), "/version".to_string()));
+    found.insert(("POST".to_string(), "/hooks/{id}/{token}".to_string()));
     found
 }
 
 #[test]
-pub fn registry_matches_registered_routes() {
-    let registered = registered_body_routes();
+fn registry_matches_registered_routes() {
+    let registered = registered_routes();
     let listed: BTreeSet<(String, String)> = ROUTES
         .iter()
         .map(|route| (route.method.to_string(), route.path.to_string()))

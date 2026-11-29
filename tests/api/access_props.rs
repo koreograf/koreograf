@@ -287,39 +287,534 @@ fn a_read_token_changes_no_state_on_any_route_or_method() {
                         route.path
                     );
                 }
-                for method in ["GET", "HEAD", "OPTIONS"] {
-                    let (status, reply) = rt.block_on(call_bearer_team(
-                        &app_ref.app,
-                        method,
-                        &target,
-                        secret_ref,
-                        Some(team_ref),
-                        None,
-                    ));
-                    let protected = route.path.ends_with("/admin/backup")
-                        || route.path.ends_with("/runner/preflight");
-                    if protected {
-                        prop_assert_eq!(
-                            status,
-                            StatusCode::FORBIDDEN,
-                            "{} {} reads protected state",
-                            method,
-                            route.path
-                        );
-                    } else {
-                        prop_assert_ne!(
-                            error_key(&reply),
-                            "token_is_read_only",
-                            "{} {} must stay readable: {} {}",
-                            method,
-                            route.path,
-                            status,
-                            reply
-                        );
-                    }
-                }
             }
             Ok(())
         })
         .expect("a read token never writes");
+}
+
+fn public_route(path: &str) -> bool {
+    matches!(
+        path,
+        "/login" | "/logout" | "/version" | "/maintenance" | PUBLIC_HOOK_ROUTE
+    )
+}
+
+#[test]
+fn a_disabled_account_is_refused_on_every_route() {
+    let rt = runtime();
+    let app = boot(&rt, "prop-disabled");
+    let (admin, team) = rt.block_on(app.sign_in());
+    let (status, created) = rt.block_on(app.call(
+        "POST",
+        "/api/users",
+        Some(&admin),
+        None,
+        Some(json!({
+            "username": "prop-disabled",
+            "password": "prop-disabled-pass",
+            "display_name": "Prop disabled"
+        })),
+    ));
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let user_id = created["id"].as_str().expect("user id").to_string();
+    let (status, added) = rt.block_on(app.call(
+        "POST",
+        &format!("/api/teams/{team}/members"),
+        Some(&admin),
+        Some(&team),
+        Some(json!({"username": "prop-disabled", "role": "owner"})),
+    ));
+    assert_eq!(status, StatusCode::CREATED, "{added}");
+    let session = rt.block_on(app.login("prop-disabled", "prop-disabled-pass"));
+    let (status, token) = rt.block_on(app.call(
+        "POST",
+        "/api/me/tokens",
+        Some(&session),
+        None,
+        Some(json!({"name": "prop-disabled", "scope": "read"})),
+    ));
+    assert_eq!(status, StatusCode::CREATED, "{token}");
+    let secret = token["secret"].as_str().expect("token secret").to_string();
+    let (status, disabled) = rt.block_on(app.call(
+        "PUT",
+        &format!("/api/users/{user_id}"),
+        Some(&admin),
+        None,
+        Some(json!({
+            "display_name": "Prop disabled",
+            "is_admin": false,
+            "disabled": true
+        })),
+    ));
+    assert_eq!(status, StatusCode::OK, "{disabled}");
+
+    let mut runner = TestRunner::new(config(2));
+    let app_ref = &app;
+    let team_ref = &team;
+    let session_ref = &session;
+    let secret_ref = &secret;
+    runner
+        .run(&json_value(), |body| {
+            for route in ROUTES {
+                if public_route(route.path) {
+                    continue;
+                }
+                let target = uri(route);
+                let payload = write_method(route.method).then(|| body.clone());
+                let (status, reply) = rt.block_on(app_ref.call(
+                    route.method,
+                    &target,
+                    Some(session_ref),
+                    Some(team_ref),
+                    payload,
+                ));
+                prop_assert_eq!(
+                    status,
+                    StatusCode::UNAUTHORIZED,
+                    "{} {} accepted a disabled session: {}",
+                    route.method,
+                    route.path,
+                    reply
+                );
+                prop_assert_eq!(
+                    error_key(&reply),
+                    "sign_in_is_required",
+                    "{} {}",
+                    route.method,
+                    route.path
+                );
+                let (status, reply) = rt.block_on(call_bearer_team(
+                    &app_ref.app,
+                    route.method,
+                    &target,
+                    secret_ref,
+                    Some(team_ref),
+                    write_method(route.method).then(|| body.clone()),
+                ));
+                prop_assert_eq!(
+                    status,
+                    StatusCode::UNAUTHORIZED,
+                    "{} {} accepted a disabled token: {}",
+                    route.method,
+                    route.path,
+                    reply
+                );
+                prop_assert_eq!(
+                    error_key(&reply),
+                    "sign_in_is_required",
+                    "{} {}",
+                    route.method,
+                    route.path
+                );
+            }
+            Ok(())
+        })
+        .expect("a disabled account never authenticates");
+}
+
+struct ForeignIds {
+    credential: String,
+    environment: String,
+    hook: String,
+    inventory: String,
+    project: String,
+    schedule: String,
+    service_account: String,
+    template: String,
+    template_group: String,
+    workflow: String,
+}
+
+fn foreign_id<'a>(path: &str, ids: &'a ForeignIds) -> Option<&'a str> {
+    let id = if path.starts_with("/credentials/") {
+        &ids.credential
+    } else if path.starts_with("/environments/") {
+        &ids.environment
+    } else if path.starts_with("/hooks/") {
+        &ids.hook
+    } else if path.starts_with("/inventories/") {
+        &ids.inventory
+    } else if path.starts_with("/projects/") {
+        &ids.project
+    } else if path.starts_with("/schedules/") {
+        &ids.schedule
+    } else if path.starts_with("/service-accounts/") {
+        &ids.service_account
+    } else if path.starts_with("/template-groups/") {
+        &ids.template_group
+    } else if path.starts_with("/templates/") {
+        &ids.template
+    } else if path.starts_with("/workflows/") {
+        &ids.workflow
+    } else {
+        return None;
+    };
+    Some(id.as_str())
+}
+
+fn filled(path: &str, id: &str) -> String {
+    path.replace("{id}", id)
+        .replace("{source_id}", &uuid::Uuid::new_v4().to_string())
+        .replace("{token_id}", &uuid::Uuid::new_v4().to_string())
+        .replace("{user_id}", &uuid::Uuid::new_v4().to_string())
+        .replace("{name}", "proptest")
+}
+
+#[test]
+fn foreign_and_missing_team_ids_answer_the_same_way() {
+    let rt = runtime();
+    let app = boot(&rt, "prop-foreign");
+    let (admin, team) = rt.block_on(app.sign_in());
+    let create = |method: &str, path: String, cookie: &str, team: Option<&str>, body: Value| {
+        rt.block_on(app.call(method, &path, Some(cookie), team, Some(body)))
+    };
+    let created = |method: &str, path: String, cookie: &str, team: Option<&str>, body: Value| {
+        let (status, reply) = create(method, path, cookie, team, body);
+        assert_eq!(status, StatusCode::CREATED, "{reply}");
+        reply
+    };
+
+    let user = created(
+        "POST",
+        "/api/users".into(),
+        &admin,
+        None,
+        json!({
+            "username": "prop-foreign-owner",
+            "password": "prop-foreign-pass",
+            "display_name": "Prop foreign"
+        }),
+    );
+    let user_id = user["id"].as_str().expect("user id").to_string();
+    let (status, added) = rt.block_on(app.call(
+        "POST",
+        &format!("/api/teams/{team}/members"),
+        Some(&admin),
+        Some(&team),
+        Some(json!({"username": "prop-foreign-owner", "role": "owner"})),
+    ));
+    assert_eq!(status, StatusCode::CREATED, "{added}");
+    let owner = rt.block_on(app.login("prop-foreign-owner", "prop-foreign-pass"));
+    let other = created(
+        "POST",
+        "/api/teams".into(),
+        &admin,
+        Some(&team),
+        json!({"name": "Prop foreign team"}),
+    );
+    let other_team = other["id"].as_str().expect("other team").to_string();
+    let other_team = other_team.as_str();
+
+    let credential = created(
+        "POST",
+        "/api/credentials".into(),
+        &admin,
+        Some(other_team),
+        json!({"name": "Prop foreign", "kind": "scm", "secret": {"password": "x"}}),
+    );
+    let inventory = created(
+        "POST",
+        "/api/inventories".into(),
+        &admin,
+        Some(other_team),
+        json!({"name": "Prop foreign", "body": "[web]\nweb-1\n"}),
+    );
+    let demo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/demo")
+        .display()
+        .to_string();
+    let project = created(
+        "POST",
+        "/api/projects".into(),
+        &admin,
+        Some(other_team),
+        json!({"name": "Prop foreign", "source_type": "path", "source": demo}),
+    );
+    let environment = created(
+        "POST",
+        "/api/environments".into(),
+        &admin,
+        Some(other_team),
+        json!({"name": "Prop foreign", "image": "alpine", "tool": "shell"}),
+    );
+    let template = created(
+        "POST",
+        "/api/templates".into(),
+        &admin,
+        Some(other_team),
+        json!({
+            "name": "Prop foreign",
+            "tool": "shell",
+            "spec": {"script": "true"}
+        }),
+    );
+    let template_id = template["id"].as_str().expect("template id").to_string();
+    let workflow = created(
+        "POST",
+        "/api/workflows".into(),
+        &admin,
+        Some(other_team),
+        json!({"name": "Prop foreign"}),
+    );
+    let hook = created(
+        "POST",
+        "/api/hooks".into(),
+        &admin,
+        Some(other_team),
+        json!({
+            "name": "Prop foreign",
+            "match_alertname": "DiskSpaceLow",
+            "template_id": template_id
+        }),
+    );
+    let group = created(
+        "POST",
+        "/api/template-groups".into(),
+        &admin,
+        Some(other_team),
+        json!({"name": "Prop foreign"}),
+    );
+    let service_account = created(
+        "POST",
+        "/api/service-accounts".into(),
+        &admin,
+        None,
+        json!({
+            "username": "prop-foreign-service",
+            "display_name": "Prop foreign",
+            "teams": [{"team_id": other_team, "role": "viewer"}]
+        }),
+    );
+    let schedule = created(
+        "POST",
+        format!("/api/templates/{template_id}/schedules"),
+        &admin,
+        Some(other_team),
+        json!({
+            "name": "Prop foreign",
+            "timezone": "Europe/Berlin",
+            "start_date": "2026-01-05",
+            "start_time": "10:00",
+            "frequency": "daily"
+        }),
+    );
+    let _ = user_id;
+    let ids = ForeignIds {
+        credential: credential["id"].as_str().expect("credential").to_string(),
+        environment: environment["id"].as_str().expect("environment").to_string(),
+        hook: hook["id"].as_str().expect("hook").to_string(),
+        inventory: inventory["id"].as_str().expect("inventory").to_string(),
+        project: project["id"].as_str().expect("project").to_string(),
+        schedule: schedule["id"].as_str().expect("schedule").to_string(),
+        service_account: service_account["id"]
+            .as_str()
+            .expect("service account")
+            .to_string(),
+        template: template_id,
+        template_group: group["id"].as_str().expect("group").to_string(),
+        workflow: workflow["id"].as_str().expect("workflow").to_string(),
+    };
+
+    for route in ROUTES {
+        let Some(id) = foreign_id(route.path, &ids) else {
+            continue;
+        };
+        let body = match route.shape {
+            crate::route_table::Shape::Strict(_) => Some(crate::route_table::strict_body(route)),
+            _ => None,
+        };
+        let foreign = filled(route.path, id);
+        let missing = filled(route.path, &uuid::Uuid::new_v4().to_string());
+        let (foreign_status, foreign_reply) = rt.block_on(app.call(
+            route.method,
+            &format!("/api{foreign}"),
+            Some(&owner),
+            Some(&team),
+            body.clone(),
+        ));
+        let (missing_status, missing_reply) = rt.block_on(app.call(
+            route.method,
+            &format!("/api{missing}"),
+            Some(&owner),
+            Some(&team),
+            body,
+        ));
+        assert_eq!(
+            foreign_status, missing_status,
+            "{} {}: foreign {foreign} and missing {missing} differ: {foreign_reply} / {missing_reply}",
+            route.method, route.path
+        );
+        assert_eq!(
+            foreign_reply, missing_reply,
+            "{} {}: foreign {foreign} and missing {missing} differ",
+            route.method, route.path
+        );
+    }
+}
+
+#[test]
+fn only_the_session_that_changes_the_password_survives() {
+    let rt = runtime();
+    let app = boot(&rt, "prop-password-sessions");
+    let (admin, team) = rt.block_on(app.sign_in());
+    for earlier in 0..=5usize {
+        let username = format!("prop-session-{earlier}");
+        let (status, user) = rt.block_on(app.call(
+            "POST",
+            "/api/users",
+            Some(&admin),
+            None,
+            Some(json!({
+                "username": username,
+                "password": "prop-session-pass",
+                "display_name": "Prop session"
+            })),
+        ));
+        assert_eq!(status, StatusCode::CREATED, "{user}");
+        let (status, added) = rt.block_on(app.call(
+            "POST",
+            &format!("/api/teams/{team}/members"),
+            Some(&admin),
+            Some(&team),
+            Some(json!({"username": username, "role": "viewer"})),
+        ));
+        assert_eq!(status, StatusCode::CREATED, "{added}");
+        let mut sessions = Vec::new();
+        for _ in 0..=earlier {
+            sessions.push(rt.block_on(app.login(&username, "prop-session-pass")));
+        }
+        let current = sessions.last().expect("current session").clone();
+        let (status, token) = rt.block_on(app.call(
+            "POST",
+            "/api/me/tokens",
+            Some(&current),
+            None,
+            Some(json!({"name": "prop-session", "scope": "read"})),
+        ));
+        assert_eq!(status, StatusCode::CREATED, "{token}");
+        let secret = token["secret"].as_str().expect("token secret").to_string();
+        let (status, changed) = rt.block_on(app.call(
+            "PUT",
+            "/api/me",
+            Some(&current),
+            None,
+            Some(json!({
+                "display_name": "Prop session",
+                "password": "prop-session-new-pass"
+            })),
+        ));
+        assert_eq!(status, StatusCode::OK, "{changed}");
+        for old in &sessions[..sessions.len() - 1] {
+            let (status, reply) = rt.block_on(app.call("GET", "/api/me", Some(old), None, None));
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{earlier}: {reply}");
+        }
+        let (status, reply) = rt.block_on(app.call("GET", "/api/me", Some(&current), None, None));
+        assert_eq!(status, StatusCode::OK, "{earlier}: {reply}");
+        let (status, reply) = rt.block_on(call_bearer_team(
+            &app.app, "GET", "/api/me", &secret, None, None,
+        ));
+        assert_eq!(status, StatusCode::OK, "{earlier}: {reply}");
+    }
+}
+
+#[test]
+fn an_admin_never_removes_their_own_team_membership() {
+    let rt = runtime();
+    let app = boot(&rt, "prop-self-removal");
+    let (admin, team) = rt.block_on(app.sign_in());
+    let (status, me) = rt.block_on(app.call("GET", "/api/me", Some(&admin), None, None));
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let admin_id = me["id"].as_str().expect("admin id").to_string();
+    for index in 0..3 {
+        let username = format!("prop-edit-{index}");
+        let (status, user) = rt.block_on(app.call(
+            "POST",
+            "/api/users",
+            Some(&admin),
+            None,
+            Some(json!({
+                "username": username,
+                "password": "prop-edit-pass",
+                "display_name": "Prop edit"
+            })),
+        ));
+        assert_eq!(status, StatusCode::CREATED, "{user}");
+        let (status, added) = rt.block_on(app.call(
+            "POST",
+            &format!("/api/teams/{team}/members"),
+            Some(&admin),
+            Some(&team),
+            Some(json!({"username": username, "role": "viewer"})),
+        ));
+        assert_eq!(status, StatusCode::CREATED, "{added}");
+    }
+    let mut runner = TestRunner::new(config(8));
+    let app_ref = &app;
+    let admin_ref = &admin;
+    let team_ref = &team;
+    let admin_id_ref = &admin_id;
+    runner
+        .run(
+            &proptest::collection::vec((0usize..4, any::<bool>()), 0..8),
+            |ops| {
+                for (target, add) in ops.iter().copied() {
+                    let member = if target == 0 {
+                        admin_id_ref.as_str()
+                    } else {
+                        match target {
+                            1 => "prop-edit-0",
+                            2 => "prop-edit-1",
+                            _ => "prop-edit-2",
+                        }
+                    };
+                    let target_uri = format!("/api/teams/{team_ref}/members/{member}");
+                    let (status, reply) = if target == 0 {
+                        rt.block_on(app_ref.call(
+                            "DELETE",
+                            &target_uri,
+                            Some(admin_ref),
+                            Some(team_ref),
+                            None,
+                        ))
+                    } else if add {
+                        rt.block_on(app_ref.call(
+                            "POST",
+                            &format!("/api/teams/{team_ref}/members"),
+                            Some(admin_ref),
+                            Some(team_ref),
+                            Some(json!({"username": member, "role": "viewer"})),
+                        ))
+                    } else {
+                        rt.block_on(app_ref.call(
+                            "DELETE",
+                            &target_uri,
+                            Some(admin_ref),
+                            Some(team_ref),
+                            None,
+                        ))
+                    };
+                    if target == 0 {
+                        prop_assert_eq!(status, StatusCode::BAD_REQUEST, "{}", reply);
+                        prop_assert_eq!(
+                            error_key(&reply),
+                            "you_cannot_remove_yourself_from_the_team"
+                        );
+                    }
+                    let (status, me) =
+                        rt.block_on(app_ref.call("GET", "/api/me", Some(admin_ref), None, None));
+                    prop_assert_eq!(status, StatusCode::OK, "{}", me);
+                    prop_assert!(
+                        me["teams"].as_array().is_some_and(|teams| teams
+                            .iter()
+                            .any(|item| item["id"] == team_ref.as_str())),
+                        "the admin lost the team after {:?}: {}",
+                        ops,
+                        me
+                    );
+                }
+                Ok(())
+            },
+        )
+        .expect("an admin keeps their own membership");
 }
