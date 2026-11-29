@@ -57,6 +57,13 @@ pub use features::credentials::{askpass, askpass_kind, git_ssh, git_ssh_requeste
 pub use features::operations::{db_migrate, db_migrate_requested, DATABASE_CHECK_IDS};
 pub use health::{healthcheck, healthcheck_requested};
 
+#[doc(hidden)]
+pub async fn run_schedule_pass(state: &Shared) -> anyhow::Result<()> {
+    features::schedules::run_pass(state)
+        .await
+        .map_err(|error| anyhow::anyhow!(error.to_string()))
+}
+
 /// Shared process state. Cheap to clone because it is an `Arc`.
 pub struct AppState {
     pub(crate) backend: Box<dyn Backend>,
@@ -426,9 +433,7 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
     let report = preflight::check(mode, state.cfg.container_image).await;
     tracing::info!("{}", report.log_block());
     state.set_preflight_report(report);
-    if state.engine() == "sqlite" {
-        features::schedules::spawn(state.clone());
-    }
+    features::schedules::spawn(state.clone()).await;
     let bind = state.cfg.bind.clone();
     let data_dir = state.cfg.data_dir.display().to_string();
     let app = router(state.clone());

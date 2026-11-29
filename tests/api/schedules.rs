@@ -630,6 +630,91 @@ async fn a_failed_missed_run_stays_visible() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_schedule_worker_runs_a_due_schedule_once() {
+    let harness = TestApp::boot("schedule-worker", Options::default());
+    let state = harness.state.clone();
+    let app = harness.app.clone();
+
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().unwrap().to_string();
+
+    let (status, template, _) = call(
+        &app,
+        "POST",
+        "/api/templates",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Worker",
+            "tool": "shell",
+            "update_on_launch": false,
+            "spec": {"script": "echo worker"}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{template}");
+    let template_id = template["id"].as_str().unwrap().to_string();
+
+    let tomorrow = (chrono::Utc::now() + chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    let (status, created, _) = call(
+        &app,
+        "POST",
+        &format!("/api/templates/{template_id}/schedules"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Due now",
+            "timezone": "UTC",
+            "start_date": tomorrow,
+            "start_time": "00:00",
+            "frequency": "once",
+            "end_kind": "never"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let schedule_id = created["id"].as_str().unwrap().to_string();
+
+    let yesterday = (chrono::Utc::now() - chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
+    harness
+        .execute_sql(&format!(
+            "UPDATE schedules SET start_date = '{yesterday}', start_time = '00:00', \
+             next_run_at = '{yesterday}T00:00:00Z', occurrence_count = 0 WHERE id = '{schedule_id}'"
+        ))
+        .await;
+
+    koreograf::run_schedule_pass(&state)
+        .await
+        .expect("schedule pass");
+    let (status, jobs, _) = call(&app, "GET", "/api/jobs", Some(&cookie), Some(&team), None).await;
+    assert_eq!(status, StatusCode::OK, "{jobs}");
+    let started = scheduled_jobs(&jobs, &template_id);
+    assert_eq!(started.len(), 1, "{jobs}");
+    assert_eq!(started[0]["trigger"], "schedule");
+
+    koreograf::run_schedule_pass(&state)
+        .await
+        .expect("second schedule pass");
+    let (status, jobs, _) = call(&app, "GET", "/api/jobs", Some(&cookie), Some(&team), None).await;
+    assert_eq!(status, StatusCode::OK, "{jobs}");
+    assert_eq!(scheduled_jobs(&jobs, &template_id).len(), 1, "{jobs}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_edit_records_the_user_who_changed_the_schedule() {
     let harness = TestApp::boot("schedule-editor", Options::default());
     let app = harness.app.clone();

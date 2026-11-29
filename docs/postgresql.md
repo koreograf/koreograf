@@ -229,6 +229,7 @@ A UI or API backup is always one SQLite file plus `secret.key`, whichever engine
 
 ## Limits
 
+- Every backend runs due schedules. On PostgreSQL the schedule worker holds a PostgreSQL advisory lock for the life of the process, so only the process that acquires it starts due and missed runs. On SQLite the data-directory lock already keeps a second server away from the same directory.
 - The copy is a one-time move. There is no replication, no two-writer mode, and no automatic switch back.
 - SQLite stays the default. A fresh install uses SQLite until `KOREOGRAF_DATABASE_URL` says otherwise; the Settings wizard only moves an existing SQLite installation.
 - The wizard is available while the process runs on SQLite. An installation already on PostgreSQL shows only an explanation, not a second migration.

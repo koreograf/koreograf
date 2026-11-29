@@ -589,8 +589,20 @@ fn parse_time(text: &str) -> Result<NaiveTime, &'static str> {
         .map_err(|_| "schedule_time_is_invalid")
 }
 
-pub(crate) fn spawn(state: Shared) {
+pub(crate) async fn spawn(state: Shared) {
+    let lease = match state.store().try_schedule_lock() {
+        Ok(Some(lease)) => lease,
+        Ok(None) => {
+            tracing::info!("schedule worker left to the process that holds the schedule lock");
+            return;
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "schedule lock");
+            return;
+        }
+    };
     tokio::spawn(async move {
+        let _lease = lease;
         if let Err(err) = pass(&state, true).await {
             tracing::error!(error = %err, "schedule startup");
         }
@@ -601,6 +613,10 @@ pub(crate) fn spawn(state: Shared) {
             }
         }
     });
+}
+
+pub(crate) async fn run_pass(state: &Shared) -> AppResult<()> {
+    pass(state, false).await
 }
 
 async fn pass(state: &Shared, startup: bool) -> AppResult<()> {
