@@ -4697,17 +4697,17 @@ impl Backend for PostgresBackend {
         }
         let ts = db::now();
         self.with_client(|client| async move {
-            for chunk in events.chunks(jobs::store::EVENT_BATCH_ROWS) {
-                let sql = jobs::store::insert_events_sql(chunk.len());
-                let mut params: Vec<&(dyn ToSql + Sync)> = Vec::with_capacity(chunk.len() * 4);
-                for event in chunk {
-                    params.push(&job_id);
-                    params.push(&ts);
-                    params.push(&event.stream);
-                    params.push(&event.line);
-                }
-                client.execute(&store::sql::postgres(&sql), &params).await?;
-            }
+            let streams: Vec<&str> = events.iter().map(|event| event.stream).collect();
+            let lines: Vec<&str> = events.iter().map(|event| event.line).collect();
+            let params: [&(dyn ToSql + Sync); 4] = [&job_id, &ts, &streams, &lines];
+            client
+                .execute(
+                    "INSERT INTO job_events (job_id, ts, stream, line)
+                     SELECT $1, $2, stream, line
+                     FROM unnest($3::text[], $4::text[]) AS batch(stream, line)",
+                    &params,
+                )
+                .await?;
             Ok(())
         })
     }

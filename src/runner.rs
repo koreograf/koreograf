@@ -4131,23 +4131,11 @@ async fn pump<R>(
     let mut queue = OutputQueue::new();
     let mut tofu = tofu_scrub.map(tofu_events::Capture::new);
     let mut discarded = false;
-    let (tick, mut ticks) = tokio::sync::mpsc::unbounded_channel();
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let ticker = {
-        let stop = stop.clone();
-        std::thread::spawn(move || {
-            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                std::thread::sleep(crate::features::jobs::output::FLUSH_AFTER);
-                if stop.load(std::sync::atomic::Ordering::Relaxed) || tick.send(()).is_err() {
-                    break;
-                }
-            }
-        })
-    };
+    let mut flush_tick = tokio::time::interval(crate::features::jobs::output::FLUSH_AFTER);
+    flush_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        buf.clear();
         let read = tokio::select! {
-            _ = ticks.recv() => {
+            _ = flush_tick.tick() => {
                 queue.flush(state.store(), &job_id);
                 continue;
             }
@@ -4156,11 +4144,12 @@ async fn pump<R>(
         match read {
             Ok(0) => break,
             Ok(_) => {
-                if buf.last() == Some(&b'\n') {
-                    buf.pop();
+                let mut line = std::mem::take(&mut buf);
+                if line.last() == Some(&b'\n') {
+                    line.pop();
                 }
-                if buf.last() == Some(&b'\r') {
-                    buf.pop();
+                if line.last() == Some(&b'\r') {
+                    line.pop();
                 }
                 if canceled(&state, &job_id) {
                     if !discarded {
@@ -4176,7 +4165,7 @@ async fn pump<R>(
                     }
                     continue;
                 }
-                let line = String::from_utf8_lossy(&buf).to_string();
+                let line = String::from_utf8_lossy(&line).to_string();
                 accept_output_line(
                     &state,
                     &job_id,
@@ -4193,9 +4182,6 @@ async fn pump<R>(
             Err(_) => break,
         }
     }
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    drop(ticks);
-    drop(ticker);
     if !discarded {
         flush_tail(&state, &job_id, &stream, &mut kept, &mut queue);
     }
@@ -6646,6 +6632,35 @@ exit 0
         assert_eq!(lines.first(), Some(&"row-001"));
         assert_eq!(lines.last(), Some(&"row-120"));
         assert!(events.windows(2).all(|pair| pair[0].id < pair[1].id));
+        let _ = std::fs::remove_dir_all(&state.cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn a_partial_line_survives_a_flush_tick() {
+        use tokio::io::AsyncWriteExt;
+
+        let state = output_state(8_000);
+        insert_output_job(&state, "job-partial");
+        let (mut writer, reader) = tokio::io::duplex(64);
+        let writing = tokio::spawn(async move {
+            writer.write_all(b"first-half-").await.unwrap();
+            writer.flush().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            writer.write_all(b"second-half\n").await.unwrap();
+            writer.shutdown().await.unwrap();
+        });
+        pump(
+            state.clone(),
+            "job-partial".into(),
+            "stdout".into(),
+            reader,
+            8_000,
+            None,
+        )
+        .await;
+        writing.await.unwrap();
+        let text = event_text(&state, "job-partial");
+        assert_eq!(text, "first-half-second-half");
         let _ = std::fs::remove_dir_all(&state.cfg.data_dir);
     }
 

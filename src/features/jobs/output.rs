@@ -36,7 +36,9 @@ impl OutputQueue {
                 .iter()
                 .map(|(stream, line)| NewEvent { stream, line })
                 .collect();
-            let _ = backend.insert_events(job_id, &events);
+            if let Err(error) = backend.insert_events(job_id, &events) {
+                tracing::warn!(%job_id, %error, "job output batch was not stored");
+            }
             self.events.clear();
         }
         self.last_flush = Instant::now();
