@@ -141,6 +141,21 @@ export function groupTemplates(items, groups) {
   return sections;
 }
 
+export function groupFilterVisible(groups) {
+  return Boolean(groups && groups.length);
+}
+
+export function templateSections(items, groups, group = "all", filtered = false) {
+  if (!groupFilterVisible(groups)) return [];
+  const chosen = group === "all" ? groups : groups.filter((row) => row.id === group);
+  const sections = groupTemplates(items, chosen);
+  return filtered ? sections.filter((section) => section.templates.length > 0) : sections;
+}
+
+export function sectionCollapsed(section, collapsed, group = "all") {
+  return group === "all" && collapsed.has(section.id);
+}
+
 const COLLAPSED_PREFIX = "koreograf.template-groups.collapsed.";
 
 export function collapsedGroups(team) {
@@ -310,13 +325,13 @@ async function pageTemplates() {
             <button class="btn pill" type="button" data-tool="opentofu">OpenTofu</button>
             <button class="btn pill" type="button" data-tool="shell">Shell</button>
           </div>
-          <label class="field template-group-filter"><span>${h("group_filter")}</span>
+          ${groupFilterVisible(groups) ? `<label class="field template-group-filter"><span>${h("group_filter")}</span>
             <select class="fit" id="template-group-filter">
               <option value="all">${h("all_template_groups")}</option>
               ${groups.map((group) => `<option value="${esc(group.id)}">${esc(group.name)}</option>`).join("")}
               <option value="ungrouped">${h("ungrouped")}</option>
             </select>
-          </label>
+          </label>` : ""}
         </div>
       </div>
       <div id="template-table"></div>
@@ -339,10 +354,14 @@ async function pageTemplates() {
         <td>${can("operator") ? `<div class="row"><button class="btn primary" type="button" data-launch="${esc(item.id)}">${h("launch")}</button>${(item.tool === "ansible" || item.tool === "opentofu") && !item.prompt_on_launch && !(item.prompt_fields || []).length ? `<button class="btn" type="button" data-launch-options="${esc(item.id)}">${h("launch_with_options")}</button>` : ""}</div>` : ""}</td>
       </tr>`;
   });
-  const sectionHtml = (section) => {
-    const isCollapsed = collapsed.has(section.id);
+  const headers = [t("name"), t("tool"), t("entry"), t("run_2"), ""];
+  const sectionHtml = (section, forcedOpen = false) => {
+    const isCollapsed = sectionCollapsed(section, collapsed, group) && !forcedOpen;
     const label = section.ungrouped ? t("ungrouped") : section.name;
     const count = section.templates.length;
+    const body = count
+      ? table(headers, rowsFor(section.templates))
+      : `<p class="small muted template-group-empty">${h("nothing_here")}</p>`;
     return `<section class="template-group" data-template-group="${esc(section.id)}">
       <div class="template-group-head">
         <button class="btn ghost template-group-toggle" type="button" data-group-toggle="${esc(section.id)}" aria-expanded="${isCollapsed ? "false" : "true"}" aria-controls="template-group-${esc(section.id)}">
@@ -352,7 +371,7 @@ async function pageTemplates() {
         </button>
       </div>
       <div class="template-group-body" id="template-group-${esc(section.id)}"${isCollapsed ? " hidden" : ""}>
-        ${table([t("name"), t("tool"), t("entry"), t("run_2"), ""], rowsFor(section.templates))}
+        ${body}
       </div>
     </section>`;
   };
@@ -402,20 +421,33 @@ async function pageTemplates() {
       host.innerHTML = `<p class="small muted">${h("nothing_here")}</p>`;
       return;
     }
-    const sections = group === "all" ? groups : groups.filter((row) => row.id === group);
-    host.innerHTML = groupTemplates(shown, sections).map(sectionHtml).join("");
-    host.querySelectorAll("[data-group-toggle]").forEach((button) => {
-      button.addEventListener("click", () => {
-        const id = button.dataset.groupToggle;
-        const body = document.getElementById(`template-group-${id}`);
-        const open = button.getAttribute("aria-expanded") === "true";
-        button.setAttribute("aria-expanded", open ? "false" : "true");
-        if (body) body.hidden = open;
-        if (open) collapsed.add(id);
-        else collapsed.delete(id);
-        rememberCollapsed(teamId, collapsed);
+    if (!groupFilterVisible(groups)) {
+      host.innerHTML = table(headers, rowsFor(shown));
+      bindLaunch(shown);
+      return;
+    }
+    const filtered = tool !== "all" || Boolean(query.trim());
+    const sections = templateSections(shown, groups, group, filtered);
+    if (!sections.length) {
+      host.innerHTML = `<p class="small muted">${h("nothing_here")}</p>`;
+      return;
+    }
+    const forcedOpen = group !== "all";
+    host.innerHTML = sections.map((section) => sectionHtml(section, forcedOpen)).join("");
+    if (!forcedOpen) {
+      host.querySelectorAll("[data-group-toggle]").forEach((button) => {
+        button.addEventListener("click", () => {
+          const id = button.dataset.groupToggle;
+          const body = document.getElementById(`template-group-${id}`);
+          const open = button.getAttribute("aria-expanded") === "true";
+          button.setAttribute("aria-expanded", open ? "false" : "true");
+          if (body) body.hidden = open;
+          if (open) collapsed.add(id);
+          else collapsed.delete(id);
+          rememberCollapsed(teamId, collapsed);
+        });
       });
-    });
+    }
     bindLaunch(shown);
   };
   document.querySelector("#template-search").addEventListener("input", (event) => {
@@ -431,10 +463,13 @@ async function pageTemplates() {
       draw();
     });
   });
-  document.querySelector("#template-group-filter").addEventListener("change", (event) => {
-    group = event.target.value;
-    draw();
-  });
+  const groupFilter = document.querySelector("#template-group-filter");
+  if (groupFilter) {
+    groupFilter.addEventListener("change", (event) => {
+      group = event.target.value;
+      draw();
+    });
+  }
   const manage = document.querySelector("#manage-template-groups");
   if (manage) {
     manage.addEventListener("click", () => openTemplateGroupsDialog(groups));

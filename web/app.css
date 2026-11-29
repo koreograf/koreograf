@@ -623,6 +623,7 @@ a.btn { display: inline-block; text-decoration: none; }
 .template-group-count { flex: none; font-variant-numeric: tabular-nums; }
 .template-group-body { margin-top: 4px; }
 .template-group-body[hidden] { display: none; }
+.template-group-empty { margin: 4px 0; }
 .group-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 6px; align-items: center; }
 .group-row + .group-row { margin-top: 6px; }
 .group-add { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }

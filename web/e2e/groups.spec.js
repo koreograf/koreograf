@@ -150,12 +150,21 @@ test("groups templates into collapsible sections with a group filter", async ({ 
   await expect(section(page, kubernetes).getByRole("link", { name: templateName, exact: true })).toHaveCount(0);
   await noHorizontalScroll(page);
 
-  await reloadedToggle.click();
-  await expect(reloadedToggle).toHaveAttribute("aria-expanded", "true");
   await page.locator("#template-group-filter").selectOption({ label: patchday });
+  await expect(reloadedToggle).toHaveAttribute("aria-expanded", "true");
   await expect(section(page, patchday)).toBeVisible();
+  await expect(section(page, patchday).getByRole("link", { name: templateName, exact: true })).toBeVisible();
   await expect(section(page, kubernetes)).toHaveCount(0);
   await expect(page.getByRole("link", { name: templateName, exact: true })).toHaveCount(1);
+
+  await page.locator("#template-group-filter").selectOption({ label: "All groups" });
+  await expect(reloadedToggle).toHaveAttribute("aria-expanded", "false");
+  await expect(reloadedPatchday.getByRole("link", { name: templateName, exact: true })).toBeHidden();
+
+  await page.locator("#template-search").fill(templateName);
+  await expect(page.locator(".template-group")).toHaveCount(1);
+  await expect(section(page, patchday)).toBeVisible();
+  await page.locator("#template-search").fill("");
 
   await page.locator("#template-group-filter").selectOption({ label: "Ungrouped" });
   await expect(page.getByRole("link", { name: templateName, exact: true })).toHaveCount(0);
