@@ -31,6 +31,19 @@ Tests must not need Ansible, Docker, or Helm. The admin password inside a test i
 
 Every push to a branch and every pull request starts GitHub Actions. The runs check formatting and Clippy, the Rust tests, the Rust docs, the syntax of every file under `web/js`, the Node unit tests, the browser smoke test, Shellcheck, Hadolint, the pre-commit hooks, the Helm chart (`helm lint`, `helm template`, and kubeconform), `renovate.json`, and the pull request title. The `msrv` job runs `cargo +1.89.0 check`, because `rust-toolchain.toml` overrides the rustup default. That version is the minimum in `Cargo.toml`. Pull requests and branch pushes build the image with Rust 1.96, like the Dockerfile, and do not push it. A tag `v*` publishes `ghcr.io/koreograf/koreograf` for `linux/amd64` and `linux/arm64` after that same CI workflow succeeds. The image carries provenance, an SBOM, and a keyless signature. Nothing is deployed.
 
+## Property tests
+
+`proptest` is a dev-dependency. Property tests live next to the code they exercise, for example `src/features/inventories/prop.rs`, and run with the normal suite:
+
+```bash
+cargo test --lib inventories::service::prop
+PROPTEST_CASES=10000 cargo test --lib inventories::service::prop
+```
+
+The default run uses 256 cases per property; `PROPTEST_CASES` asks for a longer pass. Commit a `proptest-regressions/` file when proptest writes one.
+
+Prefer a property when a rule must hold for every input, when a round trip must keep its value, or when a limit must stay bounded. Keep an example test when one realistic case states the behaviour more clearly. Generators must not resolve domain names, and a property that finds a bug should keep the smallest regression seed or gain an example test with the fix.
+
 ## Releases
 
 Do not edit versions by hand and do not push release tags; Kristian handles releases. release-please reads Conventional Commits on `main` and opens one release pull request. Merging that pull request tags the version and publishes the GitHub release. The workflow is `.github/workflows/release-please.yml`.

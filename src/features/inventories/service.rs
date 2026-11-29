@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -892,7 +893,7 @@ fn parse_yaml_inventory(body: &str) -> InventoryData {
         let Some((key, value)) = line.split_once(':') else {
             continue;
         };
-        let key = key.trim();
+        let key = yaml_key_text(key.trim());
         let value = yaml_text(value.trim());
         if key.is_empty() {
             continue;
@@ -919,18 +920,18 @@ fn parse_yaml_inventory(body: &str) -> InventoryData {
             .last()
             .map(|(_, name)| name.clone())
             .unwrap_or_else(|| "all".to_string());
-        if value.is_empty() && key == "hosts" {
+        if value.is_empty() && key.as_ref() == "hosts" {
             ensure_group_at(&mut data.groups, &mut group_index, &group);
             host = None;
             hosts_indent = Some(indent);
             continue;
         }
-        if value.is_empty() && key == "vars" {
+        if value.is_empty() && key.as_ref() == "vars" {
             ensure_group_at(&mut data.groups, &mut group_index, &group);
             vars_indent = Some(indent);
             continue;
         }
-        if value.is_empty() && key == "children" {
+        if value.is_empty() && key.as_ref() == "children" {
             ensure_group_at(&mut data.groups, &mut group_index, &group);
             children_indent = Some(indent);
             continue;
@@ -946,7 +947,7 @@ fn parse_yaml_inventory(body: &str) -> InventoryData {
                     host = Some(key.to_string());
                     host_indent = Some(indent);
                     var_stack.clear();
-                    remember_host(&mut data, &mut group_index, &mut host_index, key, &group);
+                    remember_host(&mut data, &mut group_index, &mut host_index, &key, &group);
                 }
             } else if let Some(name) = &host {
                 let mut full = String::new();
@@ -954,27 +955,27 @@ fn parse_yaml_inventory(body: &str) -> InventoryData {
                     full.push_str(part);
                     full.push('.');
                 }
-                full.push_str(key);
+                full.push_str(&key);
                 set_var(&mut data.hosts, &host_index, name, &full, value);
             }
             continue;
         }
         if vars_indent.is_some() {
             if !value.is_empty() {
-                set_group_var(&mut data.groups, &group_index, &group, key, value);
+                set_group_var(&mut data.groups, &group_index, &group, &key, value);
             }
             continue;
         }
         if children_indent.is_some() {
             if value.is_empty() {
-                ensure_group_at(&mut data.groups, &mut group_index, key);
-                add_child(&mut data.groups, &group_index, &group, key);
+                ensure_group_at(&mut data.groups, &mut group_index, &key);
+                add_child(&mut data.groups, &group_index, &group, &key);
                 group_stack.push((indent, key.to_string()));
             }
             continue;
         }
         if value.is_empty() {
-            ensure_group_at(&mut data.groups, &mut group_index, key);
+            ensure_group_at(&mut data.groups, &mut group_index, &key);
             group_stack.push((indent, key.to_string()));
         }
     }
@@ -987,6 +988,15 @@ fn yaml_text(value: &str) -> &str {
         .map(str::trim_start)
         .unwrap_or(value);
     value.trim_matches('"').trim_matches('\'')
+}
+
+fn yaml_key_text(value: &str) -> Cow<'_, str> {
+    if value.starts_with('"') && value.ends_with('"') {
+        if let Ok(decoded) = serde_json::from_str::<String>(value) {
+            return Cow::Owned(decoded);
+        }
+    }
+    Cow::Borrowed(value.trim_matches('\''))
 }
 
 /// Read a `group_vars` or `host_vars` YAML or JSON document.
@@ -2572,3 +2582,7 @@ fn note_ansible_cfg(root: &Path, inventories: &mut Vec<FoundInventory>) -> Resul
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "prop.rs"]
+mod prop;
