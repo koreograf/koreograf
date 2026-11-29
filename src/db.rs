@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::error::{ApiError, AppResult};
 
-pub(crate) const SCHEMA_VERSION: u32 = 14;
+pub(crate) const SCHEMA_VERSION: u32 = 16;
 const BASELINE_VERSION: u32 = 1;
 
 /// A session row moves its last-seen time at most once per interval, so a
@@ -144,6 +144,18 @@ pub(crate) const SQLITE_MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/sqlite/0014_template_single_group.sql"),
         legacy_columns: &[],
     },
+    Migration {
+        version: 15,
+        name: "0015_host_latest",
+        sql: include_str!("../migrations/sqlite/0015_host_latest.sql"),
+        legacy_columns: &[],
+    },
+    Migration {
+        version: 16,
+        name: "0016_overview_job_window",
+        sql: include_str!("../migrations/sqlite/0016_overview_job_window.sql"),
+        legacy_columns: &[],
+    },
 ];
 
 pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -236,6 +248,18 @@ pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 14,
         name: "0014_template_single_group",
         sql: include_str!("../migrations/postgres/0014_template_single_group.sql"),
+        legacy_columns: &[],
+    },
+    Migration {
+        version: 15,
+        name: "0015_host_latest",
+        sql: include_str!("../migrations/postgres/0015_host_latest.sql"),
+        legacy_columns: &[],
+    },
+    Migration {
+        version: 16,
+        name: "0016_overview_job_window",
+        sql: include_str!("../migrations/postgres/0016_overview_job_window.sql"),
         legacy_columns: &[],
     },
 ];
