@@ -1,6 +1,5 @@
 use std::ffi::OsString;
 use std::fs;
-#[cfg(unix)]
 use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 
@@ -31,7 +30,6 @@ pub fn entrypoint(args: &[String]) -> Result<(), String> {
     run_entrypoint(&command)
 }
 
-#[cfg(unix)]
 fn run_entrypoint(command: &[OsString]) -> Result<(), String> {
     use nix::unistd::Uid;
     use std::os::unix::process::CommandExt;
@@ -69,29 +67,6 @@ fn run_entrypoint(command: &[OsString]) -> Result<(), String> {
         program.to_string_lossy(),
         err
     ))
-}
-
-#[cfg(not(unix))]
-fn run_entrypoint(command: &[OsString]) -> Result<(), String> {
-    let bundle = git_ca_bundle()?;
-    let program = &command[0];
-    let mut child = std::process::Command::new(program);
-    child.args(&command[1..]);
-    if let Some(path) = bundle {
-        child.env("SSL_CERT_FILE", &path);
-        child.env("GIT_SSL_CAINFO", &path);
-    }
-    let status = child
-        .status()
-        .map_err(|err| format!("Could not start {}: {err}", program.to_string_lossy()))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "{} exited with status {status}.",
-            program.to_string_lossy()
-        ))
-    }
 }
 
 fn git_ca_bundle() -> Result<Option<PathBuf>, String> {
@@ -136,7 +111,6 @@ fn git_ca_bundle_from(
     }
     bundle.extend(loaded.pem);
     fs::write(out, bundle).map_err(|err| format!("Could not write {} ({err}).", out.display()))?;
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(out, fs::Permissions::from_mode(0o644))
@@ -145,7 +119,6 @@ fn git_ca_bundle_from(
     Ok(Some(out.to_path_buf()))
 }
 
-#[cfg(unix)]
 fn prepare_data_dir(path: &Path) -> Result<(), String> {
     use nix::sys::stat::fstat;
     use nix::unistd::{fchown, Gid, Uid};
@@ -171,7 +144,6 @@ fn prepare_data_dir(path: &Path) -> Result<(), String> {
     )
 }
 
-#[cfg(unix)]
 fn open_dir(path: &Path) -> Result<nix::dir::Dir, String> {
     use nix::fcntl::{openat, OFlag, AT_FDCWD};
     use nix::sys::stat::Mode;
@@ -186,7 +158,6 @@ fn open_dir(path: &Path) -> Result<nix::dir::Dir, String> {
     nix::dir::Dir::from_fd(fd).map_err(|err| format!("Could not read {} ({err}).", path.display()))
 }
 
-#[cfg(unix)]
 fn walk_tree<F>(
     dir: &mut nix::dir::Dir,
     device: Option<u64>,
@@ -262,7 +233,6 @@ where
     Ok(())
 }
 
-#[cfg(unix)]
 fn list_names(dir: &mut nix::dir::Dir) -> Result<Vec<std::ffi::CString>, String> {
     let mut names = Vec::new();
     for entry in dir.iter() {
@@ -276,7 +246,6 @@ fn list_names(dir: &mut nix::dir::Dir) -> Result<Vec<std::ffi::CString>, String>
     Ok(names)
 }
 
-#[cfg(unix)]
 fn chown_at(dir: &nix::dir::Dir, name: &std::ffi::CStr, uid: u32, gid: u32) -> nix::Result<()> {
     use nix::fcntl::AtFlags;
     use nix::unistd::{fchownat, Gid, Uid};
@@ -290,7 +259,6 @@ fn chown_at(dir: &nix::dir::Dir, name: &std::ffi::CStr, uid: u32, gid: u32) -> n
     )
 }
 
-#[cfg(unix)]
 pub(crate) fn own_tree(path: &Path, uid: u32, gid: u32) -> Result<(), String> {
     use nix::unistd::{fchown, Gid, Uid};
 
@@ -304,7 +272,6 @@ pub(crate) fn own_tree(path: &Path, uid: u32, gid: u32) -> Result<(), String> {
     walk_tree(&mut dir, None, uid, gid, &mut |_, _| {})
 }
 
-#[cfg(unix)]
 fn socket_group(path: &Path) -> Result<Option<u32>, String> {
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
@@ -324,7 +291,6 @@ fn socket_group(path: &Path) -> Result<Option<u32>, String> {
     Ok(Some(metadata.gid()))
 }
 
-#[cfg(unix)]
 fn drop_to_target(socket_group: u32) -> nix::Result<()> {
     use nix::unistd::{setgid, setgroups, setuid, Gid, Uid};
 
@@ -344,7 +310,6 @@ fn set_no_new_privs() -> nix::Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
 fn check_socket(path: &Path, group: Option<u32>, as_root: bool) -> Result<(), String> {
     use nix::unistd::{access, AccessFlags};
 

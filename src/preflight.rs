@@ -561,7 +561,6 @@ fn find_binary(paths: &[PathBuf], bin: &str) -> Option<PathBuf> {
         .find(|path| executable(path))
 }
 
-#[cfg(unix)]
 fn executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     path.is_file()
@@ -569,11 +568,6 @@ fn executable(path: &Path) -> bool {
             .metadata()
             .map(|meta| meta.permissions().mode() & 0o111 != 0)
             .unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn executable(path: &Path) -> bool {
-    path.is_file()
 }
 
 #[cfg(test)]

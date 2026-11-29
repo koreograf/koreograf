@@ -1439,7 +1439,6 @@ fn ensure_dir(parent: &Path, name: &str) -> AppResult<PathBuf> {
 }
 
 pub(crate) fn own_imported(data_dir: &Path, container_image: bool) {
-    #[cfg(unix)]
     {
         use nix::unistd::Uid;
         if !container_image || !Uid::effective().is_root() {
@@ -1447,8 +1446,6 @@ pub(crate) fn own_imported(data_dir: &Path, container_image: bool) {
         }
         let _ = crate::entrypoint::own_tree(data_dir, 10001, 10001);
     }
-    #[cfg(not(unix))]
-    let _ = (data_dir, container_image);
 }
 
 pub(crate) fn pending_jobs(c: &Connection) -> AppResult<i64> {
@@ -1591,7 +1588,6 @@ fn write_private(path: &Path, bytes: &[u8]) -> AppResult<()> {
     }
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);

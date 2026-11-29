@@ -410,7 +410,6 @@ fn write_password_file(path: &Path, password: &str) -> AppResult<()> {
     }
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
