@@ -221,7 +221,9 @@ services:
       - "${KOREOGRAF_DOCKER_SOCKET_GID:-999}"
 ```
 
-Save it as `docker-compose.socket-group.yml` and pass the group from the host, for example `KOREOGRAF_DOCKER_SOCKET_GID=$(stat -c '%g' /var/run/docker.sock) docker compose -f docker-compose.yml -f docker-compose.socket-group.yml up -d`. A wrong or missing group stops the container with one English line that names the group and the mode to set. An owner creates an execution environment. A global environment needs an administrator. An operator can select an environment the team can see and store it on a template. A viewer cannot. Those people choose an image that the host daemon starts. The job container does not receive the socket. It does receive the job directory, which holds the decrypted credential files for that job at mode `0600`. The job can read them. They are removed when the job ends.
+Save it as `docker-compose.socket-group.yml` and pass the group from the host, for example `KOREOGRAF_DOCKER_SOCKET_GID=$(stat -c '%g' /var/run/docker.sock) docker compose -f docker-compose.yml -f docker-compose.socket-group.yml up -d`. A wrong or missing group stops the container with one English line that names the group and the mode to set.
+
+The job container does not receive the socket. It does receive the job directory, which holds the decrypted credential files for that job at mode `0600`. The job can read them. They are removed when the job ends.
 
 The Compose service runs with a read-only root filesystem, a `tmpfs` on `/tmp`, `cap_drop: [ALL]`, `no-new-privileges`, and process and memory bounds. The socket override adds only the four capabilities the entrypoint uses before it drops. The data volume stays writable. A path that needs another writable directory needs its own volume or `tmpfs`.
 

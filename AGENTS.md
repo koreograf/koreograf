@@ -53,7 +53,7 @@ find web -name '*.js' -print0 | xargs -0 -n1 node --check
 ```
 
 - `#![forbid(unsafe_code)]` is set. Do not add `unsafe`. Do not use `unwrap` or `expect` on library paths. Do not enable `missing_docs`.
-- The test suite must not require Ansible, Docker, or Helm. Smoke tests in `tests/smoke.rs` boot a temporary data directory and call the Axum router in process. They do not render or click the UI.
+- The test suite must not require Ansible, Docker, or Helm. Smoke tests in `tests/api/` (`tests/api/main.rs` is the entry point) boot a temporary data directory and call the Axum router in process. They do not render or click the UI.
 - A docs-only change does not need a new test. Say that in the commit or the review note.
 - Do not weaken, skip, or delete a failing test to make the suite green.
 
