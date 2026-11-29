@@ -28,8 +28,15 @@ use crate::http::require_name;
 use crate::store;
 use uuid::Uuid;
 
+const SCHEDULE_LOCK_KEY: i64 = 0x004B4F52454F4752;
+
+pub(crate) struct ScheduleLease {
+    _connection: Option<Client>,
+}
+
 pub(crate) trait Backend: Send + Sync {
     fn engine(&self) -> &'static str;
+    fn try_schedule_lock(&self) -> AppResult<Option<ScheduleLease>>;
     fn sqlite(&self) -> Option<&Mutex<Connection>>;
     fn export_sqlite(&self, dest: &Path) -> AppResult<()>;
     fn restore_sqlite(&self, source: &Path) -> AppResult<()>;
@@ -427,6 +434,10 @@ fn lock(conn: &Mutex<Connection>) -> AppResult<std::sync::MutexGuard<'_, Connect
 impl Backend for SqliteBackend {
     fn engine(&self) -> &'static str {
         "sqlite"
+    }
+
+    fn try_schedule_lock(&self) -> AppResult<Option<ScheduleLease>> {
+        Ok(Some(ScheduleLease { _connection: None }))
     }
 
     fn sqlite(&self) -> Option<&Mutex<Connection>> {
@@ -1601,12 +1612,14 @@ impl Backend for SqliteBackend {
 
 pub(crate) struct PostgresBackend {
     pool: Pool,
+    config: PostgresConfig,
 }
 
 impl PostgresBackend {
     pub(crate) fn open(config: &PostgresConfig) -> anyhow::Result<Self> {
         let backend = Self {
             pool: build_pool(config)?,
+            config: config.clone(),
         };
         backend.ensure_schema()?;
         Ok(backend)
@@ -1786,6 +1799,22 @@ fn pg_count(value: u64) -> i64 {
 impl Backend for PostgresBackend {
     fn engine(&self) -> &'static str {
         "postgresql"
+    }
+
+    fn try_schedule_lock(&self) -> AppResult<Option<ScheduleLease>> {
+        let config = self.config.clone();
+        self.run(async move {
+            let client = connect_client(&config)
+                .await
+                .map_err(|err| ApiError::Internal(err.to_string()))?;
+            let held: bool = client
+                .query_one("SELECT pg_try_advisory_lock($1)", &[&SCHEDULE_LOCK_KEY])
+                .await?
+                .get(0);
+            Ok(held.then(|| ScheduleLease {
+                _connection: Some(client),
+            }))
+        })
     }
 
     fn sqlite(&self) -> Option<&Mutex<Connection>> {
