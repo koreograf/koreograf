@@ -122,6 +122,36 @@ test("templates group into sorted sections with one group each", async () => {
   assert.equal(groupTemplates([{ id: "a", group_id: "g1" }], groups).length, 2);
 });
 
+test("a search or tool filter hides template sections without a match", async () => {
+  const { templateSections } = await load();
+  const groups = [
+    { id: "g2", name: "Kubernetes", position: 1 },
+    { id: "g1", name: "Patchday", position: 0 },
+  ];
+  const items = [{ id: "a", name: "Patch", tool: "shell", group_id: "g1" }];
+  assert.deepEqual(templateSections(items, groups, "all", false).map((section) => section.id), ["g1", "g2"]);
+  assert.deepEqual(templateSections(items, groups, "all", true).map((section) => section.id), ["g1"]);
+  assert.deepEqual(templateSections(items, groups, "g2", true), []);
+});
+
+test("a single group filter keeps the selected section expanded", async () => {
+  const { sectionCollapsed } = await load();
+  const collapsed = new Set(["g1", "__ungrouped__"]);
+  assert.equal(sectionCollapsed({ id: "g1" }, collapsed, "all"), true);
+  assert.equal(sectionCollapsed({ id: "g1" }, collapsed, "g1"), false);
+  assert.equal(sectionCollapsed({ id: "__ungrouped__", ungrouped: true }, collapsed, "all"), true);
+  assert.equal(sectionCollapsed({ id: "__ungrouped__", ungrouped: true }, collapsed, "ungrouped"), false);
+});
+
+test("a team without template groups shows a flat list and hides the group filter", async () => {
+  const { groupFilterVisible, templateSections } = await load();
+  const items = [{ id: "a", name: "Deploy", tool: "ansible", group_id: null }];
+  assert.equal(groupFilterVisible([]), false);
+  assert.equal(groupFilterVisible([{ id: "g1" }]), true);
+  assert.deepEqual(templateSections(items, [], "all", false), []);
+  assert.deepEqual(templateSections(items, [], "ungrouped", false), []);
+});
+
 test("the template list filters by group and by ungrouped", async () => {
   const { filterTemplates } = await load();
   const items = [

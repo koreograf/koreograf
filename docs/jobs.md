@@ -119,7 +119,7 @@ A successful, failed, or canceled job also offers **Relaunch with changes** for 
 
 ## Template groups
 
-The Templates page lists the selected team's templates in collapsible group sections, in the saved group order. Groups belong to that team. The **Groups** button next to the list opens a manager for operators that creates, renames, reorders, and deletes groups; deleting a group keeps its templates and leaves them ungrouped. A template belongs to at most one group and picks it in the template form, where **Ungrouped** is the default. The group filter above the list narrows the page to one group, all groups, or the ungrouped templates. A section collapses and expands on click, and the browser remembers the collapsed state for each team.
+The Templates page lists the selected team's templates in collapsible group sections, in the saved group order. Groups belong to that team. The **Groups** button next to the list opens a manager for operators that creates, renames, reorders, and deletes groups; deleting a group keeps its templates and leaves them ungrouped. A template belongs to at most one group and picks it in the template form, where **Ungrouped** is the default. The group filter above the list narrows the page to one group, all groups, or the ungrouped templates; it is hidden and the templates stay in one flat table when the team has no groups. A search or tool filter omits sections without a match, and a group without matching templates shows only a compact hint. Choosing one group in the filter expands that section and ignores its collapsed state. A section collapses and expands on click, and the browser remembers the collapsed state for each team.
 
 ## Execution environments
 
