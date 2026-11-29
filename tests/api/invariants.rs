@@ -398,6 +398,7 @@ async fn the_last_active_admin_cannot_be_removed_by_the_database() {
     }
 }
 
+#[cfg(feature = "test-helpers")]
 async fn assert_cancel_survives_settle(harness: &TestApp) {
     let team = team_id(harness).await;
     harness
@@ -424,6 +425,7 @@ async fn assert_cancel_survives_settle(harness: &TestApp) {
     assert!(!finished[0].is_empty(), "the cancel stored no finish time");
 }
 
+#[cfg(feature = "test-helpers")]
 #[tokio::test(flavor = "multi_thread")]
 async fn canceling_a_run_keeps_it_canceled_after_the_settle_path() {
     let sqlite = TestApp::boot_sqlite("invariants-settle-sqlite", Options::default());

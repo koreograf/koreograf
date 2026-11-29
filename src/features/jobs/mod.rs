@@ -10,9 +10,11 @@ pub(crate) use output::JobOutput;
 pub(crate) use routes::{routes, JobResponse};
 pub(crate) use service::{
     accept_hook, cancel, cancel_workflow, discard_project_checkout, launch, launch_workflow,
-    prune_finished_job_logs, relaunch, relaunch_workflow, settle, spawn_log_retention,
-    sync_project,
+    prune_finished_job_logs, relaunch, relaunch_workflow, spawn_log_retention, sync_project,
 };
+
+#[cfg(feature = "test-helpers")]
+pub(crate) use service::settle;
 
 #[cfg(test)]
 #[path = "prop.rs"]
