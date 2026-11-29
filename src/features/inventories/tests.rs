@@ -840,7 +840,8 @@ fn renders_config_context_as_yaml_and_parses_it_back() {
         "tags": [{"slug": "webserver"}],
         "config_context": {
             "http_port": 8080,
-            "ntp": {"server": "pool.ntp.org"}
+            "ntp": {"server": "pool.ntp.org"},
+            "0": "zero"
         }
     });
     let host = host_from_json(&device, false, &["tags".into()], false, true).unwrap();
@@ -867,6 +868,7 @@ fn renders_config_context_as_yaml_and_parses_it_back() {
         parsed[0].vars.get("ntp.server").map(String::as_str),
         Some("pool.ntp.org")
     );
+    assert_eq!(parsed[0].vars.get("0").map(String::as_str), Some("zero"));
     assert_eq!(parsed[0].groups, vec!["all", "tags_webserver"]);
 }
 
@@ -1021,6 +1023,9 @@ fn quotes_yaml_host_names_that_read_as_non_strings() {
             .unwrap();
         let parsed: Vec<&str> = hosts.keys().map(|key| key.as_str().unwrap()).collect();
         assert_eq!(parsed, vec![name], "{body}");
+        let parsed = parse_hosts(&body);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].name, name);
     }
 }
 
