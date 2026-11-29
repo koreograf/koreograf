@@ -81,10 +81,12 @@ pub(crate) const INSERT_WORKFLOW_JOB: &str = "INSERT INTO workflow_jobs (
         finished_at
      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)";
 
-pub(crate) const SET_WORKFLOW_STATUS: &str = "UPDATE workflow_jobs SET status = ?2 WHERE id = ?1";
+pub(crate) const SET_WORKFLOW_STATUS: &str = "UPDATE workflow_jobs SET status = ?2
+     WHERE id = ?1 AND status NOT IN ('successful', 'failed', 'canceled')";
 
 pub(crate) const SET_WORKFLOW_STATUS_FINISHED: &str =
-    "UPDATE workflow_jobs SET status = ?2, finished_at = ?3 WHERE id = ?1";
+    "UPDATE workflow_jobs SET status = ?2, finished_at = ?3
+     WHERE id = ?1 AND status NOT IN ('successful', 'failed', 'canceled')";
 
 pub(crate) const INSERT_WORKFLOW_NODE: &str =
     "INSERT INTO workflow_nodes (workflow_job_id, node_id, phase, job_id)
@@ -306,16 +308,16 @@ pub(crate) fn set_workflow_status(
     id: &str,
     status: &str,
     finish: bool,
-) -> AppResult<()> {
-    if finish {
+) -> AppResult<bool> {
+    let changed = if finish {
         c.execute(
             SET_WORKFLOW_STATUS_FINISHED,
             params![id, status, crate::db::now()],
-        )?;
+        )?
     } else {
-        c.execute(SET_WORKFLOW_STATUS, params![id, status])?;
-    }
-    Ok(())
+        c.execute(SET_WORKFLOW_STATUS, params![id, status])?
+    };
+    Ok(changed == 1)
 }
 
 pub(crate) fn insert_workflow_node(

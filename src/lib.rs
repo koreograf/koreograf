@@ -307,6 +307,16 @@ impl AppState {
     }
 
     #[cfg(feature = "test-helpers")]
+    pub fn set_workflow_status_for_test(
+        &self,
+        id: &str,
+        status: &str,
+        finish: bool,
+    ) -> Result<bool, ApiError> {
+        self.store().set_workflow_status(id, status, finish)
+    }
+
+    #[cfg(feature = "test-helpers")]
     pub fn record_host_result_for_test(
         &self,
         job_id: &str,

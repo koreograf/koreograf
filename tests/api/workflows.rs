@@ -1026,3 +1026,77 @@ async fn a_stale_workflow_save_is_rejected_and_keeps_the_first_writer() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(feature = "test-helpers")]
+async fn assert_workflow_status_writes_skip_terminal_runs(harness: &TestApp) {
+    let team = harness
+        .sql_text("SELECT id FROM teams ORDER BY id LIMIT 1")
+        .await
+        .remove(0);
+    harness
+        .execute_sql(&format!(
+            "INSERT INTO workflow_jobs (
+                id, workflow_id, team_id, name, status, extra_vars, launched_by, trigger,
+                created_at, finished_at
+             ) VALUES
+                ('sticky-canceled', NULL, '{team}', 'Canceled', 'canceled', '{{}}', 'admin',
+                 'manual', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z'),
+                ('sticky-successful', NULL, '{team}', 'Successful', 'successful', '{{}}',
+                 'admin', 'manual', '2026-01-01T00:00:00Z', '2026-01-01T00:02:00Z'),
+                ('sticky-failed', NULL, '{team}', 'Failed', 'failed', '{{}}', 'admin',
+                 'manual', '2026-01-01T00:00:00Z', '2026-01-01T00:03:00Z'),
+                ('sticky-running', NULL, '{team}', 'Running', 'running', '{{}}', 'admin',
+                 'manual', '2026-01-01T00:00:00Z', NULL)"
+        ))
+        .await;
+    for (id, status, finished_at) in [
+        ("sticky-canceled", "canceled", "2026-01-01T00:01:00Z"),
+        ("sticky-successful", "successful", "2026-01-01T00:02:00Z"),
+        ("sticky-failed", "failed", "2026-01-01T00:03:00Z"),
+    ] {
+        assert!(
+            !harness
+                .state
+                .set_workflow_status_for_test(id, "successful", true)
+                .expect("workflow status"),
+            "{id} accepted a terminal write"
+        );
+        assert_eq!(
+            harness
+                .sql_text(&format!(
+                    "SELECT status || '|' || COALESCE(finished_at, '')
+                     FROM workflow_jobs WHERE id = '{id}'"
+                ))
+                .await,
+            vec![format!("{status}|{finished_at}")],
+            "{id} changed"
+        );
+    }
+    assert!(
+        harness
+            .state
+            .set_workflow_status_for_test("sticky-running", "successful", true)
+            .expect("workflow status"),
+        "a running run rejected the settle write"
+    );
+    assert_eq!(
+        harness
+            .sql_text(
+                "SELECT status FROM workflow_jobs
+                 WHERE id = 'sticky-running' AND finished_at IS NOT NULL"
+            )
+            .await,
+        vec!["successful".to_string()]
+    );
+}
+
+#[cfg(feature = "test-helpers")]
+#[tokio::test(flavor = "multi_thread")]
+async fn workflow_status_writes_skip_terminal_runs() {
+    let harness = TestApp::boot("wf-terminal", Options::default());
+    assert_workflow_status_writes_skip_terminal_runs(&harness).await;
+    drop(harness);
+    if let Some(harness) = TestApp::boot_postgres("wf-terminal-pg", Options::default()).await {
+        assert_workflow_status_writes_skip_terminal_runs(&harness).await;
+    }
+}
