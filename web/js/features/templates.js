@@ -9,7 +9,7 @@ import { bindChips, flushChips } from "../core/chips.js";
 import { credentialKindLabel } from "../core/credentials.js";
 import { clearEditHash, editQuery, openEditDialog, rememberEditHash } from "../core/edit.js";
 import { environmentToolLabel, scopeLabel, verbosityLabel } from "../core/format.js";
-import { descriptionField, jsonObject, showFieldError } from "../core/forms.js";
+import { descriptionField, jsonObject } from "../core/forms.js";
 import {
   ansibleFields,
   bindLegacyCredentials,
@@ -657,7 +657,6 @@ async function openTemplateDialog(existing, initialTab = "") {
     ).join("");
     return control + rows;
   };
-  const verbosity = Number(spec.verbosity) || 0;
   const promptFieldSelected = normalizePromptFields(item.tool, item.prompt_fields || []);
   const groupChoices = [`<option value="">${h("ungrouped")}</option>`]
     .concat(groups.map((group) => `<option value="${esc(group.id)}"${item.group_id === group.id ? " selected" : ""}>${esc(group.name)}</option>`))

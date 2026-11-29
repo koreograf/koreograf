@@ -1,4 +1,3 @@
-import { esc, h, selectOptions } from "./dom.js";
 import { t } from "./i18n.js";
 
 export const CREDENTIAL_KINDS = [

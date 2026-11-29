@@ -533,37 +533,6 @@ export function recapTotals(rows) {
   return { hosts: (rows || []).length, counts };
 }
 
-/** The compact per-host recap that the callback writes from `v2_playbook_on_stats`. */
-export function recapFromEvents(events) {
-  const rows = new Map();
-  const seen = new Set();
-  let total = 0;
-  let parts = 0;
-  for (const item of events || []) {
-    const event = eventPayload(item);
-    if (!event || event.type !== "stats") continue;
-    const declared = Number(event.total);
-    if (Number.isFinite(declared) && declared > total) total = declared;
-    const declaredParts = Number(event.parts);
-    if (Number.isFinite(declaredParts) && declaredParts > parts) parts = declaredParts;
-    const part = Number(event.part);
-    if (Number.isFinite(part) && part > 0) seen.add(part);
-    for (const host of Array.isArray(event.hosts) ? event.hosts : []) {
-      if (!host || typeof host !== "object" || !host.host) continue;
-      const row = { host: String(host.host) };
-      for (const field of RECAP_FIELDS) row[field] = recapNumber(host, field);
-      rows.set(row.host, row);
-    }
-  }
-  return {
-    rows: [...rows.values()],
-    total: Math.max(total, rows.size),
-    parts,
-    received: seen.size,
-    complete: parts === 0 || seen.size >= parts,
-  };
-}
-
 /** Stats rows win; a raw `PLAY RECAP` line is the fallback for older jobs. */
 export function mergeRecapRows(statsRows, rawRows) {
   const merged = new Map();
@@ -673,13 +642,6 @@ function logState(log) {
 }
 
 export const OUTPUT_VIEW_KEY = "koreograf.job-output-view";
-
-export function structuredEventsAvailable(job) {
-  if (!job) return false;
-  if (job.tool === "ansible") return Boolean(Array.isArray(job.ansible_events) && job.ansible_events.length);
-  if (job.tool === "opentofu") return Boolean(Array.isArray(job.tofu_events) && job.tofu_events.length);
-  return false;
-}
 
 export function outputViewPreference() {
   try {

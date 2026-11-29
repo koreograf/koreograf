@@ -1,7 +1,6 @@
 import * as appState from "./state.js";
 import { openDialog } from "./dialog.js";
 import { esc, h } from "./dom.js";
-import { t } from "./i18n.js";
 import { ERROR_FIELD, fieldControl } from "./forms.js";
 
 export function editQuery(hash = location.hash || "#/") {

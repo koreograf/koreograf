@@ -206,44 +206,6 @@ test("the recap totals count one status per host", async () => {
   assert.equal(Object.values(totals.counts).reduce((sum, value) => sum + value, 0), totals.hosts);
 });
 
-test("stats chunks aggregate every host and report a missing part", async () => {
-  const { recapFromEvents } = await load();
-  const events = [
-    {
-      id: 1,
-      event: {
-        type: "stats",
-        total: 3,
-        part: 1,
-        parts: 2,
-        hosts: [
-          { host: "bulk-1", ok: 2, changed: 0, unreachable: 0, failed: 0, skipped: 0, rescued: 0, ignored: 0 },
-          { host: "bulk-2", ok: 0, changed: 0, unreachable: 0, failed: 1, skipped: 0, rescued: 0, ignored: 0 },
-        ],
-      },
-    },
-    {
-      id: 2,
-      event: {
-        type: "stats",
-        total: 3,
-        part: 2,
-        parts: 2,
-        hosts: [
-          { host: "bulk-3", ok: 0, changed: 0, unreachable: 1, failed: 0, skipped: 0, rescued: 0, ignored: 0 },
-        ],
-      },
-    },
-  ];
-  const complete = recapFromEvents(events);
-  assert.equal(complete.total, 3);
-  assert.equal(complete.rows.length, 3);
-  assert.equal(complete.complete, true);
-  const partial = recapFromEvents(events.slice(0, 1));
-  assert.equal(partial.rows.length, 2);
-  assert.equal(partial.complete, false);
-});
-
 test("stats rows win over a raw recap line and every host is kept", async () => {
   const { mergeRecapRows, recapHostStatus } = await load();
   const raw = [
@@ -308,7 +270,7 @@ test("the host filter accepts a substring and a set of recap hosts", async () =>
 });
 
 test("the output view preference falls back to structured", async () => {
-  const { outputViewPreference, rememberOutputView, structuredEventsAvailable } = await load();
+  const { outputViewPreference, rememberOutputView } = await load();
   const store = new Map();
   window.localStorage = {
     getItem: (key) => (store.has(key) ? store.get(key) : null),
@@ -319,11 +281,6 @@ test("the output view preference falls back to structured", async () => {
   assert.equal(outputViewPreference(), "raw");
   rememberOutputView("structured");
   assert.equal(outputViewPreference(), "structured");
-  assert.equal(structuredEventsAvailable({ tool: "ansible", ansible_events: structuredEvents }), true);
-  assert.equal(structuredEventsAvailable({ tool: "ansible", ansible_events: [] }), false);
-  assert.equal(structuredEventsAvailable({ tool: "opentofu", tofu_events: tofuEvents }), true);
-  assert.equal(structuredEventsAvailable({ tool: "opentofu", tofu_events: [] }), false);
-  assert.equal(structuredEventsAvailable({ tool: "shell", ansible_events: structuredEvents, tofu_events: tofuEvents }), false);
 });
 
 test("relaunch actions show for an operator and stay hidden for a viewer", async () => {
