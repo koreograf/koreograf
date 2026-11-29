@@ -30,6 +30,8 @@ Each pass writes one log line with the removed count and names `KOREOGRAF_HOOK_D
 
 A match on alert name and status (`firing`, `resolved`, `any`) starts the template or the workflow. At most 10 starts per call. A valid token answers 200 even when no alert matches. A wrong token is 401. An unknown id is 404.
 
+`GET /api/v1/hooks/{id}/deliveries` ignores `{id}` and returns the newest deliveries of the header team, because the retention and the page group them per team. The id can name any hook or none; the team in `X-Team-Id` decides what the list contains.
+
 Variables are built in this order: template extra variables, then the hook's variables, then the event (`alertname`, `status`, `instance`, `summary`, `event`). A hook `heal_action` does not override a label of the same name.
 
 Alertmanager:
