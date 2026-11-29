@@ -1135,21 +1135,6 @@ pub(super) fn trimmed_display(value: &str) -> AppResult<&str> {
     }
 }
 
-pub(super) fn ensure_last_admin(
-    existing: &User,
-    is_admin: bool,
-    disabled: bool,
-    others: i64,
-) -> AppResult<()> {
-    let was_active = existing.is_admin && !existing.disabled;
-    let stays_active = is_admin && !disabled;
-    if was_active && !stays_active && others == 0 {
-        Err(ApiError::bad("the_last_administrator_stays"))
-    } else {
-        Ok(())
-    }
-}
-
 pub(super) fn new_password(existing: &User, password: &str) -> AppResult<Option<String>> {
     if password.is_empty() {
         return Ok(None);

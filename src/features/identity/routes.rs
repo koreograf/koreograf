@@ -20,9 +20,9 @@ use super::model::{
 };
 use super::service::{
     authenticate, clear_cookie, client_source, directory_unreachable, disabled_sign_in,
-    ensure_last_admin, ldap_failure_hint, local_password_ok, new_password, new_username, normalize,
-    prepare_token, profile_email, profile_json, provision_ldap, read_cookie, request_cookie_secure,
-    require_admin, session_response, signin_failed, signin_remaining, signin_succeeded, throttled,
+    ldap_failure_hint, local_password_ok, new_password, new_username, normalize, prepare_token,
+    profile_email, profile_json, provision_ldap, read_cookie, request_cookie_secure, require_admin,
+    session_response, signin_failed, signin_remaining, signin_succeeded, throttled,
     trimmed_display,
 };
 
@@ -394,20 +394,28 @@ pub async fn update_user(
     if body.disabled && id == user.id {
         return Err(ApiError::bad("you_cannot_disable_your_own_account"));
     }
-    ensure_last_admin(
-        &existing,
-        body.is_admin,
-        body.disabled,
-        state.store().other_active_admins(&id)?,
-    )?;
     let password_hash = new_password(&existing, &body.password)?;
-    state.store().update_user(
-        &id,
-        display,
-        body.is_admin,
-        body.disabled,
-        password_hash.as_deref(),
-    )?;
+    let removes_active_admin =
+        existing.is_admin && !existing.disabled && !(body.is_admin && !body.disabled);
+    if removes_active_admin {
+        if !state.store().update_user_guarded(
+            &id,
+            display,
+            body.is_admin,
+            body.disabled,
+            password_hash.as_deref(),
+        )? {
+            return Err(ApiError::bad("the_last_administrator_stays"));
+        }
+    } else {
+        state.store().update_user(
+            &id,
+            display,
+            body.is_admin,
+            body.disabled,
+            password_hash.as_deref(),
+        )?;
+    }
     if password_hash.is_some() || (body.disabled && !existing.disabled) {
         if id == user.id {
             end_other_sessions(&state, &headers, &id)?;
@@ -430,13 +438,12 @@ pub async fn delete_user(
         return Err(ApiError::bad("you_cannot_delete_your_own_account"));
     }
     let existing = state.store().user_by_id(&id)?.ok_or(ApiError::NotFound)?;
-    ensure_last_admin(
-        &existing,
-        false,
-        true,
-        state.store().other_active_admins(&id)?,
-    )?;
-    if !state.store().delete_user(&id)? {
+    let removes_active_admin = existing.is_admin && !existing.disabled;
+    if removes_active_admin {
+        if !state.store().delete_user_guarded(&id)? {
+            return Err(ApiError::bad("the_last_administrator_stays"));
+        }
+    } else if !state.store().delete_user(&id)? {
         return Err(ApiError::NotFound);
     }
     Ok(no_content())

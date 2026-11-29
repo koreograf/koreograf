@@ -26,6 +26,18 @@ pub(crate) const UPDATE_USER_PASSWORD: &str = "UPDATE users SET display_name = ?
  WHERE id = ?1";
 pub(crate) const UPDATE_USER: &str =
     "UPDATE users SET display_name = ?2, is_admin = ?3, disabled = ?4 WHERE id = ?1";
+pub(crate) const UPDATE_USER_PASSWORD_GUARDED: &str =
+    "UPDATE users SET display_name = ?2, is_admin = ?3, disabled = ?4, password_hash = ?5
+ WHERE id = ?1
+   AND (NOT (users.is_admin = 1 AND users.disabled = 0)
+        OR EXISTS (SELECT 1 FROM users other
+                   WHERE other.id <> ?1 AND other.is_admin = 1 AND other.disabled = 0))";
+pub(crate) const UPDATE_USER_GUARDED: &str =
+    "UPDATE users SET display_name = ?2, is_admin = ?3, disabled = ?4
+ WHERE id = ?1
+   AND (NOT (users.is_admin = 1 AND users.disabled = 0)
+        OR EXISTS (SELECT 1 FROM users other
+                   WHERE other.id <> ?1 AND other.is_admin = 1 AND other.disabled = 0))";
 pub(crate) const INSERT_SERVICE_ACCOUNT: &str =
     "INSERT INTO users (id, username, display_name, password_hash, auth_source, is_admin,
         created_at, created_by)
@@ -39,9 +51,12 @@ pub(crate) const DELETE_USER_SESSIONS: &str = "DELETE FROM sessions WHERE user_i
 pub(crate) const DELETE_OTHER_USER_SESSIONS: &str =
     "DELETE FROM sessions WHERE user_id = ?1 AND id != ?2";
 pub(crate) const DELETE_USER: &str = "DELETE FROM users WHERE id = ?1";
-pub(crate) const OTHER_ACTIVE_ADMINS: &str =
-    "SELECT COUNT(*) FROM users WHERE is_admin != 0 AND disabled = 0 AND id != ?1";
-
+pub(crate) const DELETE_USER_GUARDED: &str = "DELETE FROM users WHERE id = ?1
+   AND (NOT (users.is_admin = 1 AND users.disabled = 0)
+        OR EXISTS (SELECT 1 FROM users other
+                   WHERE other.id <> ?1 AND other.is_admin = 1 AND other.disabled = 0))";
+pub(crate) const LOCK_ACTIVE_ADMINS: &str =
+    "SELECT id FROM users WHERE is_admin = 1 AND disabled = 0 ORDER BY id FOR UPDATE";
 pub(crate) const CREATE_SESSION: &str =
     "INSERT INTO sessions (token, id, user_id, created_at, last_seen_at, expires_at)
      VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
@@ -247,6 +262,38 @@ pub(crate) fn update_user(
     Ok(())
 }
 
+pub(crate) fn update_user_guarded(
+    c: &Connection,
+    id: &str,
+    display_name: &str,
+    is_admin: bool,
+    disabled: bool,
+    password_hash: Option<&str>,
+) -> AppResult<bool> {
+    let changed = if let Some(password_hash) = password_hash {
+        c.execute(
+            UPDATE_USER_PASSWORD_GUARDED,
+            params![
+                id,
+                display_name,
+                is_admin as i64,
+                disabled as i64,
+                password_hash
+            ],
+        )?
+    } else {
+        c.execute(
+            UPDATE_USER_GUARDED,
+            params![id, display_name, is_admin as i64, disabled as i64],
+        )?
+    };
+    Ok(changed > 0)
+}
+
+pub(crate) fn delete_user_guarded(c: &Connection, id: &str) -> AppResult<bool> {
+    Ok(c.execute(DELETE_USER_GUARDED, [id])? > 0)
+}
+
 pub(crate) fn delete_user_sessions(c: &Connection, user_id: &str) -> AppResult<()> {
     c.execute(DELETE_USER_SESSIONS, [user_id])?;
     Ok(())
@@ -266,11 +313,6 @@ pub(crate) fn delete_other_user_sessions(
 
 pub(crate) fn delete_user(c: &Connection, id: &str) -> AppResult<bool> {
     Ok(c.execute(DELETE_USER, [id])? > 0)
-}
-
-pub(crate) fn other_active_admins(c: &Connection, user_id: &str) -> AppResult<i64> {
-    sql::sqlite_opt(c, OTHER_ACTIVE_ADMINS, [user_id], |row| SqlRow::get(row, 0))
-        .map(|count| count.unwrap_or(0))
 }
 
 pub(crate) fn create_session(c: &Connection, token: &str, user_id: &str) -> AppResult<()> {
