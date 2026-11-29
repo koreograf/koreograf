@@ -229,6 +229,11 @@ pub(crate) trait Backend: Send + Sync {
         team_id: &str,
     ) -> AppResult<Vec<String>>;
     fn workflows_using_template(&self, template_id: &str, team_id: &str) -> AppResult<Vec<String>>;
+    fn workflows_using_credential(
+        &self,
+        credential_id: &str,
+        team_id: &str,
+    ) -> AppResult<Vec<String>>;
     fn hooks_using_template(&self, template_id: &str, team_id: &str) -> AppResult<Vec<String>>;
     fn hooks_using_workflow(&self, workflow_id: &str, team_id: &str) -> AppResult<Vec<String>>;
     fn list_credentials(&self, team_id: &str) -> AppResult<Vec<Credential>>;
@@ -1067,6 +1072,15 @@ impl Backend for SqliteBackend {
     fn workflows_using_template(&self, template_id: &str, team_id: &str) -> AppResult<Vec<String>> {
         let conn = lock(&self.conn)?;
         projects::store::workflows_using_template(&conn, template_id, team_id)
+    }
+
+    fn workflows_using_credential(
+        &self,
+        credential_id: &str,
+        team_id: &str,
+    ) -> AppResult<Vec<String>> {
+        let conn = lock(&self.conn)?;
+        projects::store::workflows_using_credential(&conn, credential_id, team_id)
     }
 
     fn hooks_using_template(&self, template_id: &str, team_id: &str) -> AppResult<Vec<String>> {
@@ -3381,6 +3395,30 @@ impl Backend for PostgresBackend {
                 let name: String = row.get(0);
                 let graph: String = row.get(1);
                 if projects::store::workflow_references_template(&graph, template_id) {
+                    names.push(name);
+                }
+            }
+            Ok(names)
+        })
+    }
+
+    fn workflows_using_credential(
+        &self,
+        credential_id: &str,
+        team_id: &str,
+    ) -> AppResult<Vec<String>> {
+        self.with_client(|client| async move {
+            let rows = client
+                .query(
+                    &store::sql::postgres(projects::store::WORKFLOW_GRAPHS),
+                    &[&team_id],
+                )
+                .await?;
+            let mut names = Vec::new();
+            for row in rows {
+                let name: String = row.get(0);
+                let graph: String = row.get(1);
+                if projects::store::workflow_references_credential(&graph, credential_id) {
                     names.push(name);
                 }
             }

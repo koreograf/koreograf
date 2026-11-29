@@ -449,6 +449,36 @@ pub(crate) fn workflow_references_template(graph: &str, template_id: &str) -> bo
     }
 }
 
+pub(crate) fn workflows_using_credential(
+    c: &Connection,
+    credential_id: &str,
+    team_id: &str,
+) -> AppResult<Vec<String>> {
+    let rows = sql::sqlite_all(c, WORKFLOW_GRAPHS, [team_id], |row| {
+        Ok((
+            SqlRow::get::<String>(row, 0)?,
+            SqlRow::get::<String>(row, 1)?,
+        ))
+    })?;
+    let mut names = Vec::new();
+    for (name, graph) in rows {
+        if workflow_references_credential(&graph, credential_id) {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
+pub(crate) fn workflow_references_credential(graph: &str, credential_id: &str) -> bool {
+    match serde_json::from_str::<crate::features::workflows::Graph>(graph) {
+        Ok(graph) => graph
+            .nodes
+            .iter()
+            .any(|node| node.overrides.credential_id.as_deref() == Some(credential_id)),
+        Err(_) => true,
+    }
+}
+
 pub(crate) fn template_credential_ids(c: &Connection, template_id: &str) -> AppResult<Vec<String>> {
     sql::sqlite_all(c, TEMPLATE_CREDENTIAL_IDS, [template_id], |row| {
         SqlRow::get(row, 0)
