@@ -158,7 +158,7 @@ A missing group or a group of another team answers 400 `template_group_is_missin
 
 ## Request bodies
 
-Names are at most 120 characters. Empty optional strings are omitted.
+Names are at most 120 characters after trimming. A name needs at least one visible character; a value that is empty, whitespace, or only invisible characters answers 400 `name_is_missing_or_too_long`. Control characters, bidirectional controls, and invisible format characters answer 400 `the_name_has_invalid_characters`; the rejected set is U+00AD, U+115F, U+1160, U+180E, U+200B to U+200D, U+2060 to U+2064, U+2800, U+3164, U+FEFF, U+FFA0, U+061C, U+200E, U+200F, U+202A to U+202E, and U+2066 to U+2069. Letters, digits, accents, and emoji stay valid. U+200D is rejected everywhere, so an emoji ZWJ sequence such as 👨‍👩‍👧 is invalid, while a single emoji, a skin-tone modifier, a keycap sequence, a regional-indicator flag, and U+FE0F stay valid. Descriptions keep their rule: bidirectional controls answer 400 `the_value_contains_invalid_characters`, and invisible format characters are allowed, because prose with a zero-width character does not create a blank-looking label or two records that look identical. Empty optional strings are omitted.
 
 ### Projects
 
