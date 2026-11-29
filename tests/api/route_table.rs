@@ -859,12 +859,13 @@ pub fn strict_body(route: &Route) -> Value {
 
 pub fn source_files() -> Vec<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let files: Vec<PathBuf> = std::fs::read_dir(root.join("src/features"))
+    let mut files: Vec<PathBuf> = std::fs::read_dir(root.join("src/features"))
         .expect("features directory")
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.path().join("routes.rs"))
         .filter(|path| path.is_file())
         .collect();
+    files.push(root.join("src/http/mod.rs"));
     files
 }
 
@@ -902,14 +903,65 @@ pub fn collect_routes(text: &str, found: &mut BTreeSet<(String, String)>) {
     }
 }
 
+pub fn function_body<'a>(text: &'a str, name: &str) -> &'a str {
+    let header = format!("fn {name}(");
+    let start = text.find(&header).expect("route function");
+    let body_start = start + text[start..].find('{').expect("function body") + 1;
+    let mut depth = 1usize;
+    for (index, ch) in text[body_start..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return &text[body_start..body_start + index];
+                }
+            }
+            _ => {}
+        }
+    }
+    &text[body_start..]
+}
+
+pub fn function_routes(text: &str, name: &str) -> BTreeSet<(String, String)> {
+    let mut found = BTreeSet::new();
+    collect_routes(function_body(text, name), &mut found);
+    found
+}
+
+pub fn http_source() -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/http/mod.rs");
+    std::fs::read_to_string(path).expect("http source")
+}
+
+pub fn protected_read_paths() -> Vec<String> {
+    let source = http_source();
+    let body = function_body(&source, "is_protected_read");
+    let mut paths = Vec::new();
+    let mut rest = body;
+    while let Some(open) = rest.find('"') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('"') else { break };
+        let value = &after[..close];
+        if value.starts_with('/') {
+            paths.push(value.to_string());
+        }
+        rest = &after[close + 1..];
+    }
+    paths
+}
+
 pub fn registered_routes() -> BTreeSet<(String, String)> {
     let mut found = BTreeSet::new();
     for file in source_files() {
         let text = std::fs::read_to_string(&file).expect("route source");
-        collect_routes(&text, &mut found);
+        if file.ends_with(Path::new("src/http/mod.rs")) {
+            found.extend(function_routes(&text, "api_routes"));
+            found.extend(function_routes(&text, "public_routes"));
+        } else {
+            collect_routes(&text, &mut found);
+        }
     }
-    found.insert(("GET".to_string(), "/version".to_string()));
-    found.insert(("POST".to_string(), "/hooks/{id}/{token}".to_string()));
     found
 }
 
