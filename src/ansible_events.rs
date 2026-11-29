@@ -810,3 +810,6 @@ mod tests {
         assert!(PLUGIN.contains("\"type\": \"playbook_end\""));
     }
 }
+
+#[cfg(test)]
+mod prop;

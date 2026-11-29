@@ -1358,7 +1358,8 @@ fn safe_component(name: &str) -> bool {
 
 fn safe_relative(name: &str) -> bool {
     let path = Path::new(name);
-    !name.contains(['\\', '\0'])
+    !name.is_empty()
+        && !name.contains(['\\', '\0'])
         && !path.is_absolute()
         && path
             .components()
@@ -3530,3 +3531,7 @@ fn sample_value(out: &mut String, name: &str, labels: &[(&str, &str)], value: &s
     out.push_str(value);
     out.push('\n');
 }
+
+#[cfg(test)]
+#[path = "prop.rs"]
+mod prop;

@@ -532,6 +532,15 @@ impl SqliteBackend {
             conn: Mutex::new(db::open(path)?),
         })
     }
+
+    #[cfg(test)]
+    pub(crate) fn in_memory() -> AppResult<Self> {
+        let conn = Connection::open_in_memory()?;
+        db::ensure_schema(&conn)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
 }
 
 pub(crate) fn sqlite_path(data_dir: &Path) -> std::path::PathBuf {

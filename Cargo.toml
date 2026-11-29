@@ -52,6 +52,7 @@ deadpool-postgres = "0.14.2"
 [dev-dependencies]
 proptest = "1"
 serde_yaml_ng = "0.10"
+tempfile = "3"
 
 [lints.rust]
 unsafe_code = "forbid"
