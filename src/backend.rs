@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::ops::{Deref, DerefMut};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
 use deadpool_postgres::{Manager, ManagerConfig, Pool};
@@ -522,14 +522,19 @@ pub(crate) fn open(database: &DatabaseConfig, data_dir: &Path) -> anyhow::Result
     }
 }
 
+const SQLITE_READERS: usize = 8;
+
 pub(crate) struct SqliteBackend {
+    readers: Option<ReadPool>,
     conn: Mutex<Connection>,
 }
 
 impl SqliteBackend {
     fn open(path: &Path) -> AppResult<Self> {
+        let conn = db::open(path)?;
         Ok(Self {
-            conn: Mutex::new(db::open(path)?),
+            conn: Mutex::new(conn),
+            readers: Some(ReadPool::open(path)?),
         })
     }
 
@@ -539,7 +544,119 @@ impl SqliteBackend {
         db::ensure_schema(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            readers: None,
         })
+    }
+
+    fn with_read<T>(&self, f: impl FnOnce(&Connection) -> AppResult<T>) -> AppResult<T> {
+        let Some(pool) = &self.readers else {
+            let conn = lock(&self.conn)?;
+            return f(&conn);
+        };
+        blocking(|| {
+            let guard = pool.acquire()?;
+            let conn = guard.connection()?;
+            f(conn)
+        })
+    }
+}
+
+fn blocking<T>(f: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(f)
+        }
+        _ => f(),
+    }
+}
+
+struct ReadPool {
+    idle: Mutex<Vec<Connection>>,
+    ready: Condvar,
+}
+
+impl ReadPool {
+    fn open(path: &Path) -> AppResult<Self> {
+        let mut idle = Vec::with_capacity(SQLITE_READERS);
+        for _ in 0..SQLITE_READERS {
+            idle.push(db::open_reader(path)?);
+        }
+        Ok(Self {
+            idle: Mutex::new(idle),
+            ready: Condvar::new(),
+        })
+    }
+
+    fn acquire(&self) -> AppResult<ReadGuard<'_>> {
+        let mut idle = self.idle.lock().map_err(|_| pool_damaged())?;
+        while idle.is_empty() {
+            idle = self.ready.wait(idle).map_err(|_| pool_damaged())?;
+        }
+        let conn = idle.pop().ok_or_else(pool_damaged)?;
+        Ok(ReadGuard {
+            pool: self,
+            conn: Some(conn),
+        })
+    }
+
+    fn pause(&self) -> AppResult<PauseGuard<'_>> {
+        let mut idle = self.idle.lock().map_err(|_| pool_damaged())?;
+        let mut connections = Vec::with_capacity(SQLITE_READERS);
+        loop {
+            while let Some(conn) = idle.pop() {
+                connections.push(conn);
+            }
+            if connections.len() == SQLITE_READERS {
+                break;
+            }
+            idle = self.ready.wait(idle).map_err(|_| pool_damaged())?;
+        }
+        Ok(PauseGuard {
+            pool: self,
+            connections,
+        })
+    }
+}
+
+fn pool_damaged() -> ApiError {
+    ApiError::Internal("database reader pool is damaged".into())
+}
+
+struct ReadGuard<'a> {
+    pool: &'a ReadPool,
+    conn: Option<Connection>,
+}
+
+impl ReadGuard<'_> {
+    fn connection(&self) -> AppResult<&Connection> {
+        self.conn.as_ref().ok_or_else(pool_damaged)
+    }
+}
+
+impl Drop for ReadGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(conn) = self.conn.take() {
+            if let Ok(mut idle) = self.pool.idle.lock() {
+                idle.push(conn);
+                self.pool.ready.notify_one();
+            }
+        }
+    }
+}
+
+struct PauseGuard<'a> {
+    pool: &'a ReadPool,
+    connections: Vec<Connection>,
+}
+
+impl Drop for PauseGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut idle) = self.pool.idle.lock() {
+            for conn in self.connections.drain(..) {
+                idle.push(conn);
+            }
+            self.pool.ready.notify_all();
+        }
     }
 }
 
@@ -573,34 +690,38 @@ impl Backend for SqliteBackend {
 
     fn restore_sqlite(&self, source: &Path) -> AppResult<()> {
         let mut live = lock(&self.conn)?;
+        let paused = match &self.readers {
+            Some(pool) => Some(pool.pause()?),
+            None => None,
+        };
         let source = Connection::open(source)?;
         crate::features::operations::copy_database(&source, &mut live)?;
-        db::ensure_schema(&live)
+        let result = db::ensure_schema(&live);
+        drop(paused);
+        result
     }
 
     fn busy(&self) -> AppResult<bool> {
-        let live = lock(&self.conn)?;
-        crate::features::operations::busy(&live)
+        self.with_read(crate::features::operations::busy)
     }
 
     fn pending_jobs(&self) -> AppResult<i64> {
-        let live = lock(&self.conn)?;
-        crate::features::operations::pending_jobs(&live)
+        self.with_read(crate::features::operations::pending_jobs)
     }
 
     fn team_jobs_busy(&self, team_id: &str) -> AppResult<bool> {
-        let live = lock(&self.conn)?;
-        crate::features::operations::team_jobs_busy(&live, team_id)
+        self.with_read(|live| crate::features::operations::team_jobs_busy(live, team_id))
     }
 
     fn ping(&self) -> AppResult<()> {
-        lock(&self.conn)?.query_row(store::sql::PING, [], |_| Ok(()))?;
-        Ok(())
+        self.with_read(|conn| {
+            conn.query_row(store::sql::PING, [], |_| Ok(()))?;
+            Ok(())
+        })
     }
 
     fn settings_rows(&self) -> AppResult<HashMap<String, String>> {
-        let conn = lock(&self.conn)?;
-        crate::features::operations::store::read_rows(&conn)
+        self.with_read(crate::features::operations::store::read_rows)
     }
 
     fn set_setting(&self, key: &str, value: &str) -> AppResult<()> {
@@ -609,13 +730,11 @@ impl Backend for SqliteBackend {
     }
 
     fn count_teams(&self) -> AppResult<i64> {
-        let conn = lock(&self.conn)?;
-        identity_store::count_teams(&conn)
+        self.with_read(identity_store::count_teams)
     }
 
     fn seed_state(&self, key: &str) -> AppResult<Option<String>> {
-        let conn = lock(&self.conn)?;
-        crate::features::operations::store::seed_state(&conn, key)
+        self.with_read(|conn| crate::features::operations::store::seed_state(conn, key))
     }
 
     fn set_seed_state(&self, key: &str, value: &str) -> AppResult<()> {
@@ -624,8 +743,7 @@ impl Backend for SqliteBackend {
     }
 
     fn user_by_username(&self, username: &str) -> AppResult<Option<User>> {
-        let conn = lock(&self.conn)?;
-        identity_store::user_by_username(&conn, username)
+        self.with_read(|conn| identity_store::user_by_username(conn, username))
     }
 
     fn user_by_session(&self, token: &str) -> AppResult<Option<User>> {
@@ -639,8 +757,7 @@ impl Backend for SqliteBackend {
     }
 
     fn api_token_read_only(&self, token_hash: &str) -> AppResult<bool> {
-        let conn = lock(&self.conn)?;
-        identity_store::api_token_read_only(&conn, token_hash)
+        self.with_read(|conn| identity_store::api_token_read_only(conn, token_hash))
     }
 
     fn create_session(&self, token: &str, user_id: &str) -> AppResult<()> {
@@ -659,13 +776,11 @@ impl Backend for SqliteBackend {
     }
 
     fn session_id(&self, token: &str) -> AppResult<Option<String>> {
-        let conn = lock(&self.conn)?;
-        identity_store::session_id(&conn, token)
+        self.with_read(|conn| identity_store::session_id(conn, token))
     }
 
     fn list_sessions(&self, user_id: &str) -> AppResult<Vec<Session>> {
-        let conn = lock(&self.conn)?;
-        identity_store::list_sessions(&conn, user_id)
+        self.with_read(|conn| identity_store::list_sessions(conn, user_id))
     }
 
     fn revoke_session(&self, id: &str, user_id: &str) -> AppResult<bool> {
@@ -695,13 +810,11 @@ impl Backend for SqliteBackend {
     }
 
     fn user_by_id(&self, id: &str) -> AppResult<Option<User>> {
-        let conn = lock(&self.conn)?;
-        identity_store::user_by_id(&conn, id)
+        self.with_read(|conn| identity_store::user_by_id(conn, id))
     }
 
     fn list_users(&self) -> AppResult<Vec<(User, i64)>> {
-        let conn = lock(&self.conn)?;
-        identity_store::list_users(&conn)
+        self.with_read(identity_store::list_users)
     }
 
     fn insert_service_account(
@@ -716,13 +829,11 @@ impl Backend for SqliteBackend {
     }
 
     fn service_account_by_id(&self, id: &str) -> AppResult<Option<ServiceAccount>> {
-        let conn = lock(&self.conn)?;
-        identity_store::service_account_by_id(&conn, id)
+        self.with_read(|conn| identity_store::service_account_by_id(conn, id))
     }
 
     fn list_service_accounts(&self, user_id: &str, admin: bool) -> AppResult<Vec<ServiceAccount>> {
-        let conn = lock(&self.conn)?;
-        identity_store::list_service_accounts(&conn, user_id, admin)
+        self.with_read(|conn| identity_store::list_service_accounts(conn, user_id, admin))
     }
 
     fn update_profile(
@@ -806,8 +917,7 @@ impl Backend for SqliteBackend {
     }
 
     fn list_api_tokens(&self, user_id: &str) -> AppResult<Vec<ApiToken>> {
-        let conn = lock(&self.conn)?;
-        identity_store::list_api_tokens(&conn, user_id)
+        self.with_read(|conn| identity_store::list_api_tokens(conn, user_id))
     }
 
     fn delete_api_token(&self, id: &str, user_id: &str) -> AppResult<bool> {
@@ -816,13 +926,11 @@ impl Backend for SqliteBackend {
     }
 
     fn list_teams_for_user(&self, user_id: &str, admin: bool) -> AppResult<Vec<(Team, String)>> {
-        let conn = lock(&self.conn)?;
-        identity_store::list_teams_for_user(&conn, user_id, admin)
+        self.with_read(|conn| identity_store::list_teams_for_user(conn, user_id, admin))
     }
 
     fn list_user_memberships(&self, user_id: &str) -> AppResult<Vec<UserMembership>> {
-        let conn = lock(&self.conn)?;
-        identity_store::list_user_memberships(&conn, user_id)
+        self.with_read(|conn| identity_store::list_user_memberships(conn, user_id))
     }
 
     fn replace_settings(&self, rows: &[(String, String)]) -> AppResult<()> {
@@ -831,23 +939,19 @@ impl Backend for SqliteBackend {
     }
 
     fn environment(&self, id: &str) -> AppResult<Option<Environment>> {
-        let conn = lock(&self.conn)?;
-        store::environments::environment(&conn, id)
+        self.with_read(|conn| store::environments::environment(conn, id))
     }
 
     fn global_environments(&self) -> AppResult<Vec<Environment>> {
-        let conn = lock(&self.conn)?;
-        store::environments::global_environments(&conn)
+        self.with_read(store::environments::global_environments)
     }
 
     fn team_by_id(&self, id: &str) -> AppResult<Option<Team>> {
-        let conn = lock(&self.conn)?;
-        identity_store::team_by_id(&conn, id)
+        self.with_read(|conn| identity_store::team_by_id(conn, id))
     }
 
     fn role_of(&self, team_id: &str, user_id: &str) -> AppResult<Option<String>> {
-        let conn = lock(&self.conn)?;
-        identity_store::role_of(&conn, team_id, user_id)
+        self.with_read(|conn| identity_store::role_of(conn, team_id, user_id))
     }
 
     fn insert_team(
@@ -889,28 +993,23 @@ impl Backend for SqliteBackend {
     }
 
     fn organization(&self, id: &str) -> AppResult<Option<Organization>> {
-        let conn = lock(&self.conn)?;
-        identity_store::organization(&conn, id)
+        self.with_read(|conn| identity_store::organization(conn, id))
     }
 
     fn organization_by_name(&self, name: &str) -> AppResult<Option<Organization>> {
-        let conn = lock(&self.conn)?;
-        identity_store::organization_by_name(&conn, name)
+        self.with_read(|conn| identity_store::organization_by_name(conn, name))
     }
 
     fn list_organizations(&self, user_id: &str, admin: bool) -> AppResult<Vec<Organization>> {
-        let conn = lock(&self.conn)?;
-        identity_store::list_organizations(&conn, user_id, admin)
+        self.with_read(|conn| identity_store::list_organizations(conn, user_id, admin))
     }
 
     fn teams_in_organization(&self, organization_id: &str) -> AppResult<Vec<Team>> {
-        let conn = lock(&self.conn)?;
-        identity_store::teams_in_organization(&conn, organization_id)
+        self.with_read(|conn| identity_store::teams_in_organization(conn, organization_id))
     }
 
     fn teams_with_ldap(&self) -> AppResult<Vec<Team>> {
-        let conn = lock(&self.conn)?;
-        identity_store::teams_with_ldap(&conn)
+        self.with_read(identity_store::teams_with_ldap)
     }
 
     fn upsert_membership(
@@ -930,8 +1029,7 @@ impl Backend for SqliteBackend {
     }
 
     fn list_members(&self, team_id: &str) -> AppResult<Vec<Member>> {
-        let conn = lock(&self.conn)?;
-        identity_store::list_members(&conn, team_id)
+        self.with_read(|conn| identity_store::list_members(conn, team_id))
     }
 
     fn delete_membership(&self, team_id: &str, user_id: &str) -> AppResult<()> {
@@ -945,18 +1043,15 @@ impl Backend for SqliteBackend {
     }
 
     fn list_projects(&self, team_id: &str) -> AppResult<Vec<Project>> {
-        let conn = lock(&self.conn)?;
-        projects::store::list_projects(&conn, team_id)
+        self.with_read(|conn| projects::store::list_projects(conn, team_id))
     }
 
     fn project(&self, id: &str) -> AppResult<Option<Project>> {
-        let conn = lock(&self.conn)?;
-        projects::store::project(&conn, id)
+        self.with_read(|conn| projects::store::project(conn, id))
     }
 
     fn project_visible(&self, id: &str, team_id: &str) -> AppResult<bool> {
-        let conn = lock(&self.conn)?;
-        projects::store::project_visible(&conn, id, team_id)
+        self.with_read(|conn| projects::store::project_visible(conn, id, team_id))
     }
 
     fn insert_project(&self, project: &Project) -> AppResult<()> {
@@ -1018,13 +1113,11 @@ impl Backend for SqliteBackend {
     }
 
     fn list_inventories(&self, team_id: &str) -> AppResult<Vec<Inventory>> {
-        let conn = lock(&self.conn)?;
-        inventories::store::list_inventories(&conn, team_id)
+        self.with_read(|conn| inventories::store::list_inventories(conn, team_id))
     }
 
     fn inventory(&self, id: &str) -> AppResult<Option<Inventory>> {
-        let conn = lock(&self.conn)?;
-        inventories::store::inventory(&conn, id)
+        self.with_read(|conn| inventories::store::inventory(conn, id))
     }
 
     fn insert_inventory(
@@ -1062,13 +1155,11 @@ impl Backend for SqliteBackend {
     }
 
     fn list_inventory_sources(&self, inventory_id: &str) -> AppResult<Vec<InventorySource>> {
-        let conn = lock(&self.conn)?;
-        inventories::store::list_inventory_sources(&conn, inventory_id)
+        self.with_read(|conn| inventories::store::list_inventory_sources(conn, inventory_id))
     }
 
     fn inventory_source(&self, id: &str) -> AppResult<Option<InventorySource>> {
-        let conn = lock(&self.conn)?;
-        inventories::store::inventory_source(&conn, id)
+        self.with_read(|conn| inventories::store::inventory_source(conn, id))
     }
 
     fn add_inventory_source(
@@ -1169,8 +1260,9 @@ impl Backend for SqliteBackend {
         inventory_id: &str,
         team_id: &str,
     ) -> AppResult<Vec<String>> {
-        let conn = lock(&self.conn)?;
-        inventories::store::templates_using_inventory(&conn, inventory_id, team_id)
+        self.with_read(|conn| {
+            inventories::store::templates_using_inventory(conn, inventory_id, team_id)
+        })
     }
 
     fn workflows_using_inventory(
@@ -1178,13 +1270,13 @@ impl Backend for SqliteBackend {
         inventory_id: &str,
         team_id: &str,
     ) -> AppResult<Vec<String>> {
-        let conn = lock(&self.conn)?;
-        inventories::store::workflows_using_inventory(&conn, inventory_id, team_id)
+        self.with_read(|conn| {
+            inventories::store::workflows_using_inventory(conn, inventory_id, team_id)
+        })
     }
 
     fn workflows_using_template(&self, template_id: &str, team_id: &str) -> AppResult<Vec<String>> {
-        let conn = lock(&self.conn)?;
-        projects::store::workflows_using_template(&conn, template_id, team_id)
+        self.with_read(|conn| projects::store::workflows_using_template(conn, template_id, team_id))
     }
 
     fn workflows_using_credential(
@@ -1192,28 +1284,25 @@ impl Backend for SqliteBackend {
         credential_id: &str,
         team_id: &str,
     ) -> AppResult<Vec<String>> {
-        let conn = lock(&self.conn)?;
-        projects::store::workflows_using_credential(&conn, credential_id, team_id)
+        self.with_read(|conn| {
+            projects::store::workflows_using_credential(conn, credential_id, team_id)
+        })
     }
 
     fn hooks_using_template(&self, template_id: &str, team_id: &str) -> AppResult<Vec<String>> {
-        let conn = lock(&self.conn)?;
-        store::hooks::hooks_using_template(&conn, template_id, team_id)
+        self.with_read(|conn| store::hooks::hooks_using_template(conn, template_id, team_id))
     }
 
     fn hooks_using_workflow(&self, workflow_id: &str, team_id: &str) -> AppResult<Vec<String>> {
-        let conn = lock(&self.conn)?;
-        store::hooks::hooks_using_workflow(&conn, workflow_id, team_id)
+        self.with_read(|conn| store::hooks::hooks_using_workflow(conn, workflow_id, team_id))
     }
 
     fn list_credentials(&self, team_id: &str) -> AppResult<Vec<Credential>> {
-        let conn = lock(&self.conn)?;
-        credentials::store::list_credentials(&conn, team_id)
+        self.with_read(|conn| credentials::store::list_credentials(conn, team_id))
     }
 
     fn credential(&self, id: &str) -> AppResult<Option<Credential>> {
-        let conn = lock(&self.conn)?;
-        credentials::store::credential(&conn, id)
+        self.with_read(|conn| credentials::store::credential(conn, id))
     }
 
     fn insert_credential(&self, item: &Credential) -> AppResult<()> {
@@ -1236,14 +1325,14 @@ impl Backend for SqliteBackend {
         credential_id: &str,
         team_id: &str,
     ) -> AppResult<Vec<CredentialUsage>> {
-        let conn = lock(&self.conn)?;
-        credentials::store::credential_usages(&conn, credential_id, team_id)
+        self.with_read(|conn| credentials::store::credential_usages(conn, credential_id, team_id))
     }
 
     fn list_environments(&self, team_id: &str) -> AppResult<Vec<Environment>> {
-        let conn = lock(&self.conn)?;
-        let team = identity_store::team_by_id(&conn, team_id)?.ok_or(ApiError::NotFound)?;
-        store::environments::list_environments(&conn, &team)
+        self.with_read(|conn| {
+            let team = identity_store::team_by_id(conn, team_id)?.ok_or(ApiError::NotFound)?;
+            store::environments::list_environments(conn, &team)
+        })
     }
 
     fn insert_environment(&self, item: &Environment) -> AppResult<()> {
@@ -1262,13 +1351,11 @@ impl Backend for SqliteBackend {
     }
 
     fn list_templates(&self, team_id: &str) -> AppResult<Vec<Template>> {
-        let conn = lock(&self.conn)?;
-        projects::store::list_templates(&conn, team_id)
+        self.with_read(|conn| projects::store::list_templates(conn, team_id))
     }
 
     fn template(&self, id: &str) -> AppResult<Option<Template>> {
-        let conn = lock(&self.conn)?;
-        projects::store::template(&conn, id)
+        self.with_read(|conn| projects::store::template(conn, id))
     }
 
     fn insert_template(&self, item: &Template, credential_ids: &[String]) -> AppResult<()> {
@@ -1295,23 +1382,19 @@ impl Backend for SqliteBackend {
     }
 
     fn template_credential_ids(&self, template_id: &str) -> AppResult<Vec<String>> {
-        let conn = lock(&self.conn)?;
-        projects::store::template_credential_ids(&conn, template_id)
+        self.with_read(|conn| projects::store::template_credential_ids(conn, template_id))
     }
 
     fn list_template_credential_links(&self, team_id: &str) -> AppResult<Vec<(String, String)>> {
-        let conn = lock(&self.conn)?;
-        projects::store::list_template_credential_links(&conn, team_id)
+        self.with_read(|conn| projects::store::list_template_credential_links(conn, team_id))
     }
 
     fn list_template_groups(&self, team_id: &str) -> AppResult<Vec<TemplateGroup>> {
-        let conn = lock(&self.conn)?;
-        projects::store::list_template_groups(&conn, team_id)
+        self.with_read(|conn| projects::store::list_template_groups(conn, team_id))
     }
 
     fn template_group(&self, id: &str) -> AppResult<Option<TemplateGroup>> {
-        let conn = lock(&self.conn)?;
-        projects::store::template_group(&conn, id)
+        self.with_read(|conn| projects::store::template_group(conn, id))
     }
 
     fn insert_template_group(&self, item: &TemplateGroup) -> AppResult<()> {
@@ -1342,13 +1425,11 @@ impl Backend for SqliteBackend {
     }
 
     fn list_hooks(&self, team_id: &str) -> AppResult<Vec<Hook>> {
-        let conn = lock(&self.conn)?;
-        store::hooks::list_hooks(&conn, team_id)
+        self.with_read(|conn| store::hooks::list_hooks(conn, team_id))
     }
 
     fn hook(&self, id: &str) -> AppResult<Option<Hook>> {
-        let conn = lock(&self.conn)?;
-        store::hooks::hook(&conn, id)
+        self.with_read(|conn| store::hooks::hook(conn, id))
     }
 
     fn insert_hook(&self, item: &Hook) -> AppResult<()> {
@@ -1367,8 +1448,7 @@ impl Backend for SqliteBackend {
     }
 
     fn list_deliveries(&self, team_id: &str, limit: i64) -> AppResult<Vec<Delivery>> {
-        let conn = lock(&self.conn)?;
-        store::deliveries::list_deliveries(&conn, team_id, limit)
+        self.with_read(|conn| store::deliveries::list_deliveries(conn, team_id, limit))
     }
 
     fn insert_delivery(&self, item: &NewDelivery<'_>) -> AppResult<()> {
@@ -1391,8 +1471,7 @@ impl Backend for SqliteBackend {
         team_id: &str,
         query: &ActivityQuery,
     ) -> AppResult<(Vec<Activity>, i64)> {
-        let conn = lock(&self.conn)?;
-        activity::store::list_activity(&conn, team_id, query)
+        self.with_read(|conn| activity::store::list_activity(conn, team_id, query))
     }
 
     fn prune_activity(&self, team_id: &str, keep: i64) -> AppResult<()> {
@@ -1401,13 +1480,11 @@ impl Backend for SqliteBackend {
     }
 
     fn job(&self, id: &str) -> AppResult<Option<Job>> {
-        let conn = lock(&self.conn)?;
-        jobs::store::job(&conn, id)
+        self.with_read(|conn| jobs::store::job(conn, id))
     }
 
     fn list_jobs(&self, team_id: &str, query: &JobQuery) -> AppResult<(Vec<Job>, i64)> {
-        let conn = lock(&self.conn)?;
-        jobs::store::list_jobs(&conn, team_id, query)
+        self.with_read(|conn| jobs::store::list_jobs(conn, team_id, query))
     }
 
     fn glance_jobs(
@@ -1416,8 +1493,7 @@ impl Backend for SqliteBackend {
         cutoff: &str,
         limit: i64,
     ) -> AppResult<jobs::store::GlanceJobs> {
-        let conn = lock(&self.conn)?;
-        jobs::store::glance_jobs(&conn, team_id, cutoff, limit)
+        self.with_read(|conn| jobs::store::glance_jobs(conn, team_id, cutoff, limit))
     }
 
     fn glance_hosts(
@@ -1426,8 +1502,7 @@ impl Backend for SqliteBackend {
         cutoff: &str,
         limit: i64,
     ) -> AppResult<jobs::store::GlanceHosts> {
-        let conn = lock(&self.conn)?;
-        jobs::store::glance_hosts(&conn, team_id, cutoff, limit)
+        self.with_read(|conn| jobs::store::glance_hosts(conn, team_id, cutoff, limit))
     }
 
     fn insert_job(&self, item: &Job) -> AppResult<()> {
@@ -1485,13 +1560,11 @@ impl Backend for SqliteBackend {
     }
 
     fn events_after(&self, job_id: &str, after: i64, limit: i64) -> AppResult<Vec<JobEvent>> {
-        let conn = lock(&self.conn)?;
-        jobs::store::events_after(&conn, job_id, after, limit)
+        self.with_read(|conn| jobs::store::events_after(conn, job_id, after, limit))
     }
 
     fn events_all_after(&self, job_id: &str, after: i64, limit: i64) -> AppResult<Vec<JobEvent>> {
-        let conn = lock(&self.conn)?;
-        jobs::store::events_all_after(&conn, job_id, after, limit)
+        self.with_read(|conn| jobs::store::events_all_after(conn, job_id, after, limit))
     }
 
     fn ansible_events_after(
@@ -1500,28 +1573,23 @@ impl Backend for SqliteBackend {
         after: i64,
         limit: i64,
     ) -> AppResult<Vec<JobEvent>> {
-        let conn = lock(&self.conn)?;
-        jobs::store::ansible_events_after(&conn, job_id, after, limit)
+        self.with_read(|conn| jobs::store::ansible_events_after(conn, job_id, after, limit))
     }
 
     fn tofu_events_after(&self, job_id: &str, after: i64, limit: i64) -> AppResult<Vec<JobEvent>> {
-        let conn = lock(&self.conn)?;
-        jobs::store::tofu_events_after(&conn, job_id, after, limit)
+        self.with_read(|conn| jobs::store::tofu_events_after(conn, job_id, after, limit))
     }
 
     fn events_count_between(&self, job_id: &str, after: i64, before: i64) -> AppResult<i64> {
-        let conn = lock(&self.conn)?;
-        jobs::store::events_count_between(&conn, job_id, after, before)
+        self.with_read(|conn| jobs::store::events_count_between(conn, job_id, after, before))
     }
 
     fn events_bytes(&self, job_id: &str) -> AppResult<i64> {
-        let conn = lock(&self.conn)?;
-        jobs::store::events_bytes(&conn, job_id)
+        self.with_read(|conn| jobs::store::events_bytes(conn, job_id))
     }
 
     fn events_last(&self, job_id: &str, limit: i64) -> AppResult<Vec<JobEvent>> {
-        let conn = lock(&self.conn)?;
-        jobs::store::events_last(&conn, job_id, limit)
+        self.with_read(|conn| jobs::store::events_last(conn, job_id, limit))
     }
 
     fn insert_host_results(
@@ -1544,13 +1612,13 @@ impl Backend for SqliteBackend {
         limit: i64,
         offset: i64,
     ) -> AppResult<(Vec<db::HostHistoryEntry>, i64)> {
-        let conn = lock(&self.conn)?;
-        jobs::store::host_history(&conn, team_id, inventory_id, host, limit, offset)
+        self.with_read(|conn| {
+            jobs::store::host_history(conn, team_id, inventory_id, host, limit, offset)
+        })
     }
 
     fn workflow_job(&self, id: &str) -> AppResult<Option<WorkflowJob>> {
-        let conn = lock(&self.conn)?;
-        workflows::store::workflow_job(&conn, id)
+        self.with_read(|conn| workflows::store::workflow_job(conn, id))
     }
 
     fn list_workflow_jobs(
@@ -1559,8 +1627,9 @@ impl Backend for SqliteBackend {
         workflow_id: &str,
         limit: i64,
     ) -> AppResult<Vec<WorkflowJob>> {
-        let conn = lock(&self.conn)?;
-        workflows::store::list_workflow_jobs(&conn, team_id, workflow_id, limit)
+        self.with_read(|conn| {
+            workflows::store::list_workflow_jobs(conn, team_id, workflow_id, limit)
+        })
     }
 
     fn glance_workflow_runs(
@@ -1569,8 +1638,7 @@ impl Backend for SqliteBackend {
         cutoff: &str,
         limit: i64,
     ) -> AppResult<workflows::store::GlanceWorkflowRuns> {
-        let conn = lock(&self.conn)?;
-        workflows::store::glance_workflow_runs(&conn, team_id, cutoff, limit)
+        self.with_read(|conn| workflows::store::glance_workflow_runs(conn, team_id, cutoff, limit))
     }
 
     fn insert_workflow_job(&self, item: &WorkflowJob) -> AppResult<()> {
@@ -1600,13 +1668,11 @@ impl Backend for SqliteBackend {
     }
 
     fn workflow_nodes(&self, workflow_job_id: &str) -> AppResult<Vec<WorkflowNodeRow>> {
-        let conn = lock(&self.conn)?;
-        workflows::store::workflow_nodes(&conn, workflow_job_id)
+        self.with_read(|conn| workflows::store::workflow_nodes(conn, workflow_job_id))
     }
 
     fn recent_jobs(&self, team_id: &str, limit: i64) -> AppResult<Vec<Job>> {
-        let conn = lock(&self.conn)?;
-        jobs::store::recent_jobs(&conn, team_id, limit)
+        self.with_read(|conn| jobs::store::recent_jobs(conn, team_id, limit))
     }
 
     fn recent_launched_templates(
@@ -1615,8 +1681,7 @@ impl Backend for SqliteBackend {
         cutoff: &str,
         limit: i64,
     ) -> AppResult<Vec<jobs::store::LaunchedTemplate>> {
-        let conn = lock(&self.conn)?;
-        jobs::store::recent_launched_templates(&conn, team_id, cutoff, limit)
+        self.with_read(|conn| jobs::store::recent_launched_templates(conn, team_id, cutoff, limit))
     }
 
     fn dashboard_activity(
@@ -1626,33 +1691,27 @@ impl Backend for SqliteBackend {
         to: &str,
         buckets: &[String],
     ) -> AppResult<jobs::store::DashboardActivity> {
-        let conn = lock(&self.conn)?;
-        jobs::store::dashboard_activity(&conn, team_id, from, to, buckets)
+        self.with_read(|conn| jobs::store::dashboard_activity(conn, team_id, from, to, buckets))
     }
 
     fn import_report(&self) -> AppResult<Option<serde_json::Value>> {
-        let conn = lock(&self.conn)?;
-        crate::features::operations::report(&conn)
+        self.with_read(crate::features::operations::report)
     }
 
     fn first_workflow(&self, team_id: &str) -> AppResult<Option<Workflow>> {
-        let conn = lock(&self.conn)?;
-        workflows::store::first_workflow(&conn, team_id)
+        self.with_read(|conn| workflows::store::first_workflow(conn, team_id))
     }
 
     fn first_hook(&self, team_id: &str) -> AppResult<Option<Hook>> {
-        let conn = lock(&self.conn)?;
-        store::hooks::first_hook(&conn, team_id)
+        self.with_read(|conn| store::hooks::first_hook(conn, team_id))
     }
 
     fn list_workflows(&self, team_id: &str) -> AppResult<Vec<Workflow>> {
-        let conn = lock(&self.conn)?;
-        workflows::store::list_workflows(&conn, team_id)
+        self.with_read(|conn| workflows::store::list_workflows(conn, team_id))
     }
 
     fn workflow(&self, id: &str) -> AppResult<Option<Workflow>> {
-        let conn = lock(&self.conn)?;
-        workflows::store::workflow(&conn, id)
+        self.with_read(|conn| workflows::store::workflow(conn, id))
     }
 
     fn insert_workflow(&self, item: &Workflow) -> AppResult<()> {
@@ -1671,23 +1730,19 @@ impl Backend for SqliteBackend {
     }
 
     fn workflow_team(&self, id: &str) -> AppResult<Option<String>> {
-        let conn = lock(&self.conn)?;
-        Ok(workflows::store::workflow(&conn, id)?.map(|item| item.team_id))
+        self.with_read(|conn| Ok(workflows::store::workflow(conn, id)?.map(|item| item.team_id)))
     }
 
     fn list_team_schedules(&self, team_id: &str) -> AppResult<Vec<(Schedule, String)>> {
-        let conn = lock(&self.conn)?;
-        schedules::store::list_team_schedules(&conn, team_id)
+        self.with_read(|conn| schedules::store::list_team_schedules(conn, team_id))
     }
 
     fn schedule(&self, id: &str) -> AppResult<Option<Schedule>> {
-        let conn = lock(&self.conn)?;
-        schedules::store::schedule(&conn, id)
+        self.with_read(|conn| schedules::store::schedule(conn, id))
     }
 
     fn list_schedules(&self, kind: &str, target_id: &str) -> AppResult<Vec<Schedule>> {
-        let conn = lock(&self.conn)?;
-        schedules::store::list_schedules(&conn, kind, target_id)
+        self.with_read(|conn| schedules::store::list_schedules(conn, kind, target_id))
     }
 
     fn insert_schedule(&self, item: &Schedule) -> AppResult<()> {
@@ -1735,8 +1790,7 @@ impl Backend for SqliteBackend {
     }
 
     fn due_schedules(&self, now: &str) -> AppResult<Vec<Schedule>> {
-        let conn = lock(&self.conn)?;
-        schedules::store::due_schedules(&conn, now)
+        self.with_read(|conn| schedules::store::due_schedules(conn, now))
     }
 
     fn advance_schedule(
@@ -5631,6 +5685,52 @@ impl Backend for PostgresBackend {
                 .await?;
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod read_pool_tests {
+    use std::sync::mpsc;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn a_read_finishes_while_the_writer_is_locked() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("koreograf-read-pool-{nanos}"));
+        std::fs::create_dir_all(&dir).expect("temp directory");
+        let backend = Arc::new(SqliteBackend::open(&sqlite_path(&dir)).expect("sqlite backend"));
+        {
+            let conn = backend.conn.lock().expect("connection");
+            conn.execute(
+                "INSERT INTO users
+                    (id, username, display_name, password_hash, auth_source,
+                     is_admin, disabled, created_at)
+                 VALUES
+                    ('reader', 'reader', 'Reader', NULL, 'local', 0, 0,
+                     '2020-01-01T00:00:00Z')",
+                [],
+            )
+            .expect("a user");
+        }
+        let writer = backend.conn.lock().expect("writer");
+        let (tx, rx) = mpsc::channel();
+        let reader = backend.clone();
+        let handle = std::thread::spawn(move || {
+            let users = reader.list_users();
+            let _ = tx.send(users.map(|rows| rows.len()).ok());
+        });
+        let result = rx.recv_timeout(Duration::from_secs(2));
+        drop(writer);
+        assert_eq!(result, Ok(Some(1)));
+        handle.join().expect("reader thread");
+        drop(backend);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

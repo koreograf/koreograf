@@ -1,6 +1,12 @@
 # Database and backup
 
-SQLite (`data/koreograf.db`, WAL, one writer) stays the default. An empty `KOREOGRAF_DATABASE_URL`, or a value of `sqlite:`, means that file. A `postgres://` or `postgresql://` URL selects PostgreSQL instead; both engines use the same schema and serve the same API and UI. The same backup works on both engines: it is always one SQLite file plus the key, not a raw copy of the data directory, so an archive from either engine restores into either engine. [PostgreSQL](postgresql.md) covers the URL, password file, TLS options, and the move from SQLite. [Configuration](configuration.md#postgresql) lists the variables.
+SQLite (`data/koreograf.db`, WAL, one writer and a small read pool) stays the default. An empty `KOREOGRAF_DATABASE_URL`, or a value of `sqlite:`, means that file. A `postgres://` or `postgresql://` URL selects PostgreSQL instead; both engines use the same schema and serve the same API and UI. The same backup works on both engines: it is always one SQLite file plus the key, not a raw copy of the data directory, so an archive from either engine restores into either engine. [PostgreSQL](postgresql.md) covers the URL, password file, TLS options, and the move from SQLite. [Configuration](configuration.md#postgresql) lists the variables.
+
+## SQLite connections
+
+SQLite runs with WAL and one writer connection behind a mutex. Reads take one of eight read-only connections from a pool instead of the writer. Every connection gets the same busy timeout, foreign keys, and journal mode; the readers also set `query_only`. A slow query does not hold the writer, and a write cannot make a plain read wait.
+
+The pool hands out one connection per read and returns it when the query ends. The query runs under `block_in_place`, so a multi-threaded Tokio runtime replaces the worker while it blocks and the other requests keep running. Writes still take the single writer connection and keep their transaction scope. A restore drains the pool before it replaces the database, so no reader sees a half-written file.
 
 An administrator opens **Backup** in the sidebar. In the German UI the link is **Sicherung**.
 

@@ -384,10 +384,26 @@ pub fn open(path: &Path) -> AppResult<Connection> {
     conn.busy_timeout(Duration::from_secs(5))?;
     let found = schema_version(&conn)?;
     check_supported(found)?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
-    conn.pragma_update(None, "foreign_keys", "ON")?;
+    configure(&conn)?;
     ensure_schema(&conn)?;
     Ok(conn)
+}
+
+pub(crate) fn open_reader(path: &Path) -> AppResult<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    configure(&conn)?;
+    conn.pragma_update(None, "query_only", "ON")?;
+    Ok(conn)
+}
+
+fn configure(conn: &Connection) -> AppResult<()> {
+    conn.busy_timeout(Duration::from_secs(5))?;
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    Ok(())
 }
 
 #[derive(Clone, Debug)]
