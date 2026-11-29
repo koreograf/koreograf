@@ -15,14 +15,12 @@ function closeNodeMenu(restoreFocus) {
   if (restoreFocus && opener && opener.isConnected) opener.focus();
 }
 
-export function openNodeMenu(node, x, y, opener, actions) {
+function openPopupMenu(html, x, y, opener, escapeFocus) {
   closeNodeMenu();
   const element = document.createElement("div");
   element.className = "node-menu-pop";
   element.setAttribute("role", "menu");
-  element.innerHTML = `<button class="btn" type="button" role="menuitem" data-edit-node>${h("edit")}</button>
-    <button class="btn danger" type="button" role="menuitem" data-delete-node>${h("delete")}</button>
-    <button class="btn" type="button" role="menuitem" data-connect-node="${esc(node.id)}">${h("connect")}</button>`;
+  element.innerHTML = html;
   document.body.appendChild(element);
   const rect = element.getBoundingClientRect();
   element.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
@@ -35,7 +33,7 @@ export function openNodeMenu(node, x, y, opener, actions) {
     const index = items.indexOf(document.activeElement);
     if (event.key === "Escape") {
       event.preventDefault();
-      closeNodeMenu(true);
+      closeNodeMenu(escapeFocus);
       return;
     }
     if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
@@ -51,6 +49,14 @@ export function openNodeMenu(node, x, y, opener, actions) {
   document.addEventListener("keydown", keys, true);
   nodeMenu = { element, opener, outside, keys };
   if (opener && opener.matches && opener.matches("[data-node-menu]")) opener.setAttribute("aria-expanded", "true");
+  element.querySelector('[role="menuitem"]').focus();
+  return element;
+}
+
+export function openNodeMenu(node, x, y, opener, actions) {
+  const element = openPopupMenu(`<button class="btn" type="button" role="menuitem" data-edit-node>${h("edit")}</button>
+    <button class="btn danger" type="button" role="menuitem" data-delete-node>${h("delete")}</button>
+    <button class="btn" type="button" role="menuitem" data-connect-node="${esc(node.id)}">${h("connect")}</button>`, x, y, opener, true);
   element.querySelector("[data-edit-node]").addEventListener("click", () => {
     closeNodeMenu(true);
     actions.edit(node);
@@ -63,48 +69,14 @@ export function openNodeMenu(node, x, y, opener, actions) {
     closeNodeMenu(true);
     actions.connect(node);
   });
-  element.querySelector('[role="menuitem"]').focus();
 }
 
 export function openCanvasMenu(point, x, y, onAdd) {
-  closeNodeMenu();
-  const element = document.createElement("div");
-  element.className = "node-menu-pop";
-  element.setAttribute("role", "menu");
-  element.innerHTML = `<button class="btn" type="button" role="menuitem" data-add-node>${h("add_node")}</button>`;
-  document.body.appendChild(element);
-  const rect = element.getBoundingClientRect();
-  element.style.left = `${Math.max(8, Math.min(x, window.innerWidth - rect.width - 8))}px`;
-  element.style.top = `${Math.max(8, Math.min(y, window.innerHeight - rect.height - 8))}px`;
-  const outside = (event) => {
-    if (!element.contains(event.target)) closeNodeMenu();
-  };
-  const keys = (event) => {
-    const items = [...element.querySelectorAll('[role="menuitem"]')];
-    const index = items.indexOf(document.activeElement);
-    if (event.key === "Escape") {
-      event.preventDefault();
-      closeNodeMenu();
-      return;
-    }
-    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
-      event.preventDefault();
-      let next = 0;
-      if (event.key === "ArrowDown") next = (index + 1) % items.length;
-      else if (event.key === "ArrowUp") next = (index - 1 + items.length) % items.length;
-      else if (event.key === "End") next = items.length - 1;
-      items[next].focus();
-    }
-  };
-  document.addEventListener("pointerdown", outside, true);
-  document.addEventListener("keydown", keys, true);
-  nodeMenu = { element, opener: null, outside, keys };
-  const item = element.querySelector("[data-add-node]");
-  item.addEventListener("click", () => {
+  const element = openPopupMenu(`<button class="btn" type="button" role="menuitem" data-add-node>${h("add_node")}</button>`, x, y, null, false);
+  element.querySelector("[data-add-node]").addEventListener("click", () => {
     closeNodeMenu();
     onAdd(point);
   });
-  item.focus();
 }
 
 export function edgeWhenLabel(when) {
