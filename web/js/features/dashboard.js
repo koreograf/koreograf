@@ -581,6 +581,10 @@ function dashboardKpiRow(data, totals) {
   </div>`;
 }
 
+export function chartBarHeight(total, max) {
+  return Math.max(4, Math.round((total / max) * 100));
+}
+
 export function dashboardChart(series, heading = "jobs_per_day") {
   const chartId = `chart-${chartSerial += 1}`;
   const rows = (Array.isArray(series) ? series : []).map((day) => {
@@ -600,7 +604,7 @@ export function dashboardChart(series, heading = "jobs_per_day") {
     const label = hourly ? `${String(row.day.hour).padStart(2, "0")}:00` : shortDay(row.day.date);
     const time = hourly ? `${shortDay(row.day.date)} ${label}` : label;
     const title = `${time} · ${t("started")} ${row.started} · ${t("successful")} ${row.successful} · ${t("failed")} ${row.failed} · ${t("canceled")} ${row.canceled}`;
-    const height = Math.max(4, Math.round((row.total / max) * 100));
+    const height = chartBarHeight(row.total, max);
     const pair = row.total
       ? `<div class="chart-pair" style="height:${height}%">
           <div class="chart-bar started" aria-hidden="true">${segment("started", row.started)}</div>
