@@ -22,6 +22,10 @@ Koreograf is a Rust prototype: one binary with an HTTP API, a browser UI, and a 
 
 Domain code lives in `src/features/<domain>/` as `mod.rs`, `routes.rs`, `model.rs`, `service.rs`, `store.rs`, and `tests.rs`; shared infrastructure stays at the crate root (`config.rs`, `error.rs`, `crypto.rs`), and `src/http/` holds the router, middleware, asset serving, and request helpers. `src/features/mod.rs` lists the domains in one sorted list, and a new domain adds one line there.
 
+## Invariants
+
+[`docs/invariants.md`](docs/invariants.md) lists the rules the code relies on, the symbol that enforces each one, and the test that covers it. A change that touches one of these areas updates the table, including the enforcing symbol and the test; a new implicit rule adds a row.
+
 ## Browser UI
 
 - `web/js/core/` is shared infrastructure (`state.js`, `dom.js`, `i18n.js`, `api.js`, `dialog.js`, `router.js`, `forms.js`, and similar helpers). `web/js/main.js` boots the UI: it imports `features/index.js`, initialises the language, and calls `boot()`.
