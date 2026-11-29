@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use rusqlite::{params, Connection};
 
 use crate::db::{self, Job, JobActivity, JobEvent, JobQuery};
@@ -297,44 +299,30 @@ pub(crate) struct GlanceHosts {
 
 pub(crate) const PENDING: &str = "pending";
 
+const JOB_FILTER: &str = "team_id = ?1
+  AND (?2 = ''
+    OR {CONTAINS}(lower(name), lower(?2)) > 0
+    OR {CONTAINS}(lower(tool), lower(?2)) > 0
+    OR {CONTAINS}(lower(status), lower(?2)) > 0
+    OR {CONTAINS}(lower(trigger), lower(?2)) > 0)
+  AND (?3 = '' OR status = ?3)
+  AND (?4 = '' OR tool = ?4)
+  AND (?5 = '' OR trigger = ?5)
+  AND (?6 = '' OR template_id = ?6)
+  AND (
+    (?7 = '' AND ?8 = '')
+    OR ((created_at >= ?7 OR ?7 = '') AND (created_at <= ?8 OR ?8 = ''))
+    OR (started_at IS NOT NULL AND (started_at >= ?7 OR ?7 = '') AND (started_at <= ?8 OR ?8 = ''))
+    OR (finished_at IS NOT NULL AND (finished_at >= ?7 OR ?7 = '') AND (finished_at <= ?8 OR ?8 = ''))
+  )";
+
 fn job_filter(dialect: Dialect) -> &'static str {
+    static SQLITE: LazyLock<String> = LazyLock::new(|| JOB_FILTER.replace("{CONTAINS}", "instr"));
+    static POSTGRES: LazyLock<String> =
+        LazyLock::new(|| JOB_FILTER.replace("{CONTAINS}", "strpos"));
     match dialect {
-        Dialect::Sqlite => {
-            "team_id = ?1
-  AND (?2 = ''
-    OR instr(lower(name), lower(?2)) > 0
-    OR instr(lower(tool), lower(?2)) > 0
-    OR instr(lower(status), lower(?2)) > 0
-    OR instr(lower(trigger), lower(?2)) > 0)
-  AND (?3 = '' OR status = ?3)
-  AND (?4 = '' OR tool = ?4)
-  AND (?5 = '' OR trigger = ?5)
-  AND (?6 = '' OR template_id = ?6)
-  AND (
-    (?7 = '' AND ?8 = '')
-    OR ((created_at >= ?7 OR ?7 = '') AND (created_at <= ?8 OR ?8 = ''))
-    OR (started_at IS NOT NULL AND (started_at >= ?7 OR ?7 = '') AND (started_at <= ?8 OR ?8 = ''))
-    OR (finished_at IS NOT NULL AND (finished_at >= ?7 OR ?7 = '') AND (finished_at <= ?8 OR ?8 = ''))
-  )"
-        }
-        Dialect::Postgres => {
-            "team_id = ?1
-  AND (?2 = ''
-    OR strpos(lower(name), lower(?2)) > 0
-    OR strpos(lower(tool), lower(?2)) > 0
-    OR strpos(lower(status), lower(?2)) > 0
-    OR strpos(lower(trigger), lower(?2)) > 0)
-  AND (?3 = '' OR status = ?3)
-  AND (?4 = '' OR tool = ?4)
-  AND (?5 = '' OR trigger = ?5)
-  AND (?6 = '' OR template_id = ?6)
-  AND (
-    (?7 = '' AND ?8 = '')
-    OR ((created_at >= ?7 OR ?7 = '') AND (created_at <= ?8 OR ?8 = ''))
-    OR (started_at IS NOT NULL AND (started_at >= ?7 OR ?7 = '') AND (started_at <= ?8 OR ?8 = ''))
-    OR (finished_at IS NOT NULL AND (finished_at >= ?7 OR ?7 = '') AND (finished_at <= ?8 OR ?8 = ''))
-  )"
-        }
+        Dialect::Sqlite => &SQLITE,
+        Dialect::Postgres => &POSTGRES,
     }
 }
 
