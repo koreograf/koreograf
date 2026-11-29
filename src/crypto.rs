@@ -132,7 +132,6 @@ fn decode_key(raw: &[u8]) -> Result<[u8; 32], ()> {
 fn write_key(path: &Path, key: &[u8; 32]) -> AppResult<()> {
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);

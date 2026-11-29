@@ -577,7 +577,6 @@ pub fn container_argv(spec: &ContainerSpec) -> Vec<String> {
 /// Owner of the job directory. Secret files in that directory stay mode 0600
 /// and stay owned by this user, so the container has to be the same user.
 fn directory_user(path: &Path) -> Result<String, RunnerError> {
-    #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         let meta = fs::metadata(path).map_err(|err| {
@@ -586,11 +585,6 @@ fn directory_user(path: &Path) -> Result<String, RunnerError> {
             ))
         })?;
         Ok(format!("{}:{}", meta.uid(), meta.gid()))
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        Ok("0:0".into())
     }
 }
 
@@ -702,7 +696,6 @@ fn passwd_reader_name(work: &Path) -> String {
 
 fn write_private_passwd(path: &Path, body: &str) -> Result<(), RunnerError> {
     use std::io::Write;
-    #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         let mut file = OpenOptions::new()
@@ -741,13 +734,6 @@ fn write_private_passwd(path: &Path, body: &str) -> Result<(), RunnerError> {
         })?;
         Ok(())
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (path, body);
-        Err(RunnerError::filesystem(
-            "The container passwd could not be written. The job was not started.",
-        ))
-    }
 }
 
 async fn read_image_passwd(bin: &str, image: &str, name: &str) -> Result<String, RunnerError> {
@@ -772,7 +758,6 @@ async fn read_image_passwd(bin: &str, image: &str, name: &str) -> Result<String,
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
     .kill_on_drop(true);
-    #[cfg(unix)]
     cmd.process_group(0);
     let output = match tokio::time::timeout(Duration::from_secs(30), cmd.output()).await {
         Ok(Ok(output)) => output,
@@ -1466,7 +1451,6 @@ async fn prepare_and_run(state: &Shared, job_id: &str) -> Result<(), RunnerError
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .kill_on_drop(true);
-            #[cfg(unix)]
             cmd.process_group(0);
             let child = cmd
                 .spawn()
@@ -1614,7 +1598,6 @@ fn tofu_state_dir(cache: &Path, template_id: &str) -> Result<PathBuf, RunnerErro
 }
 
 fn set_private(path: &Path) -> Result<(), RunnerError> {
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mut perms = fs::metadata(path)
@@ -1623,8 +1606,6 @@ fn set_private(path: &Path) -> Result<(), RunnerError> {
         perms.set_mode(0o700);
         fs::set_permissions(path, perms).map_err(|e| RunnerError::filesystem(e.to_string()))?;
     }
-    #[cfg(not(unix))]
-    let _ = path;
     Ok(())
 }
 
@@ -1659,7 +1640,6 @@ fn write_job_ca_bundle(work: &Path, pem: &[u8]) -> Result<(), RunnerError> {
     file.write_all(pem).map_err(|err| {
         RunnerError::filesystem(format!("The job CA bundle could not be written ({err})."))
     })?;
-    #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mut perms = file
@@ -1879,7 +1859,6 @@ fn guest_path(container: bool, work: &Path, name: &str) -> String {
 fn write_secret(path: &Path, contents: &str) -> Result<(), RunnerError> {
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);
-    #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
@@ -1914,7 +1893,6 @@ fn record_secret_file(path: &Path) -> Result<(), RunnerError> {
     let manifest = parent.join(SECRET_MANIFEST);
     let mut opts = OpenOptions::new();
     opts.create(true).append(true);
-    #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
@@ -2830,7 +2808,6 @@ fn private_temp_dir() -> Result<PathBuf, RunnerError> {
         .unwrap_or_default();
     let dir = std::env::temp_dir().join(format!("koreograf-git-{}-{nanos}", std::process::id()));
     let mut builder = fs::DirBuilder::new();
-    #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
@@ -2843,17 +2820,7 @@ fn private_temp_dir() -> Result<PathBuf, RunnerError> {
 
 fn link_askpass(path: &Path) -> Result<(), RunnerError> {
     let exe = std::env::current_exe().map_err(|err| RunnerError::filesystem(err.to_string()))?;
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(exe, path)
-            .map_err(|err| RunnerError::filesystem(err.to_string()))
-    }
-    #[cfg(not(unix))]
-    {
-        fs::copy(exe, path)
-            .map(|_| ())
-            .map_err(|err| RunnerError::filesystem(err.to_string()))
-    }
+    std::os::unix::fs::symlink(exe, path).map_err(|err| RunnerError::filesystem(err.to_string()))
 }
 
 fn git_auth_material(secret: &Value, url: &str) -> Result<Option<GitAuth>, RunnerError> {
@@ -3528,7 +3495,6 @@ async fn probe_daemon_dirs(
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(unix)]
     cmd.process_group(0);
     let output = match tokio::time::timeout(Duration::from_secs(60), cmd.output()).await {
         Ok(Ok(output)) => output,
@@ -3665,7 +3631,6 @@ async fn run_container(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    #[cfg(unix)]
     cmd.process_group(0);
     let child = cmd
         .spawn()

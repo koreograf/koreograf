@@ -950,22 +950,10 @@ where
         .arg("-o")
         .arg("StrictHostKeyChecking=accept-new")
         .args(args);
-    #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         let err = command.exec();
         Err(format!("The git ssh helper could not start ssh ({err})."))
-    }
-    #[cfg(not(unix))]
-    {
-        let status = command
-            .status()
-            .map_err(|err| format!("The git ssh helper could not start ssh ({err})."))?;
-        if status.success() {
-            Ok(())
-        } else {
-            Err(format!("The git ssh helper exited with {status}."))
-        }
     }
 }
 

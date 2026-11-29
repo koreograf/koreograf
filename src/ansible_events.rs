@@ -349,7 +349,6 @@ fn store(state: &Shared, job_id: &str, event: Option<String>) {
 /// Opens the sidecar without following a symlink. The work directory is
 /// writable by the job, so a job must not be able to point the tailer at a
 /// host file.
-#[cfg(unix)]
 pub(crate) fn open_sidecar(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::fd::OwnedFd;
 
@@ -363,11 +362,6 @@ pub(crate) fn open_sidecar(path: &Path) -> std::io::Result<std::fs::File> {
     )
     .map_err(std::io::Error::from)?;
     Ok(std::fs::File::from(fd))
-}
-
-#[cfg(not(unix))]
-pub(crate) fn open_sidecar(path: &Path) -> std::io::Result<std::fs::File> {
-    std::fs::File::open(path)
 }
 
 fn scrub_paths(work: &Path, data_dir: &Path) -> Vec<String> {
