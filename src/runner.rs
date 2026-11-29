@@ -1032,6 +1032,23 @@ fn classify_inspect(success: bool, stdout: &str, stderr: &str) -> ContainerPrese
 }
 
 pub async fn execute(state: Shared, job_id: String) {
+    let watcher = FlushWatch(tokio::spawn(crate::features::jobs::watch(
+        state.clone(),
+        job_id.clone(),
+    )));
+    execute_job(state, job_id).await;
+    drop(watcher);
+}
+
+struct FlushWatch(tokio::task::JoinHandle<()>);
+
+impl Drop for FlushWatch {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn execute_job(state: Shared, job_id: String) {
     let started = state.store().mark_running(&job_id).unwrap_or(false);
     if !started {
         // This task never stored a process. A duplicate start must not clear
@@ -1058,6 +1075,7 @@ pub async fn execute(state: Shared, job_id: String) {
             finish(&state, &job_id, false);
         }
     }
+    state.flush_job_output(&job_id);
     close_observation(&state, &job_id);
     forget_run(&state, &job_id);
 }
@@ -4162,6 +4180,7 @@ async fn pump<R>(
     if !discarded {
         flush_tail(&state, &job_id, &stream, &mut kept);
     }
+    state.flush_pending_job_output(&job_id);
 }
 
 /// Parses one OpenTofu JSON UI line when the job captures them, then stores
@@ -4233,24 +4252,20 @@ fn flush_tail(state: &Shared, job_id: &str, stream: &str, kept: &mut OutputTail)
 }
 
 fn store_event(state: &Shared, job_id: &str, stream: &str, line: &str) {
-    let _ = state.store().insert_event(job_id, stream, line);
+    state.output.event(state.store(), job_id, stream, line);
 }
 
 fn note_hosts(state: &Shared, job_id: &str, stream: &str, line: &str) {
     if !(matches!(stream, "stdout" | "stderr") && host_line(line)) {
         return;
     }
-    let db = state.store();
-    if let Ok(Some(job)) = db.job(job_id) {
-        if let Some(next) = observe_host_line(&job.failed_hosts, line) {
-            let _ = db.set_failed_hosts(job_id, &next);
-        }
-    }
+    state.output.host_line(state.store(), job_id, line);
 }
 
 fn log(state: &Shared, job_id: &str, stream: &str, line: &str) {
     store_event(state, job_id, stream, line);
     note_hosts(state, job_id, stream, line);
+    state.flush_pending_job_output(job_id);
 }
 
 fn host_line(line: &str) -> bool {
@@ -4295,6 +4310,7 @@ fn saved_id(params: &Value, key: &str) -> Option<String> {
 
 fn finish(state: &Shared, job_id: &str, success: bool) {
     let status = if success { "successful" } else { "failed" };
+    state.flush_job_output(job_id);
     let _ = state.store().finish_job(job_id, status);
 }
 
@@ -6586,6 +6602,30 @@ exit 0
         let text = event_text(&state, "job-short");
         assert_eq!(text, "one\ntwo\nthree");
         assert!(!text.contains("Omitted"));
+        let _ = std::fs::remove_dir_all(&state.cfg.data_dir);
+    }
+
+    #[tokio::test]
+    async fn job_end_flushes_the_last_output_batch_in_order() {
+        let state = output_state(8_000);
+        insert_output_job(&state, "job-batch");
+        let body: String = (1..=120).map(|i| format!("row-{i:03}\n")).collect();
+        pump(
+            state.clone(),
+            "job-batch".into(),
+            "stdout".into(),
+            std::io::Cursor::new(body.into_bytes()),
+            8_000,
+            None,
+        )
+        .await;
+        let db = state.db().unwrap();
+        let events = crate::features::jobs::store::events_after(&db, "job-batch", 0, 200).unwrap();
+        let lines: Vec<&str> = events.iter().map(|event| event.line.as_str()).collect();
+        assert_eq!(events.len(), 120);
+        assert_eq!(lines.first(), Some(&"row-001"));
+        assert_eq!(lines.last(), Some(&"row-120"));
+        assert!(events.windows(2).all(|pair| pair[0].id < pair[1].id));
         let _ = std::fs::remove_dir_all(&state.cfg.data_dir);
     }
 

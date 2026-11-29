@@ -77,6 +77,31 @@ pub(crate) struct PrunedJobLogs {
 pub(crate) const INSERT_EVENT: &str =
     "INSERT INTO job_events (job_id, ts, stream, line) VALUES (?1, ?2, ?3, ?4)";
 
+pub(crate) const EVENT_BATCH_ROWS: usize = 500;
+
+pub(crate) struct NewEvent<'a> {
+    pub(crate) stream: &'a str,
+    pub(crate) line: &'a str,
+}
+
+pub(crate) fn insert_events_sql(rows: usize) -> String {
+    let mut sql = String::from("INSERT INTO job_events (job_id, ts, stream, line) VALUES ");
+    for row in 0..rows {
+        if row > 0 {
+            sql.push_str(", ");
+        }
+        let base = row * 4;
+        sql.push_str(&format!(
+            "(?{}, ?{}, ?{}, ?{})",
+            base + 1,
+            base + 2,
+            base + 3,
+            base + 4
+        ));
+    }
+    sql
+}
+
 pub(crate) const EVENTS_AFTER: &str = "SELECT id, ts, stream, line FROM job_events
      WHERE job_id = ?1 AND id > ?2 AND stream NOT IN ('ansible', 'tofu')
      ORDER BY id LIMIT ?3";
@@ -718,6 +743,29 @@ pub(crate) fn insert_event(
     line: &str,
 ) -> AppResult<()> {
     c.execute(INSERT_EVENT, params![job_id, db::now(), stream, line])?;
+    Ok(())
+}
+
+pub(crate) fn insert_events(
+    c: &Connection,
+    job_id: &str,
+    events: &[NewEvent<'_>],
+) -> AppResult<()> {
+    if events.is_empty() {
+        return Ok(());
+    }
+    let ts = db::now();
+    for chunk in events.chunks(EVENT_BATCH_ROWS) {
+        let sql = insert_events_sql(chunk.len());
+        let mut values: Vec<&dyn rusqlite::ToSql> = Vec::with_capacity(chunk.len() * 4);
+        for event in chunk {
+            values.push(&job_id);
+            values.push(&ts);
+            values.push(&event.stream);
+            values.push(&event.line);
+        }
+        c.execute(&sql, rusqlite::params_from_iter(values))?;
+    }
     Ok(())
 }
 

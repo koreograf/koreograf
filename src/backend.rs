@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::ops::{Deref, DerefMut};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -6,7 +7,8 @@ use std::time::Duration;
 use deadpool_postgres::{Manager, ManagerConfig, Pool};
 use rusqlite::Connection;
 use rustls::pki_types::pem::PemObject;
-use tokio_postgres::Client;
+use tokio_postgres::types::ToSql;
+use tokio_postgres::{Client, Row};
 
 use crate::config::{DatabaseConfig, PostgresConfig, SslMode};
 use crate::db::{
@@ -32,6 +34,107 @@ const SCHEDULE_LOCK_KEY: i64 = 0x004B4F52454F4752;
 
 pub(crate) struct ScheduleLease {
     _connection: Option<Client>,
+}
+
+struct PgClient(deadpool_postgres::Client);
+
+impl PgClient {
+    async fn query(
+        &self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Vec<Row>, tokio_postgres::Error> {
+        let statement = self.0.prepare_cached(sql).await?;
+        self.0.query(&statement, params).await
+    }
+
+    async fn query_one(
+        &self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Row, tokio_postgres::Error> {
+        let statement = self.0.prepare_cached(sql).await?;
+        self.0.query_one(&statement, params).await
+    }
+
+    async fn query_opt(
+        &self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Option<Row>, tokio_postgres::Error> {
+        let statement = self.0.prepare_cached(sql).await?;
+        self.0.query_opt(&statement, params).await
+    }
+
+    async fn execute(
+        &self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<u64, tokio_postgres::Error> {
+        let statement = self.0.prepare_cached(sql).await?;
+        self.0.execute(&statement, params).await
+    }
+
+    async fn transaction(&mut self) -> Result<PgTransaction<'_>, tokio_postgres::Error> {
+        Ok(PgTransaction(self.0.transaction().await?))
+    }
+
+    fn inner(&self) -> &deadpool_postgres::Client {
+        &self.0
+    }
+}
+
+impl Deref for PgClient {
+    type Target = deadpool_postgres::Client;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for PgClient {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+struct PgTransaction<'a>(deadpool_postgres::Transaction<'a>);
+
+impl PgTransaction<'_> {
+    async fn query(
+        &self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Vec<Row>, tokio_postgres::Error> {
+        let statement = self.0.prepare_cached(sql).await?;
+        self.0.query(&statement, params).await
+    }
+
+    async fn query_opt(
+        &self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<Option<Row>, tokio_postgres::Error> {
+        let statement = self.0.prepare_cached(sql).await?;
+        self.0.query_opt(&statement, params).await
+    }
+
+    async fn execute(
+        &self,
+        sql: &str,
+        params: &[&(dyn ToSql + Sync)],
+    ) -> Result<u64, tokio_postgres::Error> {
+        let statement = self.0.prepare_cached(sql).await?;
+        self.0.execute(&statement, params).await
+    }
+
+    async fn commit(self) -> Result<(), tokio_postgres::Error> {
+        self.0.commit().await
+    }
+
+    fn inner(&self) -> &deadpool_postgres::Transaction<'_> {
+        &self.0
+    }
 }
 
 pub(crate) trait Backend: Send + Sync {
@@ -309,6 +412,7 @@ pub(crate) trait Backend: Send + Sync {
     ) -> AppResult<workflows::store::PrunedWorkflowRuns>;
     fn reconcile_interrupted(&self, line: &str) -> AppResult<jobs::store::Interrupted>;
     fn insert_event(&self, job_id: &str, stream: &str, line: &str) -> AppResult<()>;
+    fn insert_events(&self, job_id: &str, events: &[jobs::store::NewEvent<'_>]) -> AppResult<()>;
     fn events_after(&self, job_id: &str, after: i64, limit: i64) -> AppResult<Vec<JobEvent>>;
     fn events_all_after(&self, job_id: &str, after: i64, limit: i64) -> AppResult<Vec<JobEvent>>;
     fn ansible_events_after(
@@ -1366,6 +1470,11 @@ impl Backend for SqliteBackend {
         jobs::store::insert_event(&conn, job_id, stream, line)
     }
 
+    fn insert_events(&self, job_id: &str, events: &[jobs::store::NewEvent<'_>]) -> AppResult<()> {
+        let conn = lock(&self.conn)?;
+        jobs::store::insert_events(&conn, job_id, events)
+    }
+
     fn events_after(&self, job_id: &str, after: i64, limit: i64) -> AppResult<Vec<JobEvent>> {
         let conn = lock(&self.conn)?;
         jobs::store::events_after(&conn, job_id, after, limit)
@@ -1674,12 +1783,12 @@ impl PostgresBackend {
 
     fn with_client<T, F, Fut>(&self, body: F) -> AppResult<T>
     where
-        F: FnOnce(deadpool_postgres::Client) -> Fut,
+        F: FnOnce(PgClient) -> Fut,
         Fut: std::future::Future<Output = AppResult<T>>,
     {
         self.run(async {
             let client = self.pool.get().await.map_err(pool_error)?;
-            body(client).await
+            body(PgClient(client)).await
         })
     }
 
@@ -2837,7 +2946,7 @@ impl Backend for PostgresBackend {
                 .collect::<AppResult<Vec<_>>>()?;
             for project in &mut projects {
                 project.team_ids =
-                    projects::store::postgres_project_team_ids(&client, &project.id).await?;
+                    projects::store::postgres_project_team_ids(client.inner(), &project.id).await?;
             }
             Ok(projects)
         })
@@ -2856,7 +2965,7 @@ impl Backend for PostgresBackend {
             };
             let mut project = projects::store::row_project(&row)?;
             project.team_ids =
-                projects::store::postgres_project_team_ids(&client, &project.id).await?;
+                projects::store::postgres_project_team_ids(client.inner(), &project.id).await?;
             Ok(Some(project))
         })
     }
@@ -2894,7 +3003,7 @@ impl Backend for PostgresBackend {
                 )
                 .await?;
             projects::store::postgres_write_project_teams(
-                &transaction,
+                transaction.inner(),
                 &project.id,
                 &project.team_ids,
             )
@@ -2959,8 +3068,12 @@ impl Backend for PostgresBackend {
     fn replace_project_teams(&self, project_id: &str, team_ids: &[String]) -> AppResult<()> {
         self.with_client(|mut client| async move {
             let transaction = client.transaction().await?;
-            projects::store::postgres_write_project_teams(&transaction, project_id, team_ids)
-                .await?;
+            projects::store::postgres_write_project_teams(
+                transaction.inner(),
+                project_id,
+                team_ids,
+            )
+            .await?;
             transaction.commit().await?;
             Ok(())
         })
@@ -3084,10 +3197,10 @@ impl Backend for PostgresBackend {
                 )
                 .await?;
             for source in sources {
-                inventories::store::postgres_insert_source(&transaction, source).await?;
+                inventories::store::postgres_insert_source(transaction.inner(), source).await?;
             }
             if refresh {
-                inventories::store::postgres_refresh_summary(&transaction, &item.id).await?;
+                inventories::store::postgres_refresh_summary(transaction.inner(), &item.id).await?;
             }
             transaction.commit().await?;
             Ok(())
@@ -3172,8 +3285,8 @@ impl Backend for PostgresBackend {
     ) -> AppResult<()> {
         self.with_client(|mut client| async move {
             let transaction = client.transaction().await?;
-            inventories::store::postgres_insert_source(&transaction, source).await?;
-            inventories::store::postgres_refresh_summary(&transaction, inventory_id).await?;
+            inventories::store::postgres_insert_source(transaction.inner(), source).await?;
+            inventories::store::postgres_refresh_summary(transaction.inner(), inventory_id).await?;
             transaction
                 .execute(
                     &store::sql::postgres(inventories::store::SET_INVENTORY_ADMIN_SAVED),
@@ -3220,7 +3333,7 @@ impl Backend for PostgresBackend {
             if changed == 0 {
                 return Err(ApiError::NotFound);
             }
-            inventories::store::postgres_refresh_summary(&transaction, &source.inventory_id)
+            inventories::store::postgres_refresh_summary(transaction.inner(), &source.inventory_id)
                 .await?;
             transaction
                 .execute(
@@ -3250,7 +3363,7 @@ impl Backend for PostgresBackend {
             if changed == 0 {
                 return Err(ApiError::NotFound);
             }
-            inventories::store::postgres_refresh_summary(&transaction, inventory_id).await?;
+            inventories::store::postgres_refresh_summary(transaction.inner(), inventory_id).await?;
             transaction
                 .execute(
                     &store::sql::postgres(inventories::store::SET_INVENTORY_ADMIN_SAVED),
@@ -3264,7 +3377,7 @@ impl Backend for PostgresBackend {
 
     fn refresh_inventory_summary(&self, inventory_id: &str) -> AppResult<()> {
         self.with_client(|client| async move {
-            inventories::store::postgres_refresh_summary(&client, inventory_id).await
+            inventories::store::postgres_refresh_summary(client.inner(), inventory_id).await
         })
     }
 
@@ -3292,7 +3405,7 @@ impl Backend for PostgresBackend {
                     )
                     .await?;
             }
-            inventories::store::postgres_refresh_summary(&transaction, inventory_id).await?;
+            inventories::store::postgres_refresh_summary(transaction.inner(), inventory_id).await?;
             transaction
                 .execute(
                     &store::sql::postgres(inventories::store::SET_INVENTORY_ADMIN_SAVED),
@@ -3710,7 +3823,7 @@ impl Backend for PostgresBackend {
                 )
                 .await?;
             projects::store::postgres_write_template_credentials(
-                &transaction,
+                transaction.inner(),
                 &item.id,
                 credential_ids,
             )
@@ -3752,7 +3865,7 @@ impl Backend for PostgresBackend {
                 return Err(ApiError::NotFound);
             }
             projects::store::postgres_write_template_credentials(
-                &transaction,
+                transaction.inner(),
                 &item.id,
                 credential_ids,
             )
@@ -4574,6 +4687,27 @@ impl Backend for PostgresBackend {
                     &[&job_id, &db::now(), &stream, &line],
                 )
                 .await?;
+            Ok(())
+        })
+    }
+
+    fn insert_events(&self, job_id: &str, events: &[jobs::store::NewEvent<'_>]) -> AppResult<()> {
+        if events.is_empty() {
+            return Ok(());
+        }
+        let ts = db::now();
+        self.with_client(|client| async move {
+            for chunk in events.chunks(jobs::store::EVENT_BATCH_ROWS) {
+                let sql = jobs::store::insert_events_sql(chunk.len());
+                let mut params: Vec<&(dyn ToSql + Sync)> = Vec::with_capacity(chunk.len() * 4);
+                for event in chunk {
+                    params.push(&job_id);
+                    params.push(&ts);
+                    params.push(&event.stream);
+                    params.push(&event.line);
+                }
+                client.execute(&store::sql::postgres(&sql), &params).await?;
+            }
             Ok(())
         })
     }
