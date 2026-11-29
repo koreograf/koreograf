@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -12,8 +12,8 @@ use crate::config::{DatabaseConfig, PostgresConfig, SslMode};
 use crate::db::{
     self, ApiToken, ApiTokenTimes, Credential, CredentialUsage, Delivery, Environment, Hook,
     Inventory, InventorySource, Job, JobActivity, JobEvent, JobQuery, Member, NewDelivery,
-    Organization, Project, Schedule, ServiceAccount, Session, Team, Template, TemplateGroup, User,
-    UserMembership, Workflow, WorkflowJob, WorkflowNodeRow,
+    Organization, Project, Schedule, ServiceAccount, Session, Team, Template, TemplateGroup,
+    TemplateGroupDraft, User, UserMembership, Workflow, WorkflowJob, WorkflowNodeRow,
 };
 use crate::error::{ApiError, AppResult};
 use crate::features::activity::{self as activity, Activity, ActivityQuery};
@@ -24,7 +24,9 @@ use crate::features::jobs;
 use crate::features::projects;
 use crate::features::schedules;
 use crate::features::workflows;
+use crate::http::require_name;
 use crate::store;
+use uuid::Uuid;
 
 pub(crate) trait Backend: Send + Sync {
     fn engine(&self) -> &'static str;
@@ -237,6 +239,11 @@ pub(crate) trait Backend: Send + Sync {
     fn insert_template_group(&self, item: &TemplateGroup) -> AppResult<()>;
     fn update_template_group(&self, item: &TemplateGroup) -> AppResult<()>;
     fn delete_template_group(&self, id: &str, team_id: &str) -> AppResult<()>;
+    fn replace_template_groups(
+        &self,
+        team_id: &str,
+        items: &[TemplateGroupDraft],
+    ) -> AppResult<Vec<TemplateGroup>>;
     fn list_hooks(&self, team_id: &str) -> AppResult<Vec<Hook>>;
     fn hook(&self, id: &str) -> AppResult<Option<Hook>>;
     fn insert_hook(&self, item: &Hook) -> AppResult<()>;
@@ -1131,6 +1138,18 @@ impl Backend for SqliteBackend {
     fn delete_template_group(&self, id: &str, team_id: &str) -> AppResult<()> {
         let conn = lock(&self.conn)?;
         projects::store::delete_template_group(&conn, id, team_id)
+    }
+
+    fn replace_template_groups(
+        &self,
+        team_id: &str,
+        items: &[TemplateGroupDraft],
+    ) -> AppResult<Vec<TemplateGroup>> {
+        let mut conn = lock(&self.conn)?;
+        let tx = conn.transaction()?;
+        let groups = projects::store::replace_template_groups(&tx, team_id, items)?;
+        tx.commit()?;
+        Ok(groups)
     }
 
     fn list_hooks(&self, team_id: &str) -> AppResult<Vec<Hook>> {
@@ -3633,6 +3652,99 @@ impl Backend for PostgresBackend {
                 return Err(ApiError::NotFound);
             }
             Ok(())
+        })
+    }
+
+    fn replace_template_groups(
+        &self,
+        team_id: &str,
+        items: &[TemplateGroupDraft],
+    ) -> AppResult<Vec<TemplateGroup>> {
+        self.with_client(|mut client| async move {
+            let transaction = client.transaction().await?;
+            let rows = transaction
+                .query(
+                    &store::sql::postgres(projects::store::LIST_TEMPLATE_GROUPS),
+                    &[&team_id],
+                )
+                .await?;
+            let existing: Vec<TemplateGroup> = rows
+                .iter()
+                .map(projects::store::row_template_group)
+                .collect::<AppResult<_>>()?;
+            let existing_ids: HashSet<&str> =
+                existing.iter().map(|group| group.id.as_str()).collect();
+            let mut names = HashSet::new();
+            for item in items {
+                if !names.insert(require_name(&item.name)?) {
+                    return Err(ApiError::bad("that_name_is_already_used_in_this_team"));
+                }
+            }
+            let keep: HashSet<&str> = items
+                .iter()
+                .filter_map(|item| item.id.as_deref())
+                .filter(|id| existing_ids.contains(*id))
+                .collect();
+            for group in &existing {
+                if !keep.contains(group.id.as_str()) {
+                    transaction
+                        .execute(
+                            &store::sql::postgres(projects::store::DELETE_TEMPLATE_GROUP),
+                            &[&group.id, &team_id],
+                        )
+                        .await?;
+                }
+            }
+            for (index, item) in items.iter().enumerate() {
+                if let Some(id) = item.id.as_deref() {
+                    if existing_ids.contains(id) {
+                        let temp = format!("__koreograf_tmp_{index}_{}", Uuid::new_v4());
+                        transaction
+                            .execute(
+                                &store::sql::postgres(projects::store::UPDATE_TEMPLATE_GROUP),
+                                &[&id, &team_id, &temp, &0],
+                            )
+                            .await?;
+                    }
+                }
+            }
+            let mut position = 0i32;
+            for item in items {
+                let name = require_name(&item.name)?;
+                match item.id.as_deref() {
+                    Some(id) if existing_ids.contains(id) => {
+                        transaction
+                            .execute(
+                                &store::sql::postgres(projects::store::UPDATE_TEMPLATE_GROUP),
+                                &[&id, &team_id, &name, &position],
+                            )
+                            .await?;
+                    }
+                    Some(_) => continue,
+                    None => {
+                        let id = Uuid::new_v4().to_string();
+                        transaction
+                            .execute(
+                                &store::sql::postgres(projects::store::INSERT_TEMPLATE_GROUP),
+                                &[&id, &team_id, &name, &position],
+                            )
+                            .await?;
+                    }
+                }
+                position += 1;
+            }
+            let rows = transaction
+                .query(
+                    &store::sql::postgres(projects::store::LIST_TEMPLATE_GROUPS),
+                    &[&team_id],
+                )
+                .await?;
+            let groups = rows
+                .iter()
+                .map(projects::store::row_template_group)
+                .collect::<AppResult<Vec<_>>>()?;
+            transaction.commit().await?;
+            Ok(groups)
         })
     }
 

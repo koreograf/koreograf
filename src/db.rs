@@ -1027,6 +1027,12 @@ pub struct TemplateGroup {
     pub position: i64,
 }
 
+#[derive(Clone, Debug)]
+pub struct TemplateGroupDraft {
+    pub id: Option<String>,
+    pub name: String,
+}
+
 /// Every promptable field, in the order the template form and API responses
 /// use. Forks, diff, the project, the entry path, and the execution
 /// environment stay unprompted.

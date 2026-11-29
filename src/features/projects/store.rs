@@ -1,7 +1,11 @@
-use rusqlite::{params, Connection};
+use std::collections::HashSet;
 
-use crate::db::{Project, Template, TemplateGroup};
+use rusqlite::{params, Connection};
+use uuid::Uuid;
+
+use crate::db::{Project, Template, TemplateGroup, TemplateGroupDraft};
 use crate::error::{ApiError, AppResult};
+use crate::http::require_name;
 use crate::store::sql::{self, SqlRow};
 
 pub(crate) const INSERT_PROJECT: &str = "INSERT INTO projects (
@@ -480,6 +484,65 @@ pub(crate) fn delete_template_group(c: &Connection, id: &str, team_id: &str) -> 
         return Err(ApiError::NotFound);
     }
     Ok(())
+}
+
+pub(crate) fn replace_template_groups(
+    c: &Connection,
+    team_id: &str,
+    items: &[TemplateGroupDraft],
+) -> AppResult<Vec<TemplateGroup>> {
+    let existing = list_template_groups(c, team_id)?;
+    let existing_ids: HashSet<String> = existing.iter().map(|group| group.id.clone()).collect();
+    let mut names = HashSet::new();
+    for item in items {
+        if !names.insert(require_name(&item.name)?) {
+            return Err(ApiError::bad("that_name_is_already_used_in_this_team"));
+        }
+    }
+    let keep: HashSet<&str> = items
+        .iter()
+        .filter_map(|item| item.id.as_deref())
+        .filter(|id| existing_ids.contains(*id))
+        .collect();
+    for group in &existing {
+        if !keep.contains(group.id.as_str()) {
+            delete_template_group(c, &group.id, team_id)?;
+        }
+    }
+    for (index, item) in items.iter().enumerate() {
+        if let Some(id) = item.id.as_deref() {
+            if existing_ids.contains(id) {
+                let temp = format!("__koreograf_tmp_{index}_{}", Uuid::new_v4());
+                c.execute(UPDATE_TEMPLATE_GROUP, params![id, team_id, temp, 0])?;
+            }
+        }
+    }
+    let mut position = 0i64;
+    for item in items {
+        let name = require_name(&item.name)?;
+        match item.id.as_deref() {
+            Some(id) if existing_ids.contains(id) => {
+                c.execute(
+                    UPDATE_TEMPLATE_GROUP,
+                    params![id, team_id, name, position as i32],
+                )?;
+            }
+            Some(_) => continue,
+            None => {
+                insert_template_group(
+                    c,
+                    &TemplateGroup {
+                        id: Uuid::new_v4().to_string(),
+                        team_id: team_id.to_string(),
+                        name,
+                        position,
+                    },
+                )?;
+            }
+        }
+        position += 1;
+    }
+    list_template_groups(c, team_id)
 }
 
 pub(crate) fn row_template_group<R: SqlRow>(row: &R) -> AppResult<TemplateGroup> {

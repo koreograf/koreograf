@@ -454,9 +454,27 @@ async function pageTemplates() {
   await openTemplateDialog(item, request.tab);
 }
 
+export function templateGroupPayload(rows) {
+  const groups = [];
+  for (const row of rows) {
+    const name = row.name.trim();
+    if (!name) continue;
+    groups.push(row.id ? { id: row.id, name } : { name });
+  }
+  return { groups };
+}
+
+export async function submitTemplateGroups(rows, send, reload) {
+  try {
+    await send("PUT", "/api/v1/template-groups", templateGroupPayload(rows));
+  } catch (error) {
+    await reload().catch(() => null);
+    throw error;
+  }
+}
+
 async function openTemplateGroupsDialog(groups) {
   let rows = groups.map((group) => ({ id: group.id, name: group.name }));
-  const deleted = [];
   const dialog = openDialog({
     id: "template-groups-dialog",
     title: t("template_groups"),
@@ -472,18 +490,11 @@ async function openTemplateGroupsDialog(groups) {
       </div>`,
     submit: t("save_groups"),
     onSubmit: async ({ close }) => {
-      for (const [position, row] of rows.entries()) {
-        const name = row.name.trim();
-        if (!name) continue;
-        if (row.id === null) {
-          await api("POST", "/api/v1/template-groups", { name, position });
-        } else {
-          await api("PUT", `/api/v1/template-groups/${encodeURIComponent(row.id)}`, { name, position });
-        }
-      }
-      for (const id of deleted) {
-        await api("DELETE", `/api/v1/template-groups/${encodeURIComponent(id)}`);
-      }
+      await submitTemplateGroups(rows, api, async () => {
+        const fresh = await api("GET", "/api/v1/template-groups");
+        rows = fresh.map((group) => ({ id: group.id, name: group.name }));
+        drawRows();
+      });
       close();
       await route();
     },
@@ -520,7 +531,6 @@ async function openTemplateGroupsDialog(groups) {
         const index = Number(button.dataset.groupDelete);
         const row = rows[index];
         if (!(await confirmDialog({ title: t("delete"), body: t("delete_this_template_group", { name: row.name }), confirmLabel: t("delete"), danger: true }))) return;
-        if (row.id !== null) deleted.push(row.id);
         rows.splice(index, 1);
         drawRows();
       });
