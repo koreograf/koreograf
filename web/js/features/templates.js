@@ -347,7 +347,7 @@ async function pageTemplates() {
       <div class="template-group-head">
         <button class="btn ghost template-group-toggle" type="button" data-group-toggle="${esc(section.id)}" aria-expanded="${isCollapsed ? "false" : "true"}" aria-controls="template-group-${esc(section.id)}">
           <span class="template-group-chevron" aria-hidden="true">▾</span>
-          <span>${esc(label)}</span>
+          <span class="template-group-name">${esc(label)}</span>
           <span class="small muted template-group-count">${count}</span>
         </button>
       </div>
@@ -633,7 +633,7 @@ async function openTemplateDialog(existing, initialTab = "") {
     <div class="form-section">
       <h2>${h("template_groups")}</h2>
       <p class="small muted">${h("template_groups_hint")}</p>
-      <label class="field"><span>${h("template_group")}</span><select class="fit" name="group_id"${readOnly ? " disabled" : ""}>${groupChoices}</select></label>
+      <label class="field"><span>${h("template_group")}</span><select class="group-select" name="group_id"${readOnly ? " disabled" : ""}>${groupChoices}</select></label>
     </div>
     <div class="form-section">
       <h2>${h("prompt_fields")}</h2>

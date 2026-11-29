@@ -11,6 +11,31 @@ async function noHorizontalScroll(page) {
   ).toBe(true);
 }
 
+async function expectNoOverflow(locator, message) {
+  await expect.poll(
+    () => locator.evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
+    { message },
+  ).toBe(true);
+}
+
+async function expectInside(container, locator, message) {
+  await expect.poll(async () => {
+    const [outer, inner] = await Promise.all([container.boundingBox(), locator.boundingBox()]);
+    if (!outer || !inner) return false;
+    return inner.x >= outer.x - 1 && inner.x + inner.width <= outer.x + outer.width + 1;
+  }, { message: `${message} stays inside its container` }).toBe(true);
+}
+
+async function expectInsideViewport(page, locator, message) {
+  await expect.poll(async () => {
+    const [box, width] = await Promise.all([
+      locator.boundingBox(),
+      page.evaluate(() => window.innerWidth),
+    ]);
+    return box !== null && box.x >= -1 && box.x + box.width <= width + 1;
+  }, { message: `${message} stays inside the viewport` }).toBe(true);
+}
+
 async function signInEnglish(page) {
   await page.goto("/");
   await expect(page.getByRole("button", { name: "Sprache" })).toBeVisible();
@@ -134,5 +159,65 @@ test("groups templates into collapsible sections with a group filter", async ({ 
 
   await page.locator("#template-group-filter").selectOption({ label: "Ungrouped" });
   await expect(page.getByRole("link", { name: templateName, exact: true })).toHaveCount(0);
+  await noHorizontalScroll(page);
+});
+
+test("keeps a long unspaced group name inside the phone header and form", async ({ page }) => {
+  test.setTimeout(60000);
+  const suffix = `${test.info().project.name}-${Date.now()}`.replace(/\s+/g, "-");
+  const longGroup = `${suffix}-${"G".repeat(120)}`.slice(0, 120);
+  const templateName = `Long group shell ${suffix}`;
+
+  await signInEnglish(page);
+  const headers = await teamHeaders(page);
+  const groupResponse = await post(page.request, "/api/v1/template-groups", {
+    headers,
+    data: { name: longGroup },
+  });
+  expect(groupResponse.status()).toBe(201);
+  const group = await groupResponse.json();
+  const created = await post(page.request, "/api/v1/templates", {
+    headers,
+    data: {
+      name: templateName,
+      tool: "shell",
+      entrypoint: "",
+      spec: { script: "true" },
+      no_environment: true,
+      group_id: group.id,
+    },
+  });
+  expect(created.status()).toBe(201);
+
+  await page.goto("/#/templates");
+  await expect(page.getByRole("heading", { level: 1, name: "Templates" })).toBeVisible();
+
+  const longSection = section(page, longGroup);
+  const toggle = longSection.getByRole("button", {
+    name: new RegExp(`^${escapeRegex(longGroup)}`),
+  });
+  await expect(toggle).toBeVisible();
+  await expectNoOverflow(toggle, "the group header overflows");
+  await expectInsideViewport(page, toggle, "the group header");
+  expect(await toggle.evaluate((element) => getComputedStyle(element).textAlign)).toBe("left");
+  const count = toggle.locator(".template-group-count");
+  await expect(count).toBeVisible();
+  await expectInside(toggle, count, "the group count");
+  await expectInsideViewport(page, count, "the group count");
+  await noHorizontalScroll(page);
+
+  await page.getByRole("link", { name: templateName, exact: true }).click();
+  const templateDialog = page.getByRole("dialog");
+  await expect(templateDialog.getByRole("heading", { name: "Edit template" })).toBeVisible();
+  const dialogBody = templateDialog.locator(".dialog-body");
+  const groupSelect = templateDialog.locator('select[name="group_id"]');
+  await expect(groupSelect).toHaveValue(group.id);
+  await expectNoOverflow(dialogBody, "the template form scrolls sideways");
+  await expectInside(dialogBody, groupSelect, "the group select");
+  await expectInsideViewport(page, groupSelect, "the group select");
+  await expectInsideViewport(page, templateDialog.locator('input[name="name"]'), "the name field");
+  for (const tab of await templateDialog.locator(".dialog-tab").all()) {
+    await expectInsideViewport(page, tab, "a template form tab");
+  }
   await noHorizontalScroll(page);
 });
