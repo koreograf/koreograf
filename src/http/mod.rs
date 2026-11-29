@@ -544,26 +544,65 @@ pub fn gate(state: &Shared, user: &AuthUser, team_id: &str, min: Role) -> AppRes
 
 pub fn require_name(name: &str) -> AppResult<String> {
     let name = name.trim();
-    if name.is_empty() || name.chars().count() > 120 {
+    if name.chars().count() > 120 || !name.chars().any(is_visible_character) {
         return Err(ApiError::bad("name_is_missing_or_too_long"));
     }
-    if name.chars().any(char::is_control) || has_bidi_control(name) {
+    if name.chars().any(is_invisible_character) {
         return Err(ApiError::bad("the_name_has_invalid_characters"));
     }
     Ok(name.to_string())
 }
 
-fn has_bidi_control(value: &str) -> bool {
-    value.chars().any(|ch| {
-        matches!(
+fn is_visible_character(ch: char) -> bool {
+    !ch.is_whitespace() && !is_invisible_character(ch) && !is_default_ignorable(ch)
+}
+
+fn is_default_ignorable(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{034f}'
+            | '\u{17b4}'
+            | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{fff0}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
+}
+
+fn is_invisible_character(ch: char) -> bool {
+    ch.is_control()
+        || is_bidi_control(ch)
+        || matches!(
             ch,
-            '\u{061c}'
-                | '\u{200e}'
-                | '\u{200f}'
-                | '\u{202a}'..='\u{202e}'
-                | '\u{2066}'..='\u{2069}'
+            '\u{00ad}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200d}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{feff}'
+                | '\u{ffa0}'
         )
-    })
+}
+
+fn is_bidi_control(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061c}'
+            | '\u{200e}'
+            | '\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+    )
+}
+
+fn has_bidi_control(value: &str) -> bool {
+    value.chars().any(is_bidi_control)
 }
 
 /// A static INI body with a broken line is rejected before it is stored.
@@ -724,6 +763,101 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("name_is_missing_or_too_long"));
+    }
+
+    #[test]
+    fn names_reject_invisible_format_characters() {
+        for mark in [
+            '\u{00ad}', '\u{115f}', '\u{1160}', '\u{180e}', '\u{200b}', '\u{200c}', '\u{200d}',
+            '\u{2060}', '\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}', '\u{2065}', '\u{206a}',
+            '\u{206f}', '\u{2800}', '\u{3164}', '\u{feff}', '\u{ffa0}',
+        ] {
+            let name = format!("team{mark}name");
+            assert!(require_name(&name)
+                .unwrap_err()
+                .to_string()
+                .contains("the_name_has_invalid_characters"));
+            let only = mark.to_string();
+            assert!(require_name(&only)
+                .unwrap_err()
+                .to_string()
+                .contains("name_is_missing_or_too_long"));
+            let repeated = mark.to_string().repeat(5);
+            assert!(require_name(&repeated)
+                .unwrap_err()
+                .to_string()
+                .contains("name_is_missing_or_too_long"));
+        }
+    }
+
+    #[test]
+    fn names_need_a_visible_character() {
+        for mark in [
+            '\u{034f}',
+            '\u{17b4}',
+            '\u{17b5}',
+            '\u{180b}',
+            '\u{180d}',
+            '\u{1bca0}',
+            '\u{1d173}',
+            '\u{fe00}',
+            '\u{fe0f}',
+            '\u{fff9}',
+            '\u{2065}',
+            '\u{e0001}',
+            '\u{e0020}',
+            '\u{e0041}',
+            '\u{e0100}',
+        ] {
+            let only = mark.to_string();
+            assert!(require_name(&only)
+                .unwrap_err()
+                .to_string()
+                .contains("name_is_missing_or_too_long"));
+            let repeated = mark.to_string().repeat(4);
+            assert!(require_name(&repeated)
+                .unwrap_err()
+                .to_string()
+                .contains("name_is_missing_or_too_long"));
+            let padded = format!(" \u{feff} {only}\t");
+            assert!(require_name(&padded)
+                .unwrap_err()
+                .to_string()
+                .contains("name_is_missing_or_too_long"));
+        }
+    }
+
+    #[test]
+    fn names_keep_visible_text_and_emoji() {
+        for name in [
+            "plain name",
+            "Café résumé",
+            "日本語のチーム",
+            "🚀",
+            "❤\u{fe0f}",
+            "👍🏽",
+            "🇩🇪",
+            "🏴\u{e0067}\u{e0062}\u{e007f}",
+            "1\u{fe0f}\u{20e3}",
+            "team-1_a.b",
+        ] {
+            assert_eq!(require_name(name).unwrap(), name);
+        }
+    }
+
+    #[test]
+    fn names_reject_emoji_zwj_sequences() {
+        let family = "👨\u{200d}👩\u{200d}👧";
+        assert!(require_name(family)
+            .unwrap_err()
+            .to_string()
+            .contains("the_name_has_invalid_characters"));
+    }
+
+    #[test]
+    fn descriptions_keep_invisible_characters() {
+        assert_eq!(require_description("a\u{200b}b").unwrap(), "a\u{200b}b");
+        assert_eq!(require_description("\u{200b}").unwrap(), "\u{200b}");
     }
 
     #[test]

@@ -129,6 +129,127 @@ async fn names_are_trimmed_and_bounded_by_characters() {
 }
 
 #[tokio::test]
+async fn names_reject_invisible_characters() {
+    let app = TestApp::boot(
+        "invisible-names",
+        Options {
+            mcp: false,
+            ..Options::default()
+        },
+    );
+    let (cookie, _) = app.sign_in().await;
+    let marks = [
+        '\u{00ad}', '\u{115f}', '\u{1160}', '\u{180e}', '\u{200b}', '\u{200c}', '\u{200d}',
+        '\u{2060}', '\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}', '\u{2800}', '\u{3164}',
+        '\u{feff}', '\u{ffa0}',
+    ];
+    for mark in marks {
+        let (status, body) = app
+            .call(
+                "POST",
+                "/api/teams",
+                Some(&cookie),
+                None,
+                Some(json!({ "name": format!("Team{mark}Name"), "description": "" })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{mark:?} {body}");
+        assert_eq!(body["error"], "the_name_has_invalid_characters", "{mark:?}");
+        let only = mark.to_string().repeat(4);
+        let (status, body) = app
+            .call(
+                "POST",
+                "/api/teams",
+                Some(&cookie),
+                None,
+                Some(json!({ "name": only, "description": "" })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{mark:?} {body}");
+        assert_eq!(body["error"], "name_is_missing_or_too_long", "{mark:?}");
+    }
+    let (status, created) = app
+        .call(
+            "POST",
+            "/api/teams",
+            Some(&cookie),
+            None,
+            Some(json!({ "name": "Team 🚀 Café résumé", "description": "" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().expect("team id");
+    for mark in [
+        '\u{034f}',
+        '\u{17b4}',
+        '\u{180b}',
+        '\u{1d173}',
+        '\u{fe0f}',
+        '\u{fff9}',
+        '\u{e0020}',
+        '\u{e0041}',
+        '\u{e0100}',
+    ] {
+        let only = mark.to_string().repeat(3);
+        let (status, body) = app
+            .call(
+                "POST",
+                "/api/teams",
+                Some(&cookie),
+                None,
+                Some(json!({ "name": only, "description": "" })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{mark:?} {body}");
+        assert_eq!(body["error"], "name_is_missing_or_too_long", "{mark:?}");
+    }
+    let (status, body) = app
+        .call(
+            "PUT",
+            &format!("/api/teams/{id}"),
+            Some(&cookie),
+            None,
+            Some(json!({ "name": "\u{fe0f}\u{e0020}", "description": "" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "name_is_missing_or_too_long");
+    let (status, body) = app
+        .call(
+            "PUT",
+            &format!("/api/teams/{id}"),
+            Some(&cookie),
+            None,
+            Some(json!({ "name": "\u{200b}\u{200b}", "description": "" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "name_is_missing_or_too_long");
+    let (status, body) = app
+        .call(
+            "PUT",
+            &format!("/api/teams/{id}"),
+            Some(&cookie),
+            None,
+            Some(json!({ "name": "Renamed\u{200b}", "description": "" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "the_name_has_invalid_characters");
+    let (status, body) = app
+        .call(
+            "PUT",
+            &format!("/api/teams/{id}"),
+            Some(&cookie),
+            None,
+            Some(json!({ "name": "Renamed", "description": "a\u{200b}b" })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["description"], "a\u{200b}b");
+}
+
+#[tokio::test]
 async fn a_disabled_account_gets_the_generic_sign_in_failure() {
     let app = TestApp::boot(
         "disabled-signin",
