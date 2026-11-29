@@ -9,7 +9,7 @@ import { t } from "../core/i18n.js";
 import { registerRedirect, registerRoute } from "../core/router.js";
 
 export function credentialUsageNames(item) {
-  return (item.usages || []).map((usage) => usage.project_name || `${usage.inventory_name} / ${usage.source_name}`).join(", ");
+  return (item.usages || []).map((usage) => usage.project_name || usage.template_name || `${usage.inventory_name} / ${usage.source_name}`).join(", ");
 }
 
 export function credentialMatches(item, needle) {

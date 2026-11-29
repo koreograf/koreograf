@@ -1293,6 +1293,8 @@ pub struct CredentialUsage {
     pub source_name: Option<String>,
     pub project_id: Option<String>,
     pub project_name: Option<String>,
+    pub template_id: Option<String>,
+    pub template_name: Option<String>,
 }
 
 pub fn environment_visible(item: &Environment, team: &Team) -> bool {

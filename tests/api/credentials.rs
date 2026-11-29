@@ -941,3 +941,125 @@ async fn launch_overrides_follow_the_tool_credential_kinds() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+async fn a_credential_used_by_a_template_is_refused(harness: &TestApp) {
+    let app = harness.app.clone();
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().unwrap().to_string();
+
+    let (status, credential, _) = call(
+        &app,
+        "POST",
+        "/api/credentials",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Template SSH",
+            "kind": "ssh",
+            "secret": {"username": "deploy", "password": "ssh-only-pass"}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{credential}");
+    let credential_id = credential["id"].as_str().unwrap().to_string();
+
+    let (status, template, _) = call(
+        &app,
+        "POST",
+        "/api/templates",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Credential template",
+            "tool": "ansible",
+            "entrypoint": "site.yml",
+            "credential_ids": [credential_id]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{template}");
+    let template_id = template["id"].as_str().unwrap().to_string();
+
+    let (status, stored, _) = call(
+        &app,
+        "GET",
+        &format!("/api/credentials/{credential_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{stored}");
+    assert!(stored["usages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|usage| usage["template_id"] == template_id
+            && usage["template_name"] == "Credential template"));
+
+    let (status, refused, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/credentials/{credential_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "credential_is_in_use");
+    assert!(refused["vars"]["names"]
+        .as_str()
+        .unwrap_or("")
+        .contains("Credential template"));
+
+    let (status, saved, _) = call(
+        &app,
+        "PUT",
+        &format!("/api/templates/{template_id}"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Credential template",
+            "tool": "ansible",
+            "entrypoint": "site.yml",
+            "credential_ids": []
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert!(saved["credential_ids"].as_array().unwrap().is_empty());
+
+    let (status, _, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/credentials/{credential_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_credential_in_use_by_a_template_cannot_be_deleted() {
+    let harness = TestApp::boot("credential-template-use", Options::default());
+    a_credential_used_by_a_template_is_refused(&harness).await;
+    drop(harness);
+    if let Some(harness) =
+        TestApp::boot_postgres("credential-template-use-pg", Options::default()).await
+    {
+        a_credential_used_by_a_template_is_refused(&harness).await;
+    }
+}

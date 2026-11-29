@@ -333,14 +333,19 @@ pub(crate) async fn delete_workflow(
 ) -> AppResult<Response> {
     let team = team_header(&headers)?;
     gate(&state, &user, &team, Role::Operator)?;
-    let name = {
-        let db = state.store();
-        db.workflow(&id)?
-            .filter(|item| item.team_id == team)
-            .map(|item| item.name)
-            .unwrap_or_default()
-    };
     let db = state.store();
+    let name = db
+        .workflow(&id)?
+        .filter(|item| item.team_id == team)
+        .map(|item| item.name)
+        .unwrap_or_default();
+    let names = db.hooks_using_workflow(&id, &team)?;
+    if !names.is_empty() {
+        return Err(ApiError::conflict_vars(
+            "workflow_is_in_use",
+            [("names", names.join(", "))],
+        ));
+    }
     db.delete_workflow(&id, &team)?;
     if !name.is_empty() {
         activity::note(

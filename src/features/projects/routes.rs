@@ -559,14 +559,20 @@ pub async fn delete_template(
 ) -> AppResult<Response> {
     let team = team_header(&headers)?;
     gate(&state, &user, &team, Role::Operator)?;
-    let name = {
-        let db = state.store();
-        db.template(&id)?
-            .filter(|template| template.team_id == team)
-            .map(|template| template.name)
-            .unwrap_or_default()
-    };
     let db = state.store();
+    let name = db
+        .template(&id)?
+        .filter(|template| template.team_id == team)
+        .map(|template| template.name)
+        .unwrap_or_default();
+    let mut names = db.workflows_using_template(&id, &team)?;
+    names.extend(db.hooks_using_template(&id, &team)?);
+    if !names.is_empty() {
+        return Err(ApiError::conflict_vars(
+            "template_is_in_use",
+            [("names", names.join(", "))],
+        ));
+    }
     db.delete_template(&id, &team)?;
     if !name.is_empty() {
         activity::note(
