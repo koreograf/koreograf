@@ -554,7 +554,22 @@ pub fn require_name(name: &str) -> AppResult<String> {
 }
 
 fn is_visible_character(ch: char) -> bool {
-    !ch.is_whitespace() && !is_invisible_character(ch)
+    !ch.is_whitespace() && !is_invisible_character(ch) && !is_default_ignorable(ch)
+}
+
+fn is_default_ignorable(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{034f}'
+            | '\u{17b4}'
+            | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{fff0}'..='\u{fffb}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
 }
 
 fn is_invisible_character(ch: char) -> bool {
@@ -567,7 +582,7 @@ fn is_invisible_character(ch: char) -> bool {
                 | '\u{1160}'
                 | '\u{180e}'
                 | '\u{200b}'..='\u{200d}'
-                | '\u{2060}'..='\u{2064}'
+                | '\u{2060}'..='\u{206f}'
                 | '\u{2800}'
                 | '\u{3164}'
                 | '\u{feff}'
@@ -754,8 +769,8 @@ mod tests {
     fn names_reject_invisible_format_characters() {
         for mark in [
             '\u{00ad}', '\u{115f}', '\u{1160}', '\u{180e}', '\u{200b}', '\u{200c}', '\u{200d}',
-            '\u{2060}', '\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}', '\u{2800}', '\u{3164}',
-            '\u{feff}', '\u{ffa0}',
+            '\u{2060}', '\u{2061}', '\u{2062}', '\u{2063}', '\u{2064}', '\u{2065}', '\u{206a}',
+            '\u{206f}', '\u{2800}', '\u{3164}', '\u{feff}', '\u{ffa0}',
         ] {
             let name = format!("team{mark}name");
             assert!(require_name(&name)
@@ -776,6 +791,43 @@ mod tests {
     }
 
     #[test]
+    fn names_need_a_visible_character() {
+        for mark in [
+            '\u{034f}',
+            '\u{17b4}',
+            '\u{17b5}',
+            '\u{180b}',
+            '\u{180d}',
+            '\u{1bca0}',
+            '\u{1d173}',
+            '\u{fe00}',
+            '\u{fe0f}',
+            '\u{fff9}',
+            '\u{2065}',
+            '\u{e0001}',
+            '\u{e0020}',
+            '\u{e0041}',
+            '\u{e0100}',
+        ] {
+            let only = mark.to_string();
+            assert!(require_name(&only)
+                .unwrap_err()
+                .to_string()
+                .contains("name_is_missing_or_too_long"));
+            let repeated = mark.to_string().repeat(4);
+            assert!(require_name(&repeated)
+                .unwrap_err()
+                .to_string()
+                .contains("name_is_missing_or_too_long"));
+            let padded = format!(" \u{feff} {only}\t");
+            assert!(require_name(&padded)
+                .unwrap_err()
+                .to_string()
+                .contains("name_is_missing_or_too_long"));
+        }
+    }
+
+    #[test]
     fn names_keep_visible_text_and_emoji() {
         for name in [
             "plain name",
@@ -785,6 +837,7 @@ mod tests {
             "❤\u{fe0f}",
             "👍🏽",
             "🇩🇪",
+            "🏴\u{e0067}\u{e0062}\u{e007f}",
             "1\u{fe0f}\u{20e3}",
             "team-1_a.b",
         ] {
