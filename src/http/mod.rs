@@ -212,6 +212,13 @@ async fn read_only_guard(State(state): State<Shared>, request: Request, next: Ne
     }
 }
 
+fn public_routes() -> Router<Shared> {
+    Router::new().route(
+        "/hooks/{id}/{token}",
+        post(crate::features::workflows::ingest),
+    )
+}
+
 fn guarded_api_routes(state: Shared) -> Router<Shared> {
     api_routes()
         .layer(axum::middleware::from_fn_with_state(
@@ -278,10 +285,7 @@ pub fn router(state: Shared) -> Router {
         .route("/i18n/en.json", get(catalog_en))
         .route("/", get(index))
         .route("/{*path}", any(asset))
-        .route(
-            "/hooks/{id}/{token}",
-            post(crate::features::workflows::ingest),
-        )
+        .merge(public_routes())
         .merge(api_prefixes(guarded_api_routes(state.clone())));
     if state.cfg.mcp {
         app = app.merge(mcp_router(state.clone()));

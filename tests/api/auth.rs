@@ -1452,21 +1452,19 @@ async fn read_only_api_tokens_cannot_write() {
     assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
     assert_eq!(denied["error"], "token_is_read_only");
 
-    let (status, denied) =
-        call_bearer(&app, "GET", "/api/admin/backup", &read_secret, None, None).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
-    assert_eq!(denied["error"], "token_is_read_only");
-    let (status, denied) = call_bearer(
-        &app,
-        "GET",
-        "/api/runner/preflight",
-        &read_secret,
-        None,
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
-    assert_eq!(denied["error"], "token_is_read_only");
+    for suffix in crate::route_table::protected_read_paths() {
+        let (status, denied) = call_bearer(
+            &app,
+            "GET",
+            &format!("/api{suffix}"),
+            &read_secret,
+            None,
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{suffix}: {denied}");
+        assert_eq!(denied["error"], "token_is_read_only", "{suffix}");
+    }
 
     let (status, denied) = call_bearer(
         &app,

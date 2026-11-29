@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use tokio::runtime::Runtime;
 
 use crate::common::{call_bearer_team, call_raw_headers, Options, TestApp};
-use crate::route_table::{Route, ROUTES};
+use crate::route_table::{protected_read_paths, Route, ROUTES};
 
 const HOST: &str = "example.test";
 const PUBLIC_HOOK_ROUTE: &str = "/hooks/{id}/{token}";
@@ -219,6 +219,25 @@ fn a_read_token_changes_no_state_on_any_route_or_method() {
     assert_eq!(status, StatusCode::CREATED, "{token}");
     let secret = token["secret"].as_str().expect("token secret").to_string();
 
+    for suffix in protected_read_paths() {
+        assert!(
+            ROUTES
+                .iter()
+                .any(|route| route.path.ends_with(suffix.as_str())),
+            "protected read {suffix} is missing from ROUTES"
+        );
+        let (status, reply) = rt.block_on(call_bearer_team(
+            &app.app,
+            "GET",
+            &format!("/api{suffix}"),
+            &secret,
+            None,
+            None,
+        ));
+        assert_eq!(status, StatusCode::FORBIDDEN, "{suffix}: {reply}");
+        assert_eq!(error_key(&reply), "token_is_read_only", "{suffix}");
+    }
+
     let mut runner = TestRunner::new(config(3));
     let app_ref = &app;
     let team_ref = &team;
@@ -349,11 +368,50 @@ fn a_disabled_account_is_refused_on_every_route() {
     ));
     assert_eq!(status, StatusCode::OK, "{disabled}");
 
+    let (status, service) = rt.block_on(app.call(
+        "POST",
+        "/api/service-accounts",
+        Some(&admin),
+        None,
+        Some(json!({
+            "username": "prop-disabled-service",
+            "display_name": "Prop disabled service",
+            "teams": [{"team_id": team, "role": "owner"}]
+        })),
+    ));
+    assert_eq!(status, StatusCode::CREATED, "{service}");
+    let service_id = service["id"].as_str().expect("service id").to_string();
+    let (status, service_token) = rt.block_on(app.call(
+        "POST",
+        &format!("/api/service-accounts/{service_id}/tokens"),
+        Some(&admin),
+        None,
+        Some(json!({"name": "prop-disabled-service", "scope": "read"})),
+    ));
+    assert_eq!(status, StatusCode::CREATED, "{service_token}");
+    let service_secret = service_token["secret"]
+        .as_str()
+        .expect("service token secret")
+        .to_string();
+    let (status, service_disabled) = rt.block_on(app.call(
+        "PUT",
+        &format!("/api/users/{service_id}"),
+        Some(&admin),
+        None,
+        Some(json!({
+            "display_name": "Prop disabled service",
+            "is_admin": false,
+            "disabled": true
+        })),
+    ));
+    assert_eq!(status, StatusCode::OK, "{service_disabled}");
+
     let mut runner = TestRunner::new(config(2));
     let app_ref = &app;
     let team_ref = &team;
     let session_ref = &session;
     let secret_ref = &secret;
+    let service_secret_ref = &service_secret;
     runner
         .run(&json_value(), |body| {
             for route in ROUTES {
@@ -396,6 +454,29 @@ fn a_disabled_account_is_refused_on_every_route() {
                     status,
                     StatusCode::UNAUTHORIZED,
                     "{} {} accepted a disabled token: {}",
+                    route.method,
+                    route.path,
+                    reply
+                );
+                prop_assert_eq!(
+                    error_key(&reply),
+                    "sign_in_is_required",
+                    "{} {}",
+                    route.method,
+                    route.path
+                );
+                let (status, reply) = rt.block_on(call_bearer_team(
+                    &app_ref.app,
+                    route.method,
+                    &target,
+                    service_secret_ref,
+                    Some(team_ref),
+                    write_method(route.method).then(|| body.clone()),
+                ));
+                prop_assert_eq!(
+                    status,
+                    StatusCode::UNAUTHORIZED,
+                    "{} {} accepted a disabled service account token: {}",
                     route.method,
                     route.path,
                     reply
