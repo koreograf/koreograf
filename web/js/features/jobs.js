@@ -1217,6 +1217,10 @@ export function exitCodeFromEvents(events) {
   return code;
 }
 
+export function logGapText(count) {
+  return t("log_gap", { count: Number(count) || 0 });
+}
+
 function showJobExitCode(code) {
   if (code === null || code === undefined) return;
   const box = document.querySelector("#job-exit-code");
@@ -1254,7 +1258,7 @@ export function appendLog(row) {
   const line = document.createElement("div");
   if (row.stream === "gap") {
     line.className = "system";
-    line.textContent = t("log_gap", { count: Number(row.line) || 0 });
+    line.textContent = logGapText(row.line);
     line.koreografRaw = line.textContent;
     log.appendChild(line);
     if (state.query) {
