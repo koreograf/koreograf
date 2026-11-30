@@ -1287,13 +1287,14 @@ async fn prepare_and_run(state: &Shared, job_id: &str) -> Result<(), RunnerError
         &inventory_rel,
         &extra_file,
     );
-    if let Some((dir, visible)) = fact_cache_target(&template, &cache, container_mode.is_some())? {
-        fs::create_dir_all(&dir).map_err(|e| RunnerError::filesystem(e.to_string()))?;
+    let fact_cache = fact_cache_target(&template, &cache, container_mode.is_some())?;
+    if let Some((dir, visible)) = &fact_cache {
+        fs::create_dir_all(dir).map_err(|e| RunnerError::filesystem(e.to_string()))?;
         if let Some(parent) = dir.parent() {
             set_private(parent)?;
         }
-        set_private(&dir)?;
-        env.push(("KOREOGRAF_FACT_CACHE".into(), visible));
+        set_private(dir)?;
+        env.push(("KOREOGRAF_FACT_CACHE".into(), visible.clone()));
     }
     let tofu_state = if template.tool == "opentofu" {
         let state = tofu_state_dir(&cache, &template.id)?;
@@ -1409,6 +1410,9 @@ async fn prepare_and_run(state: &Shared, job_id: &str) -> Result<(), RunnerError
                     timeout_secs: settings.job_timeout_secs,
                     output_lines: settings.job_output_lines,
                     tofu_state: tofu_state.as_deref(),
+                    fact_cache: fact_cache
+                        .as_ref()
+                        .map(|(dir, guest)| (dir.as_path(), guest.as_str())),
                     template_id: &template.id,
                     tofu_scrub: tofu_scrub.clone(),
                 },
@@ -3165,6 +3169,8 @@ struct ContainerRun<'a> {
     output_lines: u64,
     /// Host directory for this template only. Absent for every other tool.
     tofu_state: Option<&'a Path>,
+    /// Host directory and guest path for the Ansible fact cache.
+    fact_cache: Option<(&'a Path, &'a str)>,
     template_id: &'a str,
     /// Work and data directories to scrub from OpenTofu events.
     tofu_scrub: Option<Vec<String>>,
@@ -3175,6 +3181,7 @@ fn container_mounts(
     work: &Path,
     cache: &Path,
     tofu_state: Option<&Path>,
+    fact_cache: Option<(&Path, &str)>,
     template_id: &str,
 ) -> Vec<(String, String, bool)> {
     let mut mounts = vec![
@@ -3202,6 +3209,9 @@ fn container_mounts(
             format!("/cache/tofu-state/{template_id}"),
             false,
         ));
+    }
+    if let Some((dir, guest)) = fact_cache {
+        mounts.push((dir.display().to_string(), guest.to_string(), false));
     }
     mounts
 }
@@ -3576,6 +3586,7 @@ async fn run_container(
         timeout_secs,
         output_lines,
         tofu_state,
+        fact_cache,
         template_id,
         tofu_scrub,
     } = run;
@@ -3584,7 +3595,7 @@ async fn run_container(
     let name = format!("koreograf-{}", &job_id[..8]);
     // `--env-file` is read by the client in this process.
     // Mount sources are paths the daemon can see.
-    let mut mounts = container_mounts(stage, work, cache, tofu_state, template_id);
+    let mut mounts = container_mounts(stage, work, cache, tofu_state, fact_cache, template_id);
     let owner = directory_user(work)?;
     let rootless = runtime_is_rootless(bin).await?;
     let user = container_run_user(&owner, rootless);
@@ -6365,7 +6376,7 @@ exit 0
         let cache = Path::new("/data/cache/team-a");
         let stage = Path::new("/data/jobs/job/project");
         let work = Path::new("/data/jobs/job");
-        let ansible = container_mounts(stage, work, cache, None, "tpl-1");
+        let ansible = container_mounts(stage, work, cache, None, None, "tpl-1");
         assert!(ansible
             .iter()
             .all(|(_, guest, _)| guest != "/cache/tofu-state"));
@@ -6373,7 +6384,7 @@ exit 0
             .iter()
             .all(|(_, guest, _)| !guest.starts_with("/cache/tofu-state")));
         let state = cache.join("tofu-state").join("tpl-1");
-        let tofu = container_mounts(stage, work, cache, Some(&state), "tpl-1");
+        let tofu = container_mounts(stage, work, cache, Some(&state), None, "tpl-1");
         let mounted: Vec<_> = tofu
             .iter()
             .filter(|(_, guest, _)| guest.starts_with("/cache/tofu-state"))
@@ -6381,6 +6392,34 @@ exit 0
         assert_eq!(mounted.len(), 1);
         assert_eq!(mounted[0].0, state.display().to_string());
         assert_eq!(mounted[0].1, "/cache/tofu-state/tpl-1");
+        assert!(!mounted[0].2);
+    }
+
+    #[test]
+    fn container_mounts_the_fact_cache_only_when_the_job_has_one() {
+        let cache = Path::new("/data/cache/team-a");
+        let stage = Path::new("/data/jobs/job/project");
+        let work = Path::new("/data/jobs/job");
+        let plain = container_mounts(stage, work, cache, None, None, "tpl-1");
+        assert!(plain
+            .iter()
+            .all(|(_, guest, _)| !guest.starts_with("/cache/facts")));
+        let facts = cache.join("facts").join("inventory-x");
+        let cached = container_mounts(
+            stage,
+            work,
+            cache,
+            None,
+            Some((&facts, "/cache/facts/inventory-x")),
+            "tpl-1",
+        );
+        let mounted: Vec<_> = cached
+            .iter()
+            .filter(|(_, guest, _)| guest.starts_with("/cache/facts"))
+            .collect();
+        assert_eq!(mounted.len(), 1);
+        assert_eq!(mounted[0].0, facts.display().to_string());
+        assert_eq!(mounted[0].1, "/cache/facts/inventory-x");
         assert!(!mounted[0].2);
     }
 
@@ -6788,6 +6827,7 @@ exit 0
             timeout_secs: 30,
             output_lines: 8_000,
             tofu_state: None,
+            fact_cache: None,
             template_id: "tpl",
             tofu_scrub: None,
         };
