@@ -1267,6 +1267,7 @@ struct NbHost {
     name: String,
     ansible_host: Option<String>,
     netbox_id: Option<i64>,
+    is_virtual: bool,
     groups: Vec<String>,
     group_keys: Vec<(String, String)>,
     vars: BTreeMap<String, Value>,
@@ -1856,6 +1857,7 @@ fn host_from_json(
         name,
         ansible_host: primary_ip(value),
         netbox_id: value.get("id").and_then(Value::as_i64),
+        is_virtual,
         groups,
         group_keys,
         vars,
@@ -2007,6 +2009,14 @@ fn address_host(value: Option<&Value>) -> HostAddress {
     }
 }
 
+fn netbox_type(is_virtual: bool) -> &'static str {
+    if is_virtual {
+        "virtual_machine"
+    } else {
+        "device"
+    }
+}
+
 fn render_ini(hosts: &[NbHost]) -> String {
     let mut out = String::from("[all]\n");
     for host in hosts {
@@ -2016,7 +2026,10 @@ fn render_ini(hosts: &[NbHost]) -> String {
             out.push_str(address);
         }
         if let Some(id) = host.netbox_id {
-            out.push_str(&format!(" netbox_id={id}"));
+            out.push_str(&format!(
+                " netbox_id={id} netbox_type={}",
+                netbox_type(host.is_virtual)
+            ));
         }
         out.push('\n');
     }
@@ -2051,6 +2064,10 @@ fn render_yaml(hosts: &[NbHost]) -> String {
         }
         if let Some(id) = host.netbox_id {
             vars.insert("netbox_id".into(), Value::Number(id.into()));
+            vars.insert(
+                "netbox_type".into(),
+                Value::String(netbox_type(host.is_virtual).into()),
+            );
         }
         write_yaml_vars(&mut out, 6, &vars, &host.vars, false);
     }

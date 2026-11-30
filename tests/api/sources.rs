@@ -533,7 +533,11 @@ async fn netbox_endpoints_return_the_documented_shape() {
             "groups": [{"name": "sites_berlin", "host_count": 1}],
             "sample_host": {
                 "name": "web-1",
-                "vars": {"ansible_host": "10.0.0.8", "netbox_id": "1"},
+                "vars": {
+                    "ansible_host": "10.0.0.8",
+                    "netbox_id": "1",
+                    "netbox_type": "device"
+                },
             },
             "collisions": [],
             "dropped_vars": [],
@@ -556,8 +560,9 @@ async fn netbox_endpoints_return_the_documented_shape() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
-    let body =
-        "[all]\nweb-1 ansible_host=10.0.0.8 netbox_id=1\n\n[sites_berlin]\nweb-1\n".to_string();
+    let body = "[all]\nweb-1 ansible_host=10.0.0.8 netbox_id=1 netbox_type=device\n\n\
+[sites_berlin]\nweb-1\n"
+        .to_string();
     let source = json!({
         "validate_certs": true,
         "group_by": ["sites"],
@@ -591,11 +596,98 @@ async fn netbox_endpoints_return_the_documented_shape() {
             vec![host(
                 "web-1",
                 json!(["all", "sites_berlin"]),
-                json!({"ansible_host": "10.0.0.8", "netbox_id": "1"}),
+                json!({
+                    "ansible_host": "10.0.0.8",
+                    "netbox_id": "1",
+                    "netbox_type": "device"
+                }),
             )],
             1,
         )
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn netbox_virtual_machines_link_to_their_own_page() {
+    let harness = TestApp::boot("sources-netbox-vm-link", Options::default());
+    let app = harness.app.clone();
+    let (cookie, team) = admin(&app).await;
+    let (endpoint, _) = netbox_mock().await;
+
+    let (status, credential, _) = call(
+        &app,
+        "POST",
+        "/api/v1/credentials",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "NetBox VM link",
+            "kind": "netbox",
+            "secret": {"token": "secret-token", "url": endpoint},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{credential}");
+    let credential_id = credential["id"]
+        .as_str()
+        .expect("credential id")
+        .to_string();
+
+    let (status, created, _) = call(
+        &app,
+        "POST",
+        "/api/v1/inventories/netbox",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "NetBox VM link",
+            "credential_id": credential_id,
+            "group_by": ["sites"],
+            "virtual_machines": true,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let inventory_id = created["id"].as_str().expect("inventory id");
+
+    let (status, device, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/inventories/{inventory_id}/hosts/web-1"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{device}");
+    assert_eq!(device["netbox_id"], "1");
+    assert_eq!(device["netbox_url"], format!("{endpoint}/dcim/devices/1/"));
+    assert!(device["vars"]
+        .as_array()
+        .expect("host vars")
+        .iter()
+        .any(|item| item["name"] == "netbox_type" && item["value"] == "device"));
+
+    let (status, machine, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/inventories/{inventory_id}/hosts/vm-1"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{machine}");
+    assert_eq!(machine["netbox_id"], "1");
+    assert_eq!(
+        machine["netbox_url"],
+        format!("{endpoint}/virtualization/virtual-machines/1/")
+    );
+    assert!(machine["vars"]
+        .as_array()
+        .expect("host vars")
+        .iter()
+        .any(|item| item["name"] == "netbox_type" && item["value"] == "virtual_machine"));
 }
 
 #[cfg(feature = "test-helpers")]

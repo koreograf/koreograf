@@ -271,7 +271,7 @@ group_by:
   - is_virtual
 ```
 
-`netbox_id` is the numeric id from the endpoint that returned the host. A device and a virtual machine can share the same number. `group_by` with `is_virtual` adds the groups `is_virtual_true` and `is_virtual_false`. It does not change `netbox_id`.
+`netbox_id` is the numeric id from the endpoint that returned the host. A device and a virtual machine can share the same number. The sync also stores `netbox_type` as `device` or `virtual_machine`, so the host page links to the right NetBox page. A host from an older sync has no `netbox_url` until the next sync. `group_by` with `is_virtual` adds the groups `is_virtual_true` and `is_virtual_false`. It does not change `netbox_id`.
 
 A group name contains only letters, digits, and underscores. A `-` or `.` in a NetBox slug becomes `_`. Repeated underscores collapse into one, and underscores at either end are removed. The tag `prod-fake` is the group `tags_prod_fake`, and the site `lab.west` is the group `sites_lab_west`; with `group_names_raw` they are `prod_fake` and `lab_west`. The host name keeps `-` and `.`. An inventory synced before this change receives the new group names on the next sync.
 

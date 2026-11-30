@@ -191,6 +191,20 @@ pub async fn netbox_mock() -> (String, std::sync::Arc<std::sync::atomic::AtomicU
             }),
         )
         .route(
+            "/api/virtualization/virtual-machines/",
+            axum::routing::get(|| async {
+                axum::Json(json!({
+                    "next": null,
+                    "results": [{
+                        "id": 1,
+                        "name": "vm-1",
+                        "primary_ip4": {"address": "10.1.0.4/24"},
+                        "site": {"slug": "berlin"}
+                    }]
+                }))
+            }),
+        )
+        .route(
             "/api/status/",
             axum::routing::get(move || {
                 let count = status_count.clone();
