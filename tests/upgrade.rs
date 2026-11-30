@@ -16,6 +16,7 @@ const ALPHA15: &str = "alpha15";
 /// The schema version the released `0.1.0-alpha.15` image wrote.
 const ALPHA15_SCHEMA_VERSION: u32 = 10;
 const PREVIOUS_SCHEMA_VERSION: u32 = 17;
+const CURRENT_SCHEMA_VERSION: u32 = 19;
 
 fn previous_migrations(backend: &str) -> Vec<String> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -899,7 +900,7 @@ fn the_previous_release_sqlite_database_upgrades_to_the_invariants() {
         let version: u32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("schema version");
-        assert_eq!(version, PREVIOUS_SCHEMA_VERSION + 1);
+        assert_eq!(version, CURRENT_SCHEMA_VERSION);
         let job: String = conn
             .query_row(
                 "SELECT name FROM jobs WHERE id = 'previous-job'",
@@ -970,7 +971,7 @@ async fn the_previous_release_postgres_database_upgrades_to_the_invariants() {
         .await
         .expect("schema version")
         .get(0);
-    assert_eq!(version, (PREVIOUS_SCHEMA_VERSION + 1).to_string());
+    assert_eq!(version, CURRENT_SCHEMA_VERSION.to_string());
     let job: String = client
         .query_one("SELECT name FROM jobs WHERE id = 'previous-job'", &[])
         .await

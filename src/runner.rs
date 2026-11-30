@@ -1287,6 +1287,15 @@ async fn prepare_and_run(state: &Shared, job_id: &str) -> Result<(), RunnerError
         &inventory_rel,
         &extra_file,
     );
+    let fact_cache = fact_cache_target(&template, &cache, container_mode.is_some())?;
+    if let Some((dir, visible)) = &fact_cache {
+        fs::create_dir_all(dir).map_err(|e| RunnerError::filesystem(e.to_string()))?;
+        if let Some(parent) = dir.parent() {
+            set_private(parent)?;
+        }
+        set_private(dir)?;
+        env.push(("KOREOGRAF_FACT_CACHE".into(), visible.clone()));
+    }
     let tofu_state = if template.tool == "opentofu" {
         let state = tofu_state_dir(&cache, &template.id)?;
         fs::create_dir_all(&state).map_err(|e| RunnerError::filesystem(e.to_string()))?;
@@ -1401,6 +1410,9 @@ async fn prepare_and_run(state: &Shared, job_id: &str) -> Result<(), RunnerError
                     timeout_secs: settings.job_timeout_secs,
                     output_lines: settings.job_output_lines,
                     tofu_state: tofu_state.as_deref(),
+                    fact_cache: fact_cache
+                        .as_ref()
+                        .map(|(dir, guest)| (dir.as_path(), guest.as_str())),
                     template_id: &template.id,
                     tofu_scrub: tofu_scrub.clone(),
                 },
@@ -1597,6 +1609,35 @@ fn tofu_state_dir(cache: &Path, template_id: &str) -> Result<PathBuf, RunnerErro
         ));
     }
     Ok(cache.join("tofu-state").join(template_id))
+}
+
+pub(crate) fn fact_cache_dir(cache: &Path, inventory_id: &str) -> Result<PathBuf, RunnerError> {
+    if !safe_cache_key(inventory_id) {
+        return Err(RunnerError::spec(
+            "The inventory id cannot be used as an Ansible fact cache directory.",
+        ));
+    }
+    Ok(cache.join("facts").join(inventory_id))
+}
+
+fn fact_cache_target(
+    template: &Template,
+    cache: &Path,
+    container: bool,
+) -> Result<Option<(PathBuf, String)>, RunnerError> {
+    if template.tool != "ansible" || !template.fact_cache {
+        return Ok(None);
+    }
+    let Some(inventory_id) = template.inventory_id.as_deref().filter(|id| !id.is_empty()) else {
+        return Ok(None);
+    };
+    let dir = fact_cache_dir(cache, inventory_id)?;
+    let visible = if container {
+        format!("/cache/facts/{inventory_id}")
+    } else {
+        dir.display().to_string()
+    };
+    Ok(Some((dir, visible)))
 }
 
 fn set_private(path: &Path) -> Result<(), RunnerError> {
@@ -3128,6 +3169,8 @@ struct ContainerRun<'a> {
     output_lines: u64,
     /// Host directory for this template only. Absent for every other tool.
     tofu_state: Option<&'a Path>,
+    /// Host directory and guest path for the Ansible fact cache.
+    fact_cache: Option<(&'a Path, &'a str)>,
     template_id: &'a str,
     /// Work and data directories to scrub from OpenTofu events.
     tofu_scrub: Option<Vec<String>>,
@@ -3138,6 +3181,7 @@ fn container_mounts(
     work: &Path,
     cache: &Path,
     tofu_state: Option<&Path>,
+    fact_cache: Option<(&Path, &str)>,
     template_id: &str,
 ) -> Vec<(String, String, bool)> {
     let mut mounts = vec![
@@ -3165,6 +3209,9 @@ fn container_mounts(
             format!("/cache/tofu-state/{template_id}"),
             false,
         ));
+    }
+    if let Some((dir, guest)) = fact_cache {
+        mounts.push((dir.display().to_string(), guest.to_string(), false));
     }
     mounts
 }
@@ -3539,6 +3586,7 @@ async fn run_container(
         timeout_secs,
         output_lines,
         tofu_state,
+        fact_cache,
         template_id,
         tofu_scrub,
     } = run;
@@ -3547,7 +3595,7 @@ async fn run_container(
     let name = format!("koreograf-{}", &job_id[..8]);
     // `--env-file` is read by the client in this process.
     // Mount sources are paths the daemon can see.
-    let mut mounts = container_mounts(stage, work, cache, tofu_state, template_id);
+    let mut mounts = container_mounts(stage, work, cache, tofu_state, fact_cache, template_id);
     let owner = directory_user(work)?;
     let rootless = runtime_is_rootless(bin).await?;
     let user = container_run_user(&owner, rootless);
@@ -4412,7 +4460,37 @@ mod tests {
             prompt_on_launch: false,
             prompt_fields: "[]".into(),
             group_id: None,
+            fact_cache: false,
         }
+    }
+
+    #[test]
+    fn the_fact_cache_target_is_off_unless_asked_and_stays_in_one_team_and_inventory() {
+        let mut template = environment_template(None, false);
+        template.tool = "ansible".into();
+        template.inventory_id = Some("inventory-x".into());
+        let team_a = Path::new("/data/cache/team-a");
+        let team_b = Path::new("/data/cache/team-b");
+        assert_eq!(fact_cache_target(&template, team_a, false).unwrap(), None);
+        template.fact_cache = true;
+        let target = fact_cache_target(&template, team_a, false)
+            .unwrap()
+            .expect("fact cache");
+        assert_eq!(target.0, team_a.join("facts/inventory-x"));
+        assert_eq!(target.1, target.0.display().to_string());
+        let container = fact_cache_target(&template, team_a, true)
+            .unwrap()
+            .expect("fact cache");
+        assert_eq!(container.1, "/cache/facts/inventory-x");
+        assert_ne!(
+            fact_cache_target(&template, team_a, false).unwrap(),
+            fact_cache_target(&template, team_b, false).unwrap()
+        );
+        template.inventory_id = None;
+        assert_eq!(fact_cache_target(&template, team_a, false).unwrap(), None);
+        template.inventory_id = Some("inventory-x".into());
+        template.tool = "shell".into();
+        assert_eq!(fact_cache_target(&template, team_a, false).unwrap(), None);
     }
 
     #[test]
@@ -6298,7 +6376,7 @@ exit 0
         let cache = Path::new("/data/cache/team-a");
         let stage = Path::new("/data/jobs/job/project");
         let work = Path::new("/data/jobs/job");
-        let ansible = container_mounts(stage, work, cache, None, "tpl-1");
+        let ansible = container_mounts(stage, work, cache, None, None, "tpl-1");
         assert!(ansible
             .iter()
             .all(|(_, guest, _)| guest != "/cache/tofu-state"));
@@ -6306,7 +6384,7 @@ exit 0
             .iter()
             .all(|(_, guest, _)| !guest.starts_with("/cache/tofu-state")));
         let state = cache.join("tofu-state").join("tpl-1");
-        let tofu = container_mounts(stage, work, cache, Some(&state), "tpl-1");
+        let tofu = container_mounts(stage, work, cache, Some(&state), None, "tpl-1");
         let mounted: Vec<_> = tofu
             .iter()
             .filter(|(_, guest, _)| guest.starts_with("/cache/tofu-state"))
@@ -6314,6 +6392,34 @@ exit 0
         assert_eq!(mounted.len(), 1);
         assert_eq!(mounted[0].0, state.display().to_string());
         assert_eq!(mounted[0].1, "/cache/tofu-state/tpl-1");
+        assert!(!mounted[0].2);
+    }
+
+    #[test]
+    fn container_mounts_the_fact_cache_only_when_the_job_has_one() {
+        let cache = Path::new("/data/cache/team-a");
+        let stage = Path::new("/data/jobs/job/project");
+        let work = Path::new("/data/jobs/job");
+        let plain = container_mounts(stage, work, cache, None, None, "tpl-1");
+        assert!(plain
+            .iter()
+            .all(|(_, guest, _)| !guest.starts_with("/cache/facts")));
+        let facts = cache.join("facts").join("inventory-x");
+        let cached = container_mounts(
+            stage,
+            work,
+            cache,
+            None,
+            Some((&facts, "/cache/facts/inventory-x")),
+            "tpl-1",
+        );
+        let mounted: Vec<_> = cached
+            .iter()
+            .filter(|(_, guest, _)| guest.starts_with("/cache/facts"))
+            .collect();
+        assert_eq!(mounted.len(), 1);
+        assert_eq!(mounted[0].0, facts.display().to_string());
+        assert_eq!(mounted[0].1, "/cache/facts/inventory-x");
         assert!(!mounted[0].2);
     }
 
@@ -6721,6 +6827,7 @@ exit 0
             timeout_secs: 30,
             output_lines: 8_000,
             tofu_state: None,
+            fact_cache: None,
             template_id: "tpl",
             tofu_scrub: None,
         };
@@ -6926,6 +7033,148 @@ exit 0
         assert!(!text.contains("Starte:"), "{text}");
         assert!(!text.contains("Shell-Skript"), "{text}");
         assert!(!text.contains("Unbekanntes Werkzeug"), "{text}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn the_wrapper_configures_the_fact_cache_only_when_the_job_asks_for_it() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-fact-cache-{nanos}"));
+        let bin = root.join("bin");
+        let project = root.join("project");
+        let work = root.join("work");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        write_executable(
+            &bin.join("ansible-playbook"),
+            r#"#!/bin/sh
+printf 'PLUGIN=%s\n' "${ANSIBLE_CACHE_PLUGIN:-}"
+printf 'CONNECTION=%s\n' "${ANSIBLE_CACHE_PLUGIN_CONNECTION:-}"
+printf 'TIMEOUT=%s\n' "${ANSIBLE_CACHE_PLUGIN_TIMEOUT:-}"
+printf 'GATHERING=%s\n' "${ANSIBLE_GATHERING:-}"
+"#,
+        );
+        let run = |cache: Option<&Path>| {
+            let mut cmd = test_ansible_command(&root, &work, &project, &[]);
+            if let Some(cache) = cache {
+                cmd.env("KOREOGRAF_FACT_CACHE", cache);
+            }
+            cmd.output().expect("wrapper")
+        };
+        let plain = run(None);
+        let plain_text = String::from_utf8_lossy(&plain.stdout);
+        assert!(plain.status.success(), "{plain_text}");
+        assert!(plain_text.contains("PLUGIN=\n"), "{plain_text}");
+        assert!(plain_text.contains("CONNECTION=\n"), "{plain_text}");
+        assert!(plain_text.contains("GATHERING=\n"), "{plain_text}");
+
+        let cache = root.join("facts");
+        let cached = run(Some(&cache));
+        let cached_text = String::from_utf8_lossy(&cached.stdout);
+        assert!(cached.status.success(), "{cached_text}");
+        assert!(cached_text.contains("PLUGIN=jsonfile\n"), "{cached_text}");
+        assert!(
+            cached_text.contains(&format!("CONNECTION={}\n", cache.display())),
+            "{cached_text}"
+        );
+        assert!(cached_text.contains("TIMEOUT=86400\n"), "{cached_text}");
+        assert!(cached_text.contains("GATHERING=smart\n"), "{cached_text}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_fact_cache_serves_the_first_server_outside_the_limit() {
+        if !ansible_available("ansible-playbook") {
+            return;
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-fact-run-{nanos}"));
+        let bin = root.join("bin");
+        let project = root.join("project");
+        let work = root.join("work");
+        let cache = root.join("facts");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::write(
+            work.join("hosts"),
+            "[servers]\nserver ansible_connection=local\n\n[agents]\nagent ansible_connection=local\n",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("gather.yml"),
+            "- hosts: all\n  gather_facts: true\n",
+        )
+        .unwrap();
+        std::fs::write(
+            project.join("assert.yml"),
+            "\
+- hosts: all
+  gather_facts: true
+  tasks:
+    - ansible.builtin.assert:
+        that:
+          - (hostvars[groups['servers'][0]].ansible_facts.default_ipv4.address | length) > 0
+",
+        )
+        .unwrap();
+        std::fs::write(work.join("extra.yml"), "{}\n").unwrap();
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let run = |entry: &str, limit: &str, cache: Option<&Path>| {
+            let mut cmd = std::process::Command::new("sh");
+            cmd.arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/wrapper.sh"))
+                .env_clear()
+                .current_dir(&work)
+                .env("PATH", &path)
+                .env("HOME", &work)
+                .env("KOREOGRAF_TOOL", "ansible")
+                .env("KOREOGRAF_WORK", &work)
+                .env("KOREOGRAF_PROJECT", &project)
+                .env("KOREOGRAF_COLLECTIONS", root.join("collections"))
+                .env("KOREOGRAF_ROLES", root.join("roles"))
+                .env("KOREOGRAF_TOFU", root.join("tofu"))
+                .env("KOREOGRAF_INVENTORY", work.join("hosts"))
+                .env("KOREOGRAF_ENTRYPOINT", entry)
+                .env("KOREOGRAF_EXTRA", work.join("extra.yml"))
+                .env("KOREOGRAF_LIMIT", limit)
+                .env("ANSIBLE_DEPRECATION_WARNINGS", "false");
+            if let Some(cache) = cache {
+                cmd.env("KOREOGRAF_FACT_CACHE", cache);
+            }
+            cmd.output().expect("wrapper")
+        };
+
+        let gathered = run("gather.yml", "servers", Some(&cache));
+        assert!(
+            gathered.status.success(),
+            "stdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&gathered.stdout),
+            String::from_utf8_lossy(&gathered.stderr)
+        );
+        let cached = run("assert.yml", "agents", Some(&cache));
+        assert!(
+            cached.status.success(),
+            "stdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&cached.stdout),
+            String::from_utf8_lossy(&cached.stderr)
+        );
+        let plain = run("assert.yml", "agents", None);
+        assert!(
+            !plain.status.success(),
+            "without the cache the server has no facts for the agent"
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -635,7 +635,7 @@ async function openTemplateDialog(existing, initialTab = "") {
   const item = existing || {
     name: "", description: "", tool: "ansible", project_id: "", inventory_id: "",
     credential_id: "", credential_ids: [], environment_id: "", entrypoint: "", extra_vars: {}, spec: {},
-    prompt_fields: [], group_id: null,
+    prompt_fields: [], group_id: null, fact_cache: false,
   };
   const environmentsForTool = (tool) => environmentsFor(environments, tool);
   const environmentDefault = (tool) => runner[`default_environment_${tool}`] || "";
@@ -705,6 +705,8 @@ async function openTemplateDialog(existing, initialTab = "") {
     <div class="form-section" id="ansible-options"${item.tool === "ansible" ? "" : " hidden"}>
       <h2>Ansible</h2>
       ${ansibleFields(spec)}
+      <label class="field check"><span>${h("ansible_fact_cache")}</span><input name="fact_cache" type="checkbox"${item.fact_cache ? " checked" : ""}${readOnly ? " disabled" : ""}></label>
+      <p class="small muted">${h("ansible_fact_cache_hint")}</p>
       <p class="small muted">${h("check_starts_ansible_playbook_with_check_tags_skipped")}</p>
     </div>
     <div class="form-section" id="tofu-options"${item.tool === "opentofu" ? "" : " hidden"}>
@@ -768,6 +770,7 @@ async function openTemplateDialog(existing, initialTab = "") {
             ? []
             : normalizePromptFields(form.tool.value, selectedPromptFields(form)),
           group_id: form.group_id.value || null,
+          fact_cache: form.tool.value === "ansible" && form.fact_cache.checked,
         };
         if (editing) await api("PUT", `/api/v1/templates/${encodeURIComponent(item.id)}`, body);
         else await api("POST", "/api/v1/templates", body);

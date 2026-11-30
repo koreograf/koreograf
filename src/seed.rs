@@ -656,6 +656,7 @@ fn insert_template<S: SeedStore + ?Sized>(store: &S, item: DemoTemplate<'_>) -> 
         prompt_on_launch: false,
         prompt_fields: "[]".into(),
         group_id: None,
+        fact_cache: false,
     })?;
     Ok(id)
 }

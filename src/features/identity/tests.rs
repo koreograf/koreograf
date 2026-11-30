@@ -170,6 +170,7 @@ mod auth_tests {
             prompt_on_launch: false,
             prompt_fields: "[]".into(),
             group_id: None,
+            fact_cache: false,
         }
     }
 

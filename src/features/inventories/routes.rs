@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -2336,6 +2337,16 @@ pub async fn delete_inventory(
         ));
     }
     db.delete_inventory(&id, &team)?;
+    let cache = state.cfg.data_dir.join("cache").join(&team);
+    if let Ok(dir) = runner::fact_cache_dir(&cache, &id) {
+        match fs::remove_dir_all(&dir) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                tracing::warn!(inventory = %id, error = %err, "fact cache removal");
+            }
+        }
+    }
     if !name.is_empty() {
         activity::note(
             &state,

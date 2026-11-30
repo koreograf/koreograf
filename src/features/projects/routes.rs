@@ -333,6 +333,8 @@ pub struct TemplateBody {
     prompt_fields: Vec<String>,
     #[serde(default, deserialize_with = "deserialize_present")]
     group_id: Option<Option<String>>,
+    #[serde(default)]
+    fact_cache: bool,
 }
 
 fn deserialize_present<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
@@ -411,6 +413,7 @@ pub(super) struct TemplateResponse {
     prompt_on_launch: bool,
     prompt_fields: Vec<String>,
     group_id: Option<String>,
+    fact_cache: bool,
 }
 
 impl TemplateResponse {
@@ -444,6 +447,7 @@ impl TemplateResponse {
             prompt_on_launch: template.prompt_on_launch,
             prompt_fields: template.prompt_fields(),
             group_id: template.group_id.clone(),
+            fact_cache: template.fact_cache,
         }
     }
 }
@@ -879,6 +883,7 @@ fn build_template(
             prompt_fields: serde_json::to_string(&prompt_fields)
                 .unwrap_or_else(|_| "[]".to_string()),
             group_id,
+            fact_cache: body.fact_cache,
         },
         credential_ids,
     ))
