@@ -200,6 +200,7 @@ async fn templates_return_the_documented_shape() {
         "prompt_on_launch": true,
         "prompt_fields": ["credentials"],
         "group_id": null,
+        "fact_cache": false,
     });
     assert_eq!(created, expected);
 

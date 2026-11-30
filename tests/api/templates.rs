@@ -92,6 +92,48 @@ async fn an_empty_template_entry_path_is_rejected_and_marked_in_the_form() {
     .await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
     assert_eq!(created["entrypoint"], "site.yml");
+    assert_eq!(created["fact_cache"], false);
+    let id = created["id"].as_str().unwrap();
+    let (status, fetched, _) = call(
+        &app,
+        "GET",
+        &format!("/api/templates/{id}"),
+        Some(&cookie),
+        Some(team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{fetched}");
+    assert_eq!(fetched["fact_cache"], false);
+
+    let (status, cached, _) = call(
+        &app,
+        "POST",
+        "/api/templates",
+        Some(&cookie),
+        Some(team),
+        Some(json!({
+            "name": "Cached site",
+            "tool": "ansible",
+            "entrypoint": "site.yml",
+            "fact_cache": true,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{cached}");
+    assert_eq!(cached["fact_cache"], true);
+    let cached_id = cached["id"].as_str().unwrap();
+    let (status, fetched, _) = call(
+        &app,
+        "GET",
+        &format!("/api/templates/{cached_id}"),
+        Some(&cookie),
+        Some(team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{fetched}");
+    assert_eq!(fetched["fact_cache"], true);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

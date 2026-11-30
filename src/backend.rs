@@ -3893,6 +3893,7 @@ impl Backend for PostgresBackend {
                         &(item.prompt_on_launch as i32),
                         &item.prompt_fields,
                         &item.group_id,
+                        &(item.fact_cache as i32),
                     ],
                 )
                 .await?;
@@ -3932,6 +3933,7 @@ impl Backend for PostgresBackend {
                         &(item.prompt_on_launch as i32),
                         &item.prompt_fields,
                         &item.group_id,
+                        &(item.fact_cache as i32),
                     ],
                 )
                 .await?;

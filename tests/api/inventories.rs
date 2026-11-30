@@ -3364,3 +3364,66 @@ async fn a_static_inventory_over_the_size_limit_is_rejected() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_an_inventory_removes_only_its_fact_cache() {
+    let harness = TestApp::boot("fact-cache-delete", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().unwrap().to_string();
+
+    let mut ids = Vec::new();
+    for name in ["First cache", "Second cache"] {
+        let (status, created, _) = call(
+            &app,
+            "POST",
+            "/api/inventories",
+            Some(&cookie),
+            Some(&team),
+            Some(json!({"name": name, "body": "[web]\nweb-01\n"})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        ids.push(created["id"].as_str().unwrap().to_string());
+    }
+
+    let first = dir.join("cache").join(&team).join("facts").join(&ids[0]);
+    let second = dir.join("cache").join(&team).join("facts").join(&ids[1]);
+    let other_team = dir
+        .join("cache")
+        .join("another-team")
+        .join("facts")
+        .join(&ids[0]);
+    for path in [&first, &second, &other_team] {
+        std::fs::create_dir_all(path).unwrap();
+        std::fs::write(path.join("server"), "facts").unwrap();
+    }
+
+    let (status, deleted, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/inventories/{}", ids[0]),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{deleted}");
+    assert!(!first.exists());
+    assert!(second.join("server").is_file());
+    assert!(other_team.join("server").is_file());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

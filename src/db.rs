@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::error::{ApiError, AppResult};
 
-pub(crate) const SCHEMA_VERSION: u32 = 18;
+pub(crate) const SCHEMA_VERSION: u32 = 19;
 const BASELINE_VERSION: u32 = 1;
 
 /// A session row moves its last-seen time at most once per interval, so a
@@ -135,6 +135,11 @@ pub(crate) const SQLITE_MIGRATIONS: &[Migration] = &[
         name: "0018_state_invariants",
         sql: include_str!("../migrations/sqlite/0018_state_invariants.sql"),
     },
+    Migration {
+        version: 19,
+        name: "0019_template_fact_cache",
+        sql: include_str!("../migrations/sqlite/0019_template_fact_cache.sql"),
+    },
 ];
 
 pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -227,6 +232,11 @@ pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 18,
         name: "0018_state_invariants",
         sql: include_str!("../migrations/postgres/0018_state_invariants.sql"),
+    },
+    Migration {
+        version: 19,
+        name: "0019_template_fact_cache",
+        sql: include_str!("../migrations/postgres/0019_template_fact_cache.sql"),
     },
 ];
 
@@ -642,6 +652,8 @@ pub struct Template {
     /// JSON list of the fields the launch dialog may replace for this template.
     pub prompt_fields: String,
     pub group_id: Option<String>,
+    /// True when Ansible keeps facts in the team and inventory cache.
+    pub fact_cache: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1369,6 +1381,8 @@ mod tests {
             .unwrap();
         conn.execute("ALTER TABLE templates DROP COLUMN group_id", [])
             .unwrap();
+        conn.execute("ALTER TABLE templates DROP COLUMN fact_cache", [])
+            .unwrap();
         conn.pragma_update(None, "user_version", 11).unwrap();
         conn.execute("PRAGMA foreign_keys = OFF", []).unwrap();
         conn.execute(
@@ -1393,6 +1407,8 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         ensure_schema(&conn).unwrap();
         conn.execute("ALTER TABLE templates DROP COLUMN group_id", [])
+            .unwrap();
+        conn.execute("ALTER TABLE templates DROP COLUMN fact_cache", [])
             .unwrap();
         conn.execute_batch(
             "DROP INDEX IF EXISTS idx_template_groups_team_position;

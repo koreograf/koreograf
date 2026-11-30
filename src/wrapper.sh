@@ -331,6 +331,12 @@ run_ansible() {
   export ANSIBLE_HOST_KEY_CHECKING=False
   export ANSIBLE_FORCE_COLOR=0
   export ANSIBLE_RETRY_FILES_ENABLED=0
+  if [ -n "${KOREOGRAF_FACT_CACHE:-}" ]; then
+    export ANSIBLE_CACHE_PLUGIN=jsonfile
+    export ANSIBLE_CACHE_PLUGIN_CONNECTION="$KOREOGRAF_FACT_CACHE"
+    export ANSIBLE_CACHE_PLUGIN_TIMEOUT=86400
+    export ANSIBLE_GATHERING=smart
+  fi
   # Structured events stay next to the unchanged stdout log. The callback is a
   # notification plugin, so the default stdout callback keeps its output. Keep
   # the project's ansible.cfg callback path and callbacks_enabled value.

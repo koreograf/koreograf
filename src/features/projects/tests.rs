@@ -84,6 +84,7 @@ mod template_groups {
             prompt_on_launch: false,
             prompt_fields: "[]".into(),
             group_id: None,
+            fact_cache: false,
         }
     }
 
