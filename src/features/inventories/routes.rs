@@ -1809,6 +1809,10 @@ pub async fn get_inventory_host(
         .iter()
         .find(|item| item.name == "netbox_id")
         .map(|item| item.value.clone());
+    let netbox_type = vars
+        .iter()
+        .find(|item| item.name == "netbox_type")
+        .map(|item| item.value.clone());
     let source = host_source(&sources, &name);
     let source_response = match source {
         Some(source) => InventoryHostSourceResponse {
@@ -1828,7 +1832,13 @@ pub async fn get_inventory_host(
         groups: inventory::host_groups(&data, &name),
         source: source_response,
         vars,
-        netbox_url: netbox_url(&state, db, source, netbox_id.as_deref()),
+        netbox_url: netbox_url(
+            &state,
+            db,
+            source,
+            netbox_id.as_deref(),
+            netbox_type.as_deref(),
+        ),
         netbox_id,
     }))
 }
@@ -2052,12 +2062,18 @@ fn netbox_url(
     db: &dyn Backend,
     source: Option<&InventorySource>,
     netbox_id: Option<&str>,
+    netbox_type: Option<&str>,
 ) -> Option<String> {
     let source = source.filter(|item| item.kind == "netbox")?;
     let id = netbox_id?;
     if !id.chars().all(|ch| ch.is_ascii_digit()) {
         return None;
     }
+    let path = match netbox_type? {
+        "device" => "dcim/devices",
+        "virtual_machine" => "virtualization/virtual-machines",
+        _ => return None,
+    };
     let credential_id = source.credential_id.as_deref()?;
     let credential = db.credential(credential_id).ok()??;
     let plain = state.decrypt(&credential.secret_blob).ok()?;
@@ -2069,7 +2085,7 @@ fn netbox_url(
     if endpoint.is_empty() {
         return None;
     }
-    Some(format!("{endpoint}/dcim/devices/{id}/"))
+    Some(format!("{endpoint}/{path}/{id}/"))
 }
 
 fn matches_host(

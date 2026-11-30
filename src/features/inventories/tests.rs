@@ -568,7 +568,7 @@ fn renders_groups_like_the_ansible_plugin() {
     )
     .unwrap();
     let ini = render_ini(&[host]);
-    assert!(ini.contains("web_1 ansible_host=10.0.0.8 netbox_id=7"));
+    assert!(ini.contains("web_1 ansible_host=10.0.0.8 netbox_id=7 netbox_type=device"));
     assert!(ini.contains("[sites_berlin]\nweb_1\n"));
     assert!(ini.contains("[device_roles_web]\nweb_1\n"));
     assert!(ini.contains("[tags_prod]\nweb_1\n"));
@@ -598,7 +598,7 @@ fn sets_ansible_host_from_primary_ip_when_primary_ip4_is_null() {
     let host = host_from_json(&device, false, &[], false, false).unwrap();
     assert_eq!(host.ansible_host.as_deref(), Some("2001:db8::8"));
     let ini = render_ini(&[host]);
-    assert!(ini.contains("v6-only ansible_host=2001:db8::8 netbox_id=8\n"));
+    assert!(ini.contains("v6-only ansible_host=2001:db8::8 netbox_id=8 netbox_type=device\n"));
     let listed = parse_hosts(&ini);
     assert_eq!(
         listed[0].vars.get("ansible_host").map(String::as_str),
@@ -618,7 +618,7 @@ fn sets_ansible_host_from_primary_ip6_when_that_is_the_only_address() {
     let host = host_from_json(&device, false, &[], false, false).unwrap();
     assert_eq!(host.ansible_host.as_deref(), Some("2001:db8::9"));
     let ini = render_ini(&[host]);
-    assert!(ini.contains("v6-field ansible_host=2001:db8::9 netbox_id=9\n"));
+    assert!(ini.contains("v6-field ansible_host=2001:db8::9 netbox_id=9 netbox_type=device\n"));
 }
 
 #[test]
@@ -646,7 +646,7 @@ fn prefers_ipv4_when_both_families_are_set() {
     let host = host_from_json(&device, false, &[], false, false).unwrap();
     assert_eq!(host.ansible_host.as_deref(), Some("10.0.0.8"));
     let ini = render_ini(&[host]);
-    assert!(ini.contains("dual ansible_host=10.0.0.8 netbox_id=11\n"));
+    assert!(ini.contains("dual ansible_host=10.0.0.8 netbox_id=11 netbox_type=device\n"));
 }
 
 #[test]
@@ -675,7 +675,8 @@ fn keeps_only_an_ip_address_as_ansible_host() {
     });
     let host = host_from_json(&prefixed, false, &[], false, false).unwrap();
     assert_eq!(host.ansible_host.as_deref(), Some("192.0.2.10"));
-    assert!(render_ini(&[host]).contains("prefixed ansible_host=192.0.2.10 netbox_id=23\n"));
+    assert!(render_ini(&[host])
+        .contains("prefixed ansible_host=192.0.2.10 netbox_id=23 netbox_type=device\n"));
 
     let bad_address = "10.0.0.1 = injected\n[all]\nhacked ansible_host=1.2.3.4";
     let bad = json!({
@@ -708,7 +709,7 @@ fn keeps_only_an_ip_address_as_ansible_host() {
     assert!(bad_host.ansible_host.is_none());
     let ini = render_ini(&[bad_host]);
     assert_eq!(ini, render_ini(&[clean_host]));
-    assert!(ini.contains("odd_one netbox_id=24\n"));
+    assert!(ini.contains("odd_one netbox_id=24 netbox_type=device\n"));
     assert!(ini.contains("[sites_berlin]\nodd_one\n"));
     assert!(!ini.contains("ansible_host"));
     assert!(!ini.contains("hacked"));
@@ -734,7 +735,7 @@ fn lists_a_device_with_no_address_and_no_ansible_host() {
     let host = host_from_json(&device, false, &[], false, false).unwrap();
     assert!(host.ansible_host.is_none());
     let ini = render_ini(&[host]);
-    assert!(ini.contains("lonely netbox_id=10\n"));
+    assert!(ini.contains("lonely netbox_id=10 netbox_type=device\n"));
     assert!(!ini.contains("ansible_host"));
 }
 
@@ -1214,9 +1215,9 @@ async fn fetches_devices_and_virtual_machines() {
     };
     let proxy = crate::features::operations::ProxySettings::inherit();
     let ini = fetch_ini(&source, "secret-token", &proxy).await.unwrap();
-    assert!(ini.contains("web-1 ansible_host=10.0.0.8"));
+    assert!(ini.contains("web-1 ansible_host=10.0.0.8 netbox_id=1 netbox_type=device"));
     assert!(ini.contains("web-2"));
-    assert!(ini.contains("vm-1 ansible_host=10.1.0.4"));
+    assert!(ini.contains("vm-1 ansible_host=10.1.0.4 netbox_id=1 netbox_type=virtual_machine"));
     assert!(ini.contains("[sites_berlin]"));
     let denied = fetch_ini(&source, "wrong-token", &proxy).await.unwrap_err();
     assert!(denied.contains("403"), "{denied}");
@@ -1380,7 +1381,7 @@ async fn vms(headers: HeaderMap) -> axum::response::Response {
     axum::Json(json!({
         "next": null,
         "results": [{
-            "id": 9,
+            "id": 1,
             "name": "vm-1",
             "primary_ip4": {"address": "10.1.0.4/24"},
             "site": {"slug": "berlin"}
