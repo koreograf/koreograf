@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.0-alpha.19](https://github.com/koreograf/koreograf/compare/v0.1.0-alpha.18...v0.1.0-alpha.19) (2026-11-30)
+
+
+### Features
+
+* add an optional ansible fact cache ([#779](https://github.com/koreograf/koreograf/issues/779)) ([15e43f0](https://github.com/koreograf/koreograf/commit/15e43f061c5939087e24970c8a78192df8cc17f4))
+
+
+### Bug Fixes
+
+* **deps:** update debian:bookworm-slim docker digest to e67eeea ([#771](https://github.com/koreograf/koreograf/issues/771)) ([c0fb6ba](https://github.com/koreograf/koreograf/commit/c0fb6ba29ea494b9d2128b14f867c1c681b49c95))
+* link netbox virtual machines to their page ([#778](https://github.com/koreograf/koreograf/issues/778)) ([dad2c2e](https://github.com/koreograf/koreograf/commit/dad2c2ec8a663c03b9d16c98b110862a21ed30c8))
+
 ## [0.1.0-alpha.18](https://github.com/koreograf/koreograf/compare/v0.1.0-alpha.17...v0.1.0-alpha.18) (2026-11-29)
 
 
