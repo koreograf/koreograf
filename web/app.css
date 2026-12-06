@@ -1009,8 +1009,6 @@ textarea { min-height: 88px; resize: vertical; }
   cursor: pointer;
 }
 .st-host-panel-head h2 { margin: 0; font-size: 15px; }
-.st-host-filters { padding: 10px 12px 0; }
-.st-host-filters .search { margin-bottom: 0; }
 .st-host-table .table { min-width: 0; }
 .st-host-link { font-family: var(--mono); text-align: left; }
 .st-count-pair {
@@ -1127,8 +1125,8 @@ textarea { min-height: 88px; resize: vertical; }
   border-radius: 12px;
   background: var(--panel);
 }
-.st-filters .field { flex: 1 1 10rem; }
-.st-filters select { max-width: 100%; }
+.st-filters .field { flex: 1 1 10rem; min-width: 0; }
+.st-filters select { width: 100%; min-width: 0; max-width: 100%; }
 .st-tree { display: grid; gap: 8px; min-width: 0; }
 .st-play {
   min-width: 0;
@@ -1866,7 +1864,6 @@ code, .mono { font-family: var(--mono); font-size: 13px; word-break: break-all; 
   .kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .attention-item { grid-template-columns: auto minmax(0, 1fr); }
   .attention-actions { grid-column: 1 / -1; justify-content: flex-start; }
-  .st-host-filters { padding-top: 8px; }
   .st-counts { gap: 6px; }
   .table-wrap .table,
   .table-wrap .table tbody,

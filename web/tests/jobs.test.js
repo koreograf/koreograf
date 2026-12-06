@@ -244,6 +244,14 @@ test("a successful job opens the host list on all hosts and a failed job on prob
   assert.equal(defaultHostListStatus(null), "problems");
 });
 
+test("the shared status filter treats problems as failed and unreachable", async () => {
+  const { buildAnsibleTree, filterAnsibleTree } = await load();
+  const tree = buildAnsibleTree(structuredEvents);
+  const problems = filterAnsibleTree(tree, { status: "problems" });
+  assert.equal(problems.plays[0].tasks.length, 1);
+  assert.deepEqual(problems.plays[0].tasks[0].hosts.map((host) => host.host), ["web-2"]);
+});
+
 test("the host list pages with a bounded number of rows", async () => {
   const { pageRecapRows } = await load();
   const first = pageRecapRows(recapRows, 1, 2);
