@@ -153,6 +153,26 @@ test("a signed-out deep link returns after sign-in", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
 });
 
+test("a failed sign-in announces the error and marks the password invalid", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Sprache" }).click();
+  await page.getByRole("option", { name: /English/ }).click();
+  await page.getByLabel("Username").fill(username);
+  const field = page.locator("#login-form [name=password]");
+  await field.fill("not-the-password");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText(/invalid/i);
+  await expect(alert).toHaveAttribute("id", "login-error");
+  await expect(field).toHaveAttribute("aria-invalid", "true");
+  await expect(field).toHaveAttribute("aria-describedby", "login-error");
+  await expect(field).toBeFocused();
+  await field.fill(password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("navigation")).toBeVisible();
+  await expect(page.locator('[aria-invalid="true"]')).toHaveCount(0);
+});
+
 test("an administrator navigates every route, launches the demo shell job and switches language", async ({ page }) => {
   test.setTimeout(120000);
   await page.goto("/");

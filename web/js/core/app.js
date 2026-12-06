@@ -475,6 +475,8 @@ export function needTeam() {
 
 export function renderLogin(message, tone, vars, username) {
   const kind = tone === "good" ? "good" : "bad";
+  const invalid = kind === "bad" && username !== undefined;
+  const errorId = invalid ? "login-error" : "";
   appState.app.innerHTML = `
     <div class="login-wrap">
       <div class="login-stack">
@@ -483,11 +485,11 @@ export function renderLogin(message, tone, vars, username) {
             <div class="brand-lockup"><span class="mark" aria-hidden="true"></span><h1 class="word">Koreograf</h1></div>
           </div>
           <p class="lede">${h("jobs_workflows_and_alerts_for_several_teams_local")}</p>
-          ${message ? `<div class="banner ${kind}">${h(message, vars)}</div>` : ""}
+          ${message ? `<div class="banner ${kind}"${kind === "bad" ? ` role="alert"` : ""}${errorId ? ` id="${errorId}"` : ""}>${h(message, vars)}</div>` : ""}
           ${maintenanceBanner()}
           <div class="form">
             <label class="field"><span>${h("username")}</span><input name="username" autocomplete="username" required value="${esc(username || "")}"></label>
-            <label class="field"><span>${h("password")}</span><input name="password" type="password" autocomplete="current-password" required></label>
+            <label class="field"><span>${h("password")}</span><input name="password" type="password" autocomplete="current-password" required${invalid ? ` aria-invalid="true" aria-describedby="${errorId}"` : ""}></label>
             <button class="btn primary" type="submit">${h("sign_in")}</button>
           </div>
           ${langSwitch()}
@@ -520,6 +522,8 @@ export function renderLogin(message, tone, vars, username) {
       if (!known) appState.setTeamId(preferredTeam());
       localStorage.setItem("koreograf.team", appState.teamId);
       await loadAssistantStatus();
+      form.password.removeAttribute("aria-invalid");
+      form.password.removeAttribute("aria-describedby");
       go(postLoginHash());
     } catch (error) {
       renderLogin(error.message || "invalid_username_or_password", "bad", error.vars, entered);

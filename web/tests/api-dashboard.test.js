@@ -677,8 +677,14 @@ test("a rejected sign in keeps the username and focuses the password", async () 
   const form = document.querySelector("#login-form");
   assert.ok(form, "the login form is missing");
   assert.equal(form.querySelector("[name=username]").value, "ada");
-  assert.equal(document.activeElement, form.querySelector("[name=password]"), "the password field did not take focus");
+  const password = form.querySelector("[name=password]");
+  assert.equal(document.activeElement, password, "the password field did not take focus");
   assert.match(form.innerHTML, /invalid_username_or_password/);
+  const alert = form.querySelector('[role="alert"]');
+  assert.ok(alert, "the sign-in error is not an alert");
+  assert.match(alert.innerHTML, /invalid_username_or_password/);
+  assert.equal(password.getAttribute("aria-invalid"), "true");
+  assert.equal(password.getAttribute("aria-describedby"), alert.id, "the password does not point at the alert");
 });
 
 test("the language switch offers both catalogs with their flags", async () => {
