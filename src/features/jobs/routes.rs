@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use crate::db::{self, Job, JobEvent};
 use crate::error::{ApiError, ApiJson, AppResult};
 use crate::features::activity;
-use crate::features::identity::{AuthUser, Role};
+use crate::features::identity::{team_role, AuthUser, Role};
 use crate::http::{gate, team_header};
 use crate::runner;
 use crate::Shared;
@@ -201,6 +201,20 @@ impl JobResponse {
         }
     }
 
+    fn redacting_extra_vars(mut self, redact: bool) -> Self {
+        if !redact {
+            return self;
+        }
+        self.extra_vars = crate::redact::redact_extra_vars(&self.extra_vars);
+        if let Some(parameters) = self.parameters.as_object_mut() {
+            if let Some(extra) = parameters.get("extra_vars") {
+                let extra = crate::redact::redact_extra_vars(extra);
+                parameters.insert("extra_vars".into(), extra);
+            }
+        }
+        self
+    }
+
     fn with_output_capped(mut self, capped: bool) -> Self {
         self.output_capped = Some(capped);
         self
@@ -251,9 +265,13 @@ pub async fn list_jobs(
         until: query_date(query.until, "until")?,
     };
     let db = state.store();
+    let redact = team_role(db, &user, &team, Role::Viewer)? == Role::Viewer;
     let (jobs, total) = db.list_jobs(&team, &filter)?;
     Ok(Json(JobListResponse {
-        items: jobs.iter().map(|job| JobResponse::new(job, None)).collect(),
+        items: jobs
+            .iter()
+            .map(|job| JobResponse::new(job, None).redacting_extra_vars(redact))
+            .collect(),
         total,
     }))
 }
@@ -265,7 +283,7 @@ pub async fn get_job(
 ) -> AppResult<Json<JobResponse>> {
     let db = state.store();
     let job = db.job(&id)?.ok_or(ApiError::NotFound)?;
-    crate::features::identity::authorize(db, &user, &job.team_id, Role::Viewer)?;
+    let redact = team_role(db, &user, &job.team_id, Role::Viewer)? == Role::Viewer;
     let events = events_for_page(db, &id)?;
     let ansible = ansible_events_for_job(db, &id)?;
     let tofu = tofu_events_for_job(db, &id)?;
@@ -274,7 +292,8 @@ pub async fn get_job(
         JobResponse::new(&job, Some(&events))
             .with_ansible_events(ansible)
             .with_tofu_events(tofu)
-            .with_output_capped(capped),
+            .with_output_capped(capped)
+            .redacting_extra_vars(redact),
     ))
 }
 

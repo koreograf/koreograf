@@ -51,6 +51,7 @@
   "script_when_no_entry_path_is_set": "Skript, wenn kein Einstiegspfad gesetzt ist",
   "search_templates": "Vorlagen suchen",
   "search_vaults": "Vaults suchen",
+  "secret_extra_vars_warning": "Diese Namen von Extra-Variablen sehen nach Geheimnissen aus: {keys}. Speichere die Werte in einem Zugang oder in Vault. Betrachter sehen sie geschwärzt, Operatoren und Eigentümer den gespeicherten Wert.",
   "skip": "ohne",
   "template_2": "+ Vorlage",
   "template_group": "Gruppe",

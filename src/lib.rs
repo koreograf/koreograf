@@ -31,6 +31,7 @@ pub mod mcp {
 }
 mod portable;
 mod preflight;
+mod redact;
 mod runner;
 #[cfg(test)]
 mod schema_prop;
