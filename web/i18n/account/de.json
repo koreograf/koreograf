@@ -6,6 +6,9 @@
   "create_token": "Token anlegen",
   "current_session": "Diese Sitzung",
   "delete_this_token": "Token \"{name}\" widerrufen?",
+  "device": "Gerät",
+  "end_other_sessions": "Alle anderen Sitzungen beenden",
+  "end_other_sessions_body": "Alle anderen Sitzungen werden sofort beendet. Diese Geräte müssen sich neu anmelden.",
   "end_session": "Sitzung beenden",
   "end_session_body": "Die Sitzung wird sofort beendet. Das Gerät muss sich neu anmelden.",
   "expires": "Läuft ab",
@@ -25,5 +28,6 @@
   "token_never_expires": "Läuft nie ab",
   "token_scope": "Zugriff",
   "token_scope_read": "Nur lesen",
-  "token_scope_write": "Lesen und schreiben"
+  "token_scope_write": "Lesen und schreiben",
+  "unknown_device": "Unbekanntes Gerät"
 }

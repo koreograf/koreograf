@@ -1373,6 +1373,43 @@ test("the account page lists sessions, marks the current one and ends another", 
   await expect(rows.filter({ hasText: "This session" })).toHaveCount(1);
 });
 
+test("the account page shows devices and ends every other session at once", async ({ page }) => {
+  await signInInEnglish(page);
+  for (let index = 0; index < 2; index += 1) {
+    const extra = await post(page.request, "/api/v1/login", {
+      data: { username, password },
+    });
+    expect(extra.ok()).toBe(true);
+  }
+
+  await page.goto("/#/account");
+  await expect(page.getByRole("heading", { level: 1, name: "My account" })).toBeVisible();
+  const sessions = page.locator("section.card").filter({
+    has: page.getByRole("heading", { name: "Sessions", exact: true }),
+  });
+  const rows = sessions.locator("tbody tr");
+  await expect(rows.first()).toBeVisible();
+  const before = await rows.count();
+  expect(before).toBeGreaterThanOrEqual(3);
+  const current = rows.filter({ hasText: "This session" });
+  await expect(current).toHaveCount(1);
+  await expect(current.locator('td[data-label="Device"]')).not.toHaveText("");
+  for (const row of await rows.all()) {
+    await expect(row.locator('td[data-label="Device"]')).not.toHaveText("");
+  }
+
+  const button = sessions.getByRole("button", { name: "End all other sessions", exact: true });
+  await expect(button).toBeVisible();
+  await button.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: "End all other sessions", exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "End all other sessions", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(rows).toHaveCount(1);
+  await expect(rows.filter({ hasText: "This session" })).toHaveCount(1);
+  await expect(button).toHaveCount(0);
+});
+
 test("the account page creates a token with a lifetime and shows its expiry", async ({ page }) => {
   await signInInEnglish(page);
   await page.goto("/#/account");

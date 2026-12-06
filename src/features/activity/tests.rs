@@ -64,7 +64,7 @@ fn session(state: &Shared, token: &str, username: &str) -> (String, String) {
         .expect("user");
     state
         .store()
-        .create_session(token, &user.id)
+        .create_session(token, &user.id, None, None)
         .expect("session");
     let teams = state
         .store()
@@ -297,7 +297,7 @@ async fn a_viewer_reads_the_team_log_but_not_another_team() {
         .expect("membership");
     state
         .store()
-        .create_session("viewer-session", "viewer-id")
+        .create_session("viewer-session", "viewer-id", None, None)
         .expect("session");
 
     service::record(
@@ -375,7 +375,7 @@ async fn a_failed_permission_check_records_nothing() {
         .expect("membership");
     state
         .store()
-        .create_session("viewer-session", "viewer-id")
+        .create_session("viewer-session", "viewer-id", None, None)
         .expect("session");
 
     let (status, denied) = call(

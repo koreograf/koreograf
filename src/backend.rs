@@ -156,7 +156,13 @@ pub(crate) trait Backend: Send + Sync {
     fn user_by_session(&self, token: &str) -> AppResult<Option<User>>;
     fn user_by_api_token(&self, token_hash: &str) -> AppResult<Option<User>>;
     fn api_token_read_only(&self, token_hash: &str) -> AppResult<bool>;
-    fn create_session(&self, token: &str, user_id: &str) -> AppResult<()>;
+    fn create_session(
+        &self,
+        token: &str,
+        user_id: &str,
+        user_agent: Option<&str>,
+        source: Option<&str>,
+    ) -> AppResult<()>;
     fn delete_session(&self, token: &str) -> AppResult<()>;
     fn purge_sessions(&self) -> AppResult<()>;
     fn session_id(&self, token: &str) -> AppResult<Option<String>>;
@@ -760,9 +766,15 @@ impl Backend for SqliteBackend {
         self.with_read(|conn| identity_store::api_token_read_only(conn, token_hash))
     }
 
-    fn create_session(&self, token: &str, user_id: &str) -> AppResult<()> {
+    fn create_session(
+        &self,
+        token: &str,
+        user_id: &str,
+        user_agent: Option<&str>,
+        source: Option<&str>,
+    ) -> AppResult<()> {
         let conn = lock(&self.conn)?;
-        identity_store::create_session(&conn, token, user_id)
+        identity_store::create_session(&conn, token, user_id, user_agent, source)
     }
 
     fn delete_session(&self, token: &str) -> AppResult<()> {
@@ -2259,7 +2271,13 @@ impl Backend for PostgresBackend {
         Ok(scope == "read" && disabled == 0 && !db::has_expired(expires_at.as_deref()))
     }
 
-    fn create_session(&self, token: &str, user_id: &str) -> AppResult<()> {
+    fn create_session(
+        &self,
+        token: &str,
+        user_id: &str,
+        user_agent: Option<&str>,
+        source: Option<&str>,
+    ) -> AppResult<()> {
         let times = db::session_times();
         self.with_client(|client| async move {
             client
@@ -2272,6 +2290,8 @@ impl Backend for PostgresBackend {
                         &times.created_at,
                         &times.last_seen_at,
                         &times.expires_at,
+                        &user_agent,
+                        &source,
                     ],
                 )
                 .await?;

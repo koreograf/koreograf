@@ -236,6 +236,8 @@ pub(super) struct SessionResponse {
     pub(super) created_at: String,
     pub(super) last_seen_at: Option<String>,
     pub(super) expires_at: String,
+    pub(super) user_agent: Option<String>,
+    pub(super) source: Option<String>,
     pub(super) current: bool,
 }
 
@@ -318,6 +320,8 @@ impl SessionResponse {
             created_at: session.created_at.clone(),
             last_seen_at: session.last_seen_at.clone(),
             expires_at: session.expires_at.clone(),
+            user_agent: session.user_agent.clone(),
+            source: session.source.clone(),
             current,
         }
     }

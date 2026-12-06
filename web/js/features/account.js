@@ -34,13 +34,37 @@ export function localAccountForm(me) {
     </form>`;
 }
 
+export function deviceLabel(userAgent) {
+  if (!userAgent) return t("unknown_device");
+  const browser = [
+    [/Edg\//, "Edge"],
+    [/OPR\/|Opera/, "Opera"],
+    [/Firefox\//, "Firefox"],
+    [/HeadlessChrome\/|Chrome\//, "Chrome"],
+    [/Safari\//, "Safari"],
+    [/curl\//, "curl"],
+  ].find(([pattern]) => pattern.test(userAgent));
+  const system = [
+    [/Windows/, "Windows"],
+    [/Android/, "Android"],
+    [/iPhone|iPad|iPod/, "iOS"],
+    [/Mac OS X|Macintosh/, "macOS"],
+    [/Linux/, "Linux"],
+  ].find(([pattern]) => pattern.test(userAgent));
+  const parts = [browser, system].filter(Boolean).map((match) => match[1]);
+  if (parts.length) return parts.join(" · ");
+  return userAgent.length > 48 ? `${userAgent.slice(0, 48)}…` : userAgent;
+}
+
 export function sessionRows(sessions) {
   return sessions.map((item) => {
     const marker = item.current ? ` <span class="pill">${h("current_session")}</span>` : "";
     const action = item.current
       ? ""
       : `<button class="btn compact danger" type="button" data-end-session="${esc(item.id)}">${h("end_session")}</button>`;
+    const source = item.source ? `<div class="small muted">${esc(item.source)}</div>` : "";
     return `<tr>
+      <td>${esc(deviceLabel(item.user_agent))}${source}</td>
       <td>${esc(when(item.created_at))}${marker}</td>
       <td class="small muted">${item.last_seen_at ? esc(when(item.last_seen_at)) : h("never")}</td>
       <td class="small muted">${esc(when(item.expires_at))}</td>
@@ -91,8 +115,11 @@ async function pageAccount() {
     <div class="stack">
       ${identity}
       <section class="card">
-        <h2>${h("sessions")}</h2>
-        ${table([t("created"), t("last_seen"), t("expires"), t("actions")], sessionRows(sessions))}
+        <div class="spread">
+          <h2>${h("sessions")}</h2>
+          ${sessions.some((item) => !item.current) ? `<button class="btn compact danger" type="button" data-end-other-sessions>${h("end_other_sessions")}</button>` : ""}
+        </div>
+        ${table([t("device"), t("created"), t("last_seen"), t("expires"), t("actions")], sessionRows(sessions))}
       </section>
       <section class="card">
         <h2>${h("memberships")}</h2>
@@ -165,6 +192,15 @@ async function pageAccount() {
       if (!(await confirmDialog({ title: t("end_session"), body: t("end_session_body"), confirmLabel: t("end_session"), danger: true }))) return;
       try {
         await api("DELETE", `/api/v1/me/sessions/${encodeURIComponent(button.dataset.endSession)}`);
+        await route();
+      } catch (error) { handle(error); }
+    });
+  });
+  document.querySelectorAll("[data-end-other-sessions]").forEach((button) => {
+    button.addEventListener("click", async () => {
+      if (!(await confirmDialog({ title: t("end_other_sessions"), body: t("end_other_sessions_body"), confirmLabel: t("end_other_sessions"), danger: true }))) return;
+      try {
+        await api("DELETE", "/api/v1/me/sessions?others=1");
         await route();
       } catch (error) { handle(error); }
     });
