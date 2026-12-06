@@ -167,11 +167,12 @@ test("the 1440 overview keeps status columns visible with a long template name",
   await signIn(page);
   const longName = "Overview long template name for status clipping".padEnd(60, "x");
   expect(longName).toHaveLength(60);
-  const template = await createShellTemplate(page, longName, "echo long-name-ok");
   const headers = await teamHeaders(page);
-  await createSchedule(page, headers["X-Team-Id"], template.id, "Nightly long name");
-  await launchAndWait(page, template);
-
+  const team = await createTeam(page, `Zz overview long ${Date.now().toString(36)}`);
+  const template = await createShellTemplate(page, longName, "echo long-name-ok", false, team.id);
+  await createSchedule(page, team.id, template.id, "Nightly long name");
+  await launchAndWaitForTeam(page, team.id, template);
+  await selectTeam(page, team.id);
   await page.goto("/#/");
   await page.reload();
   await expect(page.getByRole("heading", { level: 1, name: "Operations" })).toBeVisible();
@@ -199,6 +200,7 @@ test("the 1440 overview keeps status columns visible with a long template name",
   await expect(schedule).toBeVisible();
   await expect(schedule.locator("td").nth(1)).toHaveAttribute("title", longName);
   await noHorizontalScroll(page);
+  await selectTeam(page, headers["X-Team-Id"]);
 });
 
 test("the dashboard shows range rates and drills into a failed day", async ({ page }, testInfo) => {
