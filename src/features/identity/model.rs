@@ -134,6 +134,8 @@ pub(super) struct MeUpdate {
     pub(super) email: Option<String>,
     #[serde(default)]
     pub(super) password: String,
+    #[serde(default)]
+    pub(super) current_password: String,
 }
 
 #[derive(Deserialize)]

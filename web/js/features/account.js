@@ -14,8 +14,24 @@ export function accountPayload(form) {
     display_name: form.display_name.value,
     email: form.email.value,
   };
-  if (form.password.value) payload.password = form.password.value;
+  if (form.password.value) {
+    payload.password = form.password.value;
+    payload.current_password = form.current_password.value;
+  }
   return payload;
+}
+
+export function localAccountForm(me) {
+  return `
+    <form class="card form" id="account-form">
+      <h2>${h("account")}</h2>
+      <p class="small muted">${h("username")}: ${esc(me.username)} · ${esc(authSourceLabel(me.auth_source))}${me.is_admin ? ` · ${h("administrator")}` : ""}</p>
+      <label class="field"><span>${h("display_name")}</span><input name="display_name" value="${esc(me.display_name)}" required></label>
+      <label class="field"><span>${h("email")}</span><input name="email" type="email" value="${esc(me.email || "")}" autocomplete="email"></label>
+      <label class="field"><span>${h("current_password")}</span><input name="current_password" type="password" autocomplete="current-password"></label>
+      <label class="field"><span>${h("new_password")}</span><input name="password" type="password" minlength="8" autocomplete="new-password" placeholder="${h("leave_empty_to_keep_the_password")}"></label>
+      <button class="btn pill primary" type="submit">${h("save")}</button>
+    </form>`;
 }
 
 export function sessionRows(sessions) {
@@ -63,15 +79,7 @@ async function pageAccount() {
         <p><code>${esc(revealed)}</code> <button class="btn compact" type="button" data-copy="${esc(revealed)}">${h("copy")}</button></p>
       </div>` : "";
   const local = appState.me.auth_source === "local";
-  const identity = local ? `
-    <form class="card form" id="account-form">
-      <h2>${h("account")}</h2>
-      <p class="small muted">${h("username")}: ${esc(appState.me.username)} · ${esc(authSourceLabel(appState.me.auth_source))}${appState.me.is_admin ? ` · ${h("administrator")}` : ""}</p>
-      <label class="field"><span>${h("display_name")}</span><input name="display_name" value="${esc(appState.me.display_name)}" required></label>
-      <label class="field"><span>${h("email")}</span><input name="email" type="email" value="${esc(appState.me.email || "")}" autocomplete="email"></label>
-      <label class="field"><span>${h("new_password")}</span><input name="password" type="password" minlength="8" autocomplete="new-password" placeholder="${h("leave_empty_to_keep_the_password")}"></label>
-      <button class="btn pill primary" type="submit">${h("save")}</button>
-    </form>` : `
+  const identity = local ? localAccountForm(appState.me) : `
     <section class="card">
       <h2>${h("account")}</h2>
       <p class="small muted">${h("username")}: ${esc(appState.me.username)} · ${esc(authSourceLabel(appState.me.auth_source))}${appState.me.is_admin ? ` · ${h("administrator")}` : ""}</p>

@@ -50,6 +50,7 @@
   "credentials_are_not_json": "Zugangsdaten sind kein JSON.",
   "credentials_cannot_be_read": "Zugangsdaten lassen sich nicht lesen.",
   "cross_origin_request_is_not_allowed": "Die Anfrage kam von einer anderen Herkunft und wurde abgelehnt.",
+  "current_password_is_wrong": "Das aktuelle Passwort ist falsch.",
   "database_already_on_postgresql": "Diese Installation nutzt bereits PostgreSQL. Der Assistent verschiebt nur SQLite-Daten.",
   "database_check_empty_ok": "Jede Zieltabelle ist leer.",
   "database_check_not_empty_failed": "Das Ziel enthält bereits Zeilen.",

@@ -8,11 +8,12 @@ const test = require("node:test");
 
 const load = () => import(pathToFileURL(join(__dirname, "..", "js", "features", "account.js")).href);
 
-function form(password = "") {
+function form(password = "", currentPassword = "") {
   return {
     display_name: { value: "Ada" },
     email: { value: "ada@example.com" },
     password: { value: password },
+    current_password: { value: currentPassword },
   };
 }
 
@@ -21,13 +22,24 @@ test("the account payload sends name and email", async () => {
   assert.deepEqual(accountPayload(form()), { display_name: "Ada", email: "ada@example.com" });
 });
 
-test("the account payload sends a password only when it is filled", async () => {
+test("the account payload sends both passwords only when a new one is filled", async () => {
   const { accountPayload } = await load();
-  assert.deepEqual(accountPayload(form("secret123")), {
+  assert.deepEqual(accountPayload(form("secret123", "old-secret")), {
     display_name: "Ada",
     email: "ada@example.com",
     password: "secret123",
+    current_password: "old-secret",
   });
+});
+
+test("the local account form asks for the current password", async () => {
+  const { localAccountForm } = await load();
+  const i18n = await import(pathToFileURL(join(__dirname, "..", "js", "core", "i18n.js")).href);
+  i18n.setCatalog("de", { current_password: "Aktuelles Passwort" });
+  const html = localAccountForm({ username: "ada", display_name: "Ada", email: null, auth_source: "local" });
+  assert.match(html, /name="current_password"/);
+  assert.match(html, /autocomplete="current-password"/);
+  assert.match(html, /Aktuelles Passwort/);
 });
 
 test("the session list marks the current session and only offers End session for the others", async () => {
