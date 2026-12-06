@@ -484,7 +484,7 @@ test("a long workflow description stays complete in the editor header at 1440 px
   expect(pageWidth).toBeLessThanOrEqual(1440);
 });
 
-test("the launch dialog keeps tags and limit visible at 1440 px", async ({ page }) => {
+test("the launch dialog keeps the limit visible and tags under Advanced at 1440 px", async ({ page }) => {
   await signInInEnglish(page);
   const teamId = await page.evaluate(async () => {
     const response = await fetch("/api/v1/me");
@@ -535,8 +535,10 @@ test("the launch dialog keeps tags and limit visible at 1440 px", async ({ page 
   const body = dialog.locator(".dialog-body");
   const tags = body.locator('[data-chips="tags"]');
   const limit = body.locator('input[name="limit"]');
-  await expect(tags).toBeVisible();
   await expect(limit).toBeVisible();
+  await expect(body.locator("#launch-advanced")).toBeVisible();
+  await body.locator("#launch-advanced summary").click();
+  await expect(tags).toBeVisible();
 
   const layout = await dialog.evaluate((node) => {
     const bodyNode = node.querySelector(".dialog-body");
@@ -1462,7 +1464,7 @@ test("the account page creates a token with a lifetime and shows its expiry", as
 });
 
 test("the target hint follows the tool and a stored secret keeps its remove row", async ({ page }) => {
-  const vaultHint = "One credential of each kind. Search a vault credential; it appears here as a pill.";
+  const vaultHint = "One credential of each kind. Search a vault credential to attach it here.";
   await page.setViewportSize({ width: 1280, height: 900 });
   await signInInEnglish(page);
 
@@ -1552,6 +1554,49 @@ test("the template form starts with the tool select", async ({ page }) => {
   await expect(dialog.getByRole("heading", { name: "New template" })).toBeVisible();
   const first = dialog.locator(":is(input, select, textarea):visible").first();
   await expect(first).toHaveAttribute("name", "tool");
+});
+
+test("a full prompt keeps four common inputs before Advanced", async ({ page }) => {
+  test.setTimeout(60000);
+  const suffix = `${test.info().project.name}-${Date.now()}`.replace(/\s+/g, "-");
+  await signInEnglish(page);
+  const headers = await teamHeaders(page);
+  const inventory = await post(page.request, "/api/v1/inventories", {
+    headers,
+    data: { name: `Full prompt hosts ${Date.now().toString(36)}`, body: "[web]\nweb-1\n" },
+  });
+  expect(inventory.status()).toBe(201);
+  const row = await inventory.json();
+  const created = await post(page.request, "/api/v1/templates", {
+    headers,
+    data: {
+      name: `Full prompt ${suffix}`,
+      tool: "ansible",
+      entrypoint: "site.yml",
+      inventory_id: row.id,
+      no_environment: true,
+      prompt_on_launch: true,
+      prompt_fields: [],
+      spec: { job_type: "run", tags: "ping", skip_tags: "slow", limit: "web" },
+    },
+  });
+  expect(created.status()).toBe(201);
+  const template = await created.json();
+
+  await page.goto("/#/templates");
+  const templateRow = page.locator("#template-table tbody tr").filter({ hasText: template.name }).first();
+  await expect(templateRow).toBeVisible();
+  await templateRow.getByRole("button", { name: "Launch", exact: true }).click();
+  const dialog = page.locator("#launch-prompt");
+  await expect(dialog).toBeVisible();
+  const common = dialog.locator(':is(input:not([type=hidden]),select,textarea):visible');
+  expect(await common.count()).toBeLessThanOrEqual(4);
+  await expect(dialog.locator("#launch-advanced")).toBeVisible();
+  await expect(dialog).not.toContainText(/Pille|pill/i);
+  await dialog.locator("#launch-advanced summary").click();
+  await expect(dialog.locator('textarea[name="extra_vars"]')).toBeVisible();
+  await dialog.getByRole("button", { name: "Launch", exact: true }).click();
+  await expect(page).toHaveURL(/#\/jobs\/[0-9a-f-]+$/);
 });
 
 test("a template can prompt for one field and keeps the other values", async ({ page }) => {

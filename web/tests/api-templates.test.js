@@ -269,6 +269,37 @@ test("a prompt list wins over an enabled master flag", async () => {
   assert.equal(form.querySelector('select[name="inventory_id"]'), null, "the inventory is not in the prompt list");
 });
 
+test("a full prompt keeps at most four inputs before Advanced", async () => {
+  const { form } = await openLaunch("ansible", { prompt_on_launch: true, extra_vars: {} });
+  const body = form.querySelector(".dialog-body");
+  const advanced = body.querySelector("#launch-advanced");
+  assert.ok(advanced, "the full prompt has no Advanced disclosure");
+  const controls = body.querySelectorAll("input, select, textarea")
+    .filter((node) => !advanced.contains(node))
+    .filter((node) => node.getAttribute("type") !== "hidden" && !node.hidden && !node.closest("[hidden]"));
+  assert.ok(controls.length <= 4, `the launch dialog shows ${controls.length} inputs before Advanced`);
+  assert.ok(controls.some((node) => node.getAttribute("name") === "inventory_id"), "the inventory left the common fields");
+  assert.ok(controls.some((node) => node.getAttribute("name") === "limit"), "the limit left the common fields");
+  assert.ok(advanced.contains(form.querySelector('textarea[name="extra_vars"]')), "extra vars are not behind Advanced");
+});
+
+test("a single prompt field stays visible without Advanced", async () => {
+  const { form } = await openLaunch("ansible", {
+    prompt_on_launch: false,
+    prompt_fields: ["limit"],
+    spec: { job_type: "run", tags: "ping", limit: "web" },
+  }, false);
+  assert.ok(form.querySelector('input[name="limit"]'), "the prompted limit is missing");
+  assert.equal(form.querySelector("#launch-advanced"), null, "a single prompted field is hidden behind Advanced");
+});
+
+test("the template help text does not mention a pill", async () => {
+  for (const language of ["de", "en"]) {
+    const found = Object.entries(catalog(language)).filter(([, value]) => /pill|pille/i.test(value));
+    assert.deepEqual(found, [], `${language} still names a pill`);
+  }
+});
+
 test("the template validation errors map to their fields", async () => {
   const { ERROR_FIELD } = await load("core/forms.js");
   const expected = {

@@ -776,7 +776,7 @@ test("keeps the landscape workflow inspector clear of the canvas toolbar", async
 
 test("keeps the remove checkbox beside its label and hides the vault hint off Ansible", async ({ page }) => {
   test.setTimeout(60000);
-  const vaultHint = "One credential of each kind. Search a vault credential; it appears here as a pill.";
+  const vaultHint = "One credential of each kind. Search a vault credential to attach it here.";
   await signIn(page);
 
   const saved = await storeAssistantKey(page);
