@@ -25,7 +25,6 @@ import {
   TOOL_CREDENTIAL_KINDS,
   toolCredentialKinds,
 } from "../core/template-fields.js";
-import { confirmTofuApply } from "../core/tofu.js";
 import { bindScheduleActions, openScheduleForm, scheduleTable } from "./schedules.js";
 
 const NO_ENVIRONMENT = "__no_environment__";
@@ -230,10 +229,6 @@ export function templateOptionLine(item) {
   return item.entrypoint || t("script");
 }
 
-function tofuApply(item) {
-  return Boolean(item) && item.tool === "opentofu" && (item.spec || {}).action === "apply";
-}
-
 export async function openLaunchPrompt(item, launchWithOptions = false, preset = {}, target = {}) {
   const previous = document.querySelector("#launch-prompt");
   if (previous) previous.remove();
@@ -250,10 +245,11 @@ export async function openLaunchPrompt(item, launchWithOptions = false, preset =
   const ansible = item.tool === "ansible";
   const tofu = item.tool === "opentofu";
   const [inventories, credentials] = await Promise.all([
-    ansible && shows("inventory") ? api("GET", "/api/v1/inventories") : Promise.resolve([]),
+    ansible ? api("GET", "/api/v1/inventories") : Promise.resolve([]),
     shows("credentials") ? api("GET", "/api/v1/credentials") : Promise.resolve([]),
   ]);
   const inventoryId = preset.inventoryId || item.inventory_id;
+  const inventoryName = (inventories.find((row) => row.id === inventoryId) || {}).name;
   const selectedIds = selectedCredentialIds(item);
   const offeredKinds = toolCredentialKinds(item.tool);
   const presentKinds = new Set(credentials.map((row) => row.kind));
@@ -301,15 +297,19 @@ export async function openLaunchPrompt(item, launchWithOptions = false, preset =
       }
     }
   }
+  const inventoryLine = ansible && !shows("inventory")
+    ? `<p class="small muted" id="launch-inventory">${h("launch_inventory", { name: inventoryName || t("launch_no_inventory") })}</p>`
+    : "";
   const dialogBody = `
       <p class="small muted">${h(target.help || (launchWithOptions ? "launch_with_options_help" : "the_launch_dialog_starts_from_the_template"))}</p>
+      ${inventoryLine}
       ${visible.map((group) => group.html).join("")}
       ${advanced.length ? `<details class="advanced-fieldset" id="launch-advanced"><summary>${h("advanced")}</summary><div class="form">${advanced.map((group) => group.html).join("")}</div></details>` : ""}`;
   let submitting = false;
   const dialog = openDialog({
     id: "launch-prompt",
     formId: "launch-prompt-form",
-    title: t(target.title || "launch"),
+    title: t(target.title === "relaunch_with_changes" ? "relaunch_named" : "launch_named", { name: item.name }),
     body: dialogBody,
     submit: t(target.submit || "launch"),
     onSubmit: async ({ form, close }) => {
@@ -457,21 +457,10 @@ async function pageTemplates() {
     document.querySelectorAll("[data-launch]").forEach((button) => {
       button.addEventListener("click", async () => {
         const item = shown.find((row) => row.id === button.dataset.launch);
-        if (item && (item.prompt_on_launch || (item.prompt_fields || []).length)) {
-          try {
-            await openLaunchPrompt(item);
-          } catch (error) {
-            handle(error);
-          }
-          return;
-        }
-        if (item && tofuApply(item) && !(await confirmTofuApply(item))) return;
-        button.disabled = true;
+        if (!item) return;
         try {
-          const job = await api("POST", `/api/v1/templates/${encodeURIComponent(button.dataset.launch)}/launch`, { extra_vars: {} });
-          go(`#/jobs/${job.id}`);
+          await openLaunchPrompt(item);
         } catch (error) {
-          button.disabled = false;
           handle(error);
         }
       });

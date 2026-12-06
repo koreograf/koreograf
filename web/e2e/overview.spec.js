@@ -266,19 +266,90 @@ test("the 1440 overview launches from the header picker and quick launch", async
   await picker.locator(`[data-pick-template="${prompt.id}"]`).click();
   const dialog = page.locator("#launch-prompt");
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("heading", { name: "Launch", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("heading")).toContainText(prompt.name);
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(dialog).toHaveCount(0);
 
   await quick.locator(`[data-quick-launch-start="${plain.id}"]`).click();
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("heading", { name: "Launch", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("heading")).toContainText(plain.name);
   await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(dialog).toHaveCount(0);
 
   const box = await header.boundingBox();
   expect(box.y + box.height, "the header action is below the first viewport").toBeLessThanOrEqual(900);
   await noHorizontalScroll(page);
+});
+
+test("a quick launch names the template and closes when the route changes", async ({ page }) => {
+  test.setTimeout(60000);
+  await signIn(page);
+  const template = await createShellTemplate(page, `Overview route ${Date.now().toString(36)}`, "echo route-ok");
+  await launchAndWait(page, template);
+
+  await page.goto("/#/");
+  await page.reload();
+  await expect(page.getByRole("heading", { level: 1, name: "Operations" })).toBeVisible();
+  const start = page.locator(`[data-quick-launch-start="${template.id}"]`);
+  await expect(start).toBeVisible();
+  await start.click();
+  const dialog = page.locator("#launch-prompt");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("heading")).toContainText(template.name);
+
+  await page.evaluate(() => { location.hash = "#/jobs"; });
+  await expect(page.getByRole("heading", { level: 1, name: "Jobs" })).toBeVisible();
+  await expect(page.locator(".overlay")).toHaveCount(0);
+});
+
+test("the template list and quick launch open the same named launch dialog with its inventory", async ({ page }) => {
+  test.setTimeout(60000);
+  await signIn(page);
+  const suffix = Date.now().toString(36);
+  const headers = await teamHeaders(page);
+  const inventoryResponse = await post(page.request, "/api/v1/inventories", {
+    headers,
+    data: { name: `Launch hosts ${suffix}`, body: "[web]\nweb-1\n" },
+  });
+  expect(inventoryResponse.status()).toBe(201);
+  const inventory = await inventoryResponse.json();
+  const created = await post(page.request, "/api/v1/templates", {
+    headers,
+    data: {
+      name: `Launch target ${suffix}`,
+      tool: "ansible",
+      entrypoint: "site.yml",
+      inventory_id: inventory.id,
+      no_environment: true,
+      spec: { job_type: "run" },
+    },
+  });
+  expect(created.status()).toBe(201);
+  const template = await created.json();
+  await launchAndWait(page, template);
+
+  await page.goto("/#/templates");
+  const row = page.locator("#template-table tbody tr").filter({ hasText: template.name }).first();
+  await expect(row).toBeVisible();
+  await row.getByRole("button", { name: "Launch", exact: true }).click();
+  const dialog = page.locator("#launch-prompt");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("heading")).toContainText(template.name);
+  await expect(dialog.locator("#launch-inventory")).toContainText(inventory.name);
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await page.goto("/#/");
+  await expect(page.getByRole("heading", { level: 1, name: "Operations" })).toBeVisible();
+  const start = page.locator(`[data-quick-launch-start="${template.id}"]`);
+  await expect(start).toBeVisible();
+  await start.click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("heading")).toContainText(template.name);
+  await expect(dialog.locator("#launch-inventory")).toContainText(inventory.name);
+  await expect(dialog.getByRole("button", { name: "Launch", exact: true })).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
 });
 
 test("the overview hides every launch control from viewers", async ({ page }, testInfo) => {

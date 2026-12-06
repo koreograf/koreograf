@@ -79,3 +79,15 @@ test("the default title comes from the catalog", async () => {
   overlay.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
   await answer;
 });
+
+test("closeOverlays removes every open dialog and resolves it false", async () => {
+  const { closeOverlays, confirmDialog, openDialog } = await load();
+  const answer = confirmDialog({ title: "One?" });
+  openDialog({ id: "second-dialog", title: "Two", body: "" });
+  assert.equal(document.querySelectorAll(".overlay").length, 2, "the test did not open two overlays");
+  closeOverlays();
+  assert.equal(document.querySelectorAll(".overlay").length, 0, "an overlay stayed open");
+  assert.equal(await answer, false, "the closed confirmation did not resolve false");
+  await tick();
+  document.querySelectorAll(".overlay").forEach((overlay) => overlay.remove());
+});

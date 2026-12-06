@@ -83,7 +83,7 @@ test("the launch dialog waits for the OpenTofu confirmation", async () => {
   assert.equal(location.hash, "#/jobs/job-1", "confirm did not open the new job");
 });
 
-test("the template list confirms an OpenTofu apply before posting", async () => {
+test("the template list opens the launch dialog before an OpenTofu apply", async () => {
   await setup();
   const router = await load("core/router.js");
   await load("features/templates.js");
@@ -101,8 +101,13 @@ test("the template list confirms an OpenTofu apply before posting", async () => 
   await router.matchRoute("#/templates").handler();
   document.querySelector('[data-launch="tofu-1"]').dispatchEvent({ type: "click" });
   await tick();
-  assert.ok(document.querySelector("#tofu-apply-confirm"), "the one-click launch skipped the confirmation");
+  const launch = document.querySelector("#launch-prompt");
+  assert.ok(launch, "the template list launch did not open the launch dialog");
   assert.equal(posts, 0, "the template launch posted before confirming");
+  launch.querySelector(".dialog-form").dispatchEvent({ type: "submit", preventDefault() {} });
+  await tick();
+  assert.ok(document.querySelector("#tofu-apply-confirm"), "the launch skipped the OpenTofu confirmation");
+  assert.equal(posts, 0, "the template launch posted before confirming the apply");
   document.querySelector("#tofu-apply-confirm .dialog-form").dispatchEvent({ type: "submit", preventDefault() {} });
   await tick();
   await tick();

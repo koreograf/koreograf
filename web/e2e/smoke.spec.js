@@ -245,6 +245,9 @@ test("an administrator navigates every route, launches the demo shell job and sw
   await expect(dialog).toHaveCount(0);
 
   await page.getByRole("row", { name: /Healthcheck/ }).getByRole("button", { name: "Launch", exact: true }).click();
+  const launch = page.locator("#launch-prompt");
+  await expect(launch).toBeVisible();
+  await launch.getByRole("button", { name: "Launch", exact: true }).click();
   await expect(page).toHaveURL(/#\/jobs\/[0-9a-f-]+$/);
   await expect(page.getByText("healthcheck ok", { exact: true })).toBeVisible({ timeout: 30000 });
   await expect(page.getByText("alert=manual", { exact: true })).toBeVisible();
@@ -550,7 +553,7 @@ test("the launch dialog keeps the limit visible and tags under Advanced at 1440 
   const row = page.getByRole("row", { name: new RegExp(`Layout probe ${suffix}`) });
   await row.getByRole("button", { name: "Launch with options", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog.getByRole("heading", { name: "Launch", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("heading")).toContainText(`Layout probe ${suffix}`);
   await expect(dialog).toHaveClass(/overlay-card/);
   const body = dialog.locator(".dialog-body");
   const tags = body.locator('[data-chips="tags"]');
@@ -1234,6 +1237,9 @@ test.describe("dark theme", () => {
     await expect(dialog).toHaveCount(0);
 
     await page.getByRole("row", { name: /Healthcheck/ }).getByRole("button", { name: "Launch", exact: true }).click();
+    const launchPrompt = page.locator("#launch-prompt");
+    await expect(launchPrompt).toBeVisible();
+    await launchPrompt.getByRole("button", { name: "Launch", exact: true }).click();
     await expect(page).toHaveURL(/#\/jobs\/[0-9a-f-]+$/);
     await expect(page.getByText("healthcheck ok", { exact: true })).toBeVisible({ timeout: 30000 });
     const log = await computedColors(page.locator(".log"));

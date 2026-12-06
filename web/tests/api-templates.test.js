@@ -125,7 +125,7 @@ const launchCredentials = [
   { id: "netbox-1", kind: "netbox", name: "NetBox" },
 ];
 
-async function openLaunch(tool, item, launchWithOptions = true) {
+async function openLaunch(tool, item, launchWithOptions = true, inventories = []) {
   const state = await load("core/state.js");
   state.setMe({ is_admin: true, display_name: "Admin", teams: [{ id: "t1", name: "Team", role: "owner" }] });
   state.setTeamId("t1");
@@ -138,7 +138,9 @@ async function openLaunch(tool, item, launchWithOptions = true) {
       posts.push(JSON.parse(init.body));
       return { ok: true, status: 200, text: async () => JSON.stringify({ id: "job-1" }) };
     }
-    const body = path.startsWith("/api/v1/credentials") ? launchCredentials : [];
+    const body = path.startsWith("/api/v1/credentials")
+      ? launchCredentials
+      : path.startsWith("/api/v1/inventories") ? inventories : [];
     return { ok: true, status: 200, text: async () => JSON.stringify(body) };
   };
   const { openLaunchPrompt } = await load("features/templates.js");
@@ -234,6 +236,25 @@ test("the launch dialog keeps the stored credentials in the payload", async () =
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(posts.length, 1, "the launch did not post");
   assert.deepEqual([...posts[0].credential_ids].sort(), ["netbox-1", "ssh-1", "vault-1"]);
+});
+
+test("the launch dialog names the template and shows the inventory", async () => {
+  const i18n = await load("core/i18n.js");
+  i18n.setCatalog("de", catalog("de"));
+  try {
+    await openLaunch("ansible", {
+      name: "Deploy web",
+      inventory_id: "inv-1",
+      spec: { job_type: "run", tags: "", skip_tags: "", limit: "" },
+    }, false, [{ id: "inv-1", name: "Web hosts" }]);
+    const dialog = document.querySelector("#launch-prompt");
+    assert.match(dialog.querySelector("h2").innerHTML, /Deploy web/, "the launch title does not name the template");
+    assert.match(dialog.querySelector("#launch-inventory").innerHTML, /Web hosts/, "the launch dialog does not show the inventory");
+    assert.equal(dialog.querySelector('select[name="inventory_id"]'), null, "the inventory became an unprompted field");
+    dialog.remove();
+  } finally {
+    i18n.setCatalog("de");
+  }
 });
 
 test("a partial prompt shows and posts only the listed fields", async () => {

@@ -3,16 +3,58 @@ import { t } from "./i18n.js";
 
 let focusTrigger = null;
 let dialogSerial = 0;
+let lastOverlayClick = 0;
+let clickBlocker = null;
 let handle = () => {};
 const modalStack = [];
+const modalCleanups = new Map();
+const liveDialogs = new Map();
 
 export function configureDialogs(onError) {
   handle = onError;
 }
 
+function clearClickBlocker() {
+  if (!clickBlocker) return;
+  clickBlocker.remove();
+  clickBlocker = null;
+}
+
+function blockClickThrough() {
+  clearClickBlocker();
+  const blocker = document.createElement("div");
+  blocker.className = "click-through-blocker";
+  blocker.setAttribute("aria-hidden", "true");
+  blocker.style.cssText = "position:fixed;inset:0;z-index:2147483647";
+  const release = () => {
+    if (clickBlocker === blocker) clickBlocker = null;
+    blocker.remove();
+  };
+  blocker.addEventListener("click", (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    release();
+  });
+  document.body.appendChild(blocker);
+  clickBlocker = blocker;
+  const timer = window.setTimeout(release, 500);
+  if (timer && typeof timer.unref === "function") timer.unref();
+}
+
+export function closeOverlays() {
+  for (const overlay of [...document.querySelectorAll(".overlay")]) {
+    const cleanup = modalCleanups.get(overlay);
+    const close = liveDialogs.get(overlay);
+    if (cleanup) cleanup();
+    if (close) close();
+    else overlay.remove();
+  }
+}
+
 document.addEventListener("click", (event) => {
   const target = event.target instanceof Element ? event.target.closest("a[href], button") : null;
   if (target) focusTrigger = target;
+  if (event.target instanceof Element && event.target.closest(".overlay")) lastOverlayClick = Date.now();
 }, true);
 
 export function focusOpener() {
@@ -107,6 +149,7 @@ export function makeModal(overlay, close, opener = focusOpener()) {
     });
   };
   const cleanup = () => {
+    modalCleanups.delete(overlay);
     const index = modalStack.lastIndexOf(overlay);
     if (index >= 0) modalStack.splice(index, 1);
     overlay.removeEventListener("keydown", onKeydown);
@@ -115,6 +158,7 @@ export function makeModal(overlay, close, opener = focusOpener()) {
     if (window.visualViewport) window.visualViewport.removeEventListener("resize", onViewportChange);
     if (revealFrame) cancelFrame(revealFrame);
   };
+  modalCleanups.set(overlay, cleanup);
   modalStack.push(overlay);
   overlay.addEventListener("keydown", onKeydown);
   document.addEventListener("keydown", onKeydown, true);
@@ -150,6 +194,7 @@ export function openDialog({ id, formId, title, body, submit, onSubmit, danger, 
       </${shellTag}>
     </div>`;
   document.body.appendChild(overlay);
+  clearClickBlocker();
   const card = overlay.querySelector(".overlay-card");
   const shell = overlay.querySelector(".dialog-form");
   if (formId && form) shell.id = formId;
@@ -158,10 +203,18 @@ export function openDialog({ id, formId, title, body, submit, onSubmit, danger, 
   shell.addEventListener("change", () => { dirty = true; });
   const remove = () => {
     if (!overlay.isConnected) return true;
+    liveDialogs.delete(overlay);
     if (onClose) onClose();
     overlay.remove();
+    if (Date.now() - lastOverlayClick < 500) blockClickThrough();
     return true;
   };
+  liveDialogs.set(overlay, () => {
+    if (!overlay.isConnected) return;
+    liveDialogs.delete(overlay);
+    if (onClose) onClose();
+    overlay.remove();
+  });
   const requestClose = async () => {
     if (dirty && !(await discardDialog())) return false;
     return remove();
