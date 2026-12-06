@@ -481,6 +481,25 @@ function stateObject() {
   };
 }
 
+function memoryStorage() {
+  const values = new Map();
+  return {
+    getItem(key) {
+      const name = String(key);
+      return values.has(name) ? values.get(name) : null;
+    },
+    setItem(key, value) {
+      values.set(String(key), String(value));
+    },
+    removeItem(key) {
+      values.delete(String(key));
+    },
+    clear() {
+      values.clear();
+    },
+  };
+}
+
 function install() {
   const document = new Document();
   globalThis.Element = Element;
@@ -513,6 +532,7 @@ function install() {
     clearInterval,
   };
   globalThis.localStorage = { getItem() { return null; }, setItem() {}, removeItem() {} };
+  globalThis.sessionStorage = memoryStorage();
   globalThis.EventSource = class {
     addEventListener() {}
     close() {}
