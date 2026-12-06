@@ -24,7 +24,8 @@ The fixtures hold the same representative data:
   `fixture-write-token` (write scope, no expiry), and
   `fixture-expired-token` (read scope, expired on `2026-01-01`)
 - sessions `fixture-session-admin` and `fixture-session-user` with fixed
-  fixture-only tokens and complete `id`, `created_at`, and `last_seen_at`
+  fixture-only tokens, a far-future expiry, and complete `id`, `created_at`,
+  and `last_seen_at`
 - hook `Fixture hook` with an accepted test delivery and an ignored delivery
 
 No credentials were created. The fixture directories contain no `secret.key`
