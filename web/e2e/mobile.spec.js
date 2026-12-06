@@ -513,7 +513,10 @@ test("watches a wrapped job log, cancels the job and relaunches it", async ({ pa
   expect(await firstLine.evaluate((element) => getComputedStyle(element).whiteSpace)).toBe("pre-wrap");
   await noHorizontalScroll(page);
 
-  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByRole("button", { name: "Cancel job", exact: true }).click();
+  const stop = page.locator("#confirm-dialog");
+  await expect(stop).toContainText(template.name);
+  await stop.getByRole("button", { name: "Cancel job", exact: true }).click();
   await expect(page.locator(".main .pill").first()).toHaveText("Canceled", { timeout: 30000 });
 
   await page.reload();
@@ -523,10 +526,13 @@ test("watches a wrapped job log, cancels the job and relaunches it", async ({ pa
   const confirm = page.getByRole("dialog");
   await expect(confirm.getByRole("heading", { name: "Relaunch", exact: true })).toBeVisible();
   await confirm.getByRole("button", { name: "Relaunch", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Cancel", exact: true })).toBeVisible({ timeout: 30000 });
+  await expect(page.getByRole("button", { name: "Cancel job", exact: true })).toBeVisible({ timeout: 30000 });
   await noHorizontalScroll(page);
 
-  await page.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.getByRole("button", { name: "Cancel job", exact: true }).click();
+  const stopAgain = page.locator("#confirm-dialog");
+  await expect(stopAgain).toContainText(template.name);
+  await stopAgain.getByRole("button", { name: "Cancel job", exact: true }).click();
   await expect(page.locator(".main .pill").first()).toHaveText("Canceled", { timeout: 30000 });
 });
 

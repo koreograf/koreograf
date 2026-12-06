@@ -304,6 +304,17 @@ test("relaunch actions show for an operator and stay hidden for a viewer", async
   assert.equal(jobActions(successful, template), "");
 });
 
+test("the running job action is labelled Cancel job", async () => {
+  const state = await import(pathToFileURL(join(__dirname, "..", "js", "core", "state.js")).href);
+  const { jobActions } = await load();
+  state.setMe({ is_admin: false, display_name: "Operator", teams: [{ id: "team-1", role: "operator" }] });
+  state.setTeamId("team-1");
+  const running = jobActions({ id: "job-1", name: "Slow", tool: "shell", status: "running" }, null);
+  assert.match(running, /data-action="cancel"/);
+  assert.match(running, />cancel_job</);
+  assert.doesNotMatch(running, />cancel</);
+});
+
 test("the parameters tab links back to the source job", async () => {
   const { jobParameters } = await load();
   const html = jobParameters({
