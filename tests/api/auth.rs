@@ -556,7 +556,8 @@ async fn signed_in_user_can_read_their_own_account() {
         Some(json!({
             "display_name": "Nia Klein",
             "email": "nia@example.com",
-            "password": "nia-secret-2"
+            "password": "nia-secret-2",
+            "current_password": "nia-secret-1"
         })),
     )
     .await;
@@ -2184,7 +2185,8 @@ async fn a_password_change_ends_the_other_sessions_but_keeps_the_current_one() {
         None,
         Some(json!({
             "display_name": "Password User",
-            "password": "password-user-2"
+            "password": "password-user-2",
+            "current_password": "password-user-1"
         })),
     )
     .await;
@@ -2274,4 +2276,177 @@ async fn a_password_change_ends_the_other_sessions_but_keeps_the_current_one() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{new_body}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_local_password_change_requires_the_current_password() {
+    let harness = TestApp::boot("password-confirm", Options::default());
+    let app = harness.app.clone();
+    let (status, _, admin_cookie) = call(
+        &app,
+        "POST",
+        "/api/v1/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let admin_cookie = admin_cookie.expect("admin cookie");
+    let (status, created, _) = call(
+        &app,
+        "POST",
+        "/api/v1/users",
+        Some(&admin_cookie),
+        None,
+        Some(json!({
+            "username": "current-password-user",
+            "display_name": "Current Password User",
+            "password": "current-pass-1",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let cookie = call(
+        &app,
+        "POST",
+        "/api/v1/login",
+        None,
+        None,
+        Some(json!({"username": "current-password-user", "password": "current-pass-1"})),
+    )
+    .await
+    .2
+    .expect("user cookie");
+
+    let (status, missing, _) = call(
+        &app,
+        "PUT",
+        "/api/v1/me",
+        Some(&cookie),
+        None,
+        Some(json!({
+            "display_name": "Current Password User",
+            "password": "current-pass-2"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{missing}");
+    assert_eq!(missing["error"], "current_password_is_wrong");
+
+    let (status, wrong, _) = call(
+        &app,
+        "PUT",
+        "/api/v1/me",
+        Some(&cookie),
+        None,
+        Some(json!({
+            "display_name": "Current Password User",
+            "password": "current-pass-2",
+            "current_password": "not-the-current-password"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong}");
+    assert_eq!(wrong["error"], "current_password_is_wrong");
+
+    let (status, kept, _) = call(
+        &app,
+        "POST",
+        "/api/v1/login",
+        None,
+        None,
+        Some(json!({"username": "current-password-user", "password": "current-pass-1"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+
+    let (status, saved, _) = call(
+        &app,
+        "PUT",
+        "/api/v1/me",
+        Some(&cookie),
+        None,
+        Some(json!({
+            "display_name": "Current Password User",
+            "password": "current-pass-2",
+            "current_password": "current-pass-1"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+
+    let (status, old_password, _) = call(
+        &app,
+        "POST",
+        "/api/v1/login",
+        None,
+        None,
+        Some(json!({"username": "current-password-user", "password": "current-pass-1"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{old_password}");
+    let (status, new_password, _) = call(
+        &app,
+        "POST",
+        "/api/v1/login",
+        None,
+        None,
+        Some(json!({"username": "current-password-user", "password": "current-pass-2"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{new_password}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ldap_profile_update_keeps_the_directory_password() {
+    let harness = TestApp::boot("ldap-profile-password", Options::default());
+    let app = harness.app.clone();
+    harness
+        .execute_sql(
+            "INSERT INTO users (id, username, display_name, password_hash, auth_source, is_admin, created_at)
+             VALUES ('ldap-profile-user', 'ldap-profile-user', 'LDAP User', NULL, 'ldap', 0, '2026-01-01T00:00:00Z')",
+        )
+        .await;
+    harness
+        .execute_sql(
+            "INSERT INTO sessions (token, id, user_id, created_at, last_seen_at, expires_at)
+             VALUES ('ldap-profile-token', 'ldap-profile-session', 'ldap-profile-user', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2099-01-01T00:00:00Z')",
+        )
+        .await;
+    let cookie = "koreograf_session=ldap-profile-token";
+
+    let (status, saved, _) = call(
+        &app,
+        "PUT",
+        "/api/v1/me",
+        Some(cookie),
+        None,
+        Some(json!({
+            "display_name": "LDAP User Renamed",
+            "email": null
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["display_name"], "LDAP User Renamed");
+
+    let (status, directory, _) = call(
+        &app,
+        "PUT",
+        "/api/v1/me",
+        Some(cookie),
+        None,
+        Some(json!({
+            "display_name": "LDAP User Renamed",
+            "password": "ldap-pass-2",
+            "current_password": "ldap-pass-1"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{directory}");
+    assert_eq!(
+        directory["error"],
+        "the_password_comes_from_ldap_or_active_directory"
+    );
 }

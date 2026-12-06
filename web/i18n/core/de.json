@@ -47,6 +47,7 @@
   "created": "Angelegt",
   "credential": "+ Zugang",
   "credentials": "Zugänge",
+  "current_password": "Aktuelles Passwort",
   "danger_zone": "Gefahrenbereich",
   "day_ago": "vor 1 Tag",
   "days_ago": "vor {count} Tagen",

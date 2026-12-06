@@ -47,6 +47,7 @@
   "created": "Created",
   "credential": "+ Credential",
   "credentials": "Credentials",
+  "current_password": "Current password",
   "danger_zone": "Danger zone",
   "day_ago": "1 d ago",
   "days_ago": "{count} d ago",

@@ -49,6 +49,7 @@
   "credentials_are_not_json": "Credentials are not JSON.",
   "credentials_cannot_be_read": "Credentials cannot be read.",
   "cross_origin_request_is_not_allowed": "The request came from another origin and was refused.",
+  "current_password_is_wrong": "The current password is wrong.",
   "database_already_on_postgresql": "This installation already uses PostgreSQL. The wizard only moves SQLite data.",
   "database_check_empty_ok": "Every target table is empty.",
   "database_check_not_empty_failed": "The target already holds rows.",

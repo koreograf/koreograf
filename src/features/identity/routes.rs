@@ -232,6 +232,12 @@ pub async fn update_me(
             "the_password_comes_from_ldap_or_active_directory",
         ));
     }
+    if existing.auth_source == "local"
+        && !body.password.is_empty()
+        && !local_password_ok(Some(&existing), &body.current_password)
+    {
+        return Err(ApiError::bad("current_password_is_wrong"));
+    }
     let email = profile_email(
         &existing.auth_source,
         existing.email.as_deref(),

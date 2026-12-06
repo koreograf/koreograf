@@ -782,7 +782,8 @@ fn only_the_session_that_changes_the_password_survives() {
             None,
             Some(json!({
                 "display_name": "Prop session",
-                "password": "prop-session-new-pass"
+                "password": "prop-session-new-pass",
+                "current_password": "prop-session-pass"
             })),
         ));
         assert_eq!(status, StatusCode::OK, "{changed}");

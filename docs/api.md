@@ -98,7 +98,7 @@ API errors are `{"error": "<key>"}` with optional `vars`. A missing team role is
 
 ## Session responses
 
-`GET /api/v1/me`, `PUT /api/v1/me`, and a successful `POST /api/v1/login` return one profile object with `id`, `username`, `display_name`, `auth_source`, `email`, `is_admin`, `teams`, and `memberships`. `email` is a string or `null`. Each team has `id`, `name`, `description`, `ldap_group` (string or `null`), `organization_id`, `organization_name`, and `role`. Each membership has `team_id`, `team_name`, `organization_id`, `organization_name`, `role`, and `source`.
+`GET /api/v1/me`, `PUT /api/v1/me`, and a successful `POST /api/v1/login` return one profile object with `id`, `username`, `display_name`, `auth_source`, `email`, `is_admin`, `teams`, and `memberships`. `email` is a string or `null`. Each team has `id`, `name`, `description`, `ldap_group` (string or `null`), `organization_id`, `organization_name`, and `role`. Each membership has `team_id`, `team_name`, `organization_id`, `organization_name`, `role`, and `source`. A local account that sets `password` must also send `current_password`; a missing or wrong value is 400 `current_password_is_wrong`. An LDAP account keeps its password in the directory.
 
 `GET /api/v1/users` returns an array of account summaries with `id`, `username`, `display_name`, `auth_source`, `email`, `is_admin`, `disabled`, `created_at`, and `team_count`. `POST /api/v1/users` returns 201 with that summary. `GET /api/v1/users/{id}` and `PUT /api/v1/users/{id}` return the summary plus `memberships`; `team_count` matches the length of that list.
 
