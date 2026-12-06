@@ -1125,8 +1125,8 @@ textarea { min-height: 88px; resize: vertical; }
   border-radius: 12px;
   background: var(--panel);
 }
-.st-filters .field { flex: 1 1 10rem; }
-.st-filters select { max-width: 100%; }
+.st-filters .field { flex: 1 1 10rem; min-width: 0; }
+.st-filters select { width: 100%; min-width: 0; max-width: 100%; }
 .st-tree { display: grid; gap: 8px; min-width: 0; }
 .st-play {
   min-width: 0;
