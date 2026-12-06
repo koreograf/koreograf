@@ -123,6 +123,7 @@
   "nav.administration": "Administration",
   "nav.operations": "Operations",
   "nav.team": "Team",
+  "navigation": "Navigation",
   "netbox": "NetBox",
   "netbox_credential_address_hint": "Inventory sources use this address. A NetBox credential without an address cannot be used.",
   "network": "Network",

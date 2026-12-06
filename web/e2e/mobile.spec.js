@@ -53,6 +53,29 @@ async function goTo(page, label, menu = "Menu") {
   await noHorizontalScroll(page);
 }
 
+test("traps focus in the mobile navigation drawer", async ({ page }) => {
+  await page.setViewportSize({ width: 412, height: 923 });
+  await signIn(page);
+  const toggle = page.locator("#nav-toggle");
+  await toggle.click();
+  const drawer = page.getByRole("dialog", { name: "Navigation" });
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toHaveAttribute("aria-modal", "true");
+  await expect(page.locator(".main")).toHaveJSProperty("inert", true);
+  for (let index = 0; index < 10; index += 1) {
+    await page.keyboard.press("Tab");
+    expect(
+      await page.evaluate(() => Boolean(document.activeElement.closest(".side"))),
+      `tab stop ${index + 1} left the navigation drawer`,
+    ).toBe(true);
+  }
+  await page.keyboard.press("Escape");
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(page.locator(".main")).toHaveJSProperty("inert", false);
+  await expect(page.getByRole("dialog", { name: "Navigation" })).toHaveCount(0);
+});
+
 async function expectPhoneShell(page, where) {
   const toggle = page.getByRole("button", { name: "Menu", exact: true });
   await expect(toggle, `${where} has no hamburger`).toBeVisible();
