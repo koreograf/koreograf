@@ -45,10 +45,10 @@ test("a workflow needs an apply node for the OpenTofu confirmation", async () =>
 test("edges leave from the right side at the port of their kind", async () => {
   const { edgePoint } = await loadEditor();
   const node = { x: 10, y: 20 };
-  assert.deepEqual(edgePoint(node, "success"), { x: 210, y: 60 });
-  assert.deepEqual(edgePoint(node, "failure"), { x: 210, y: 96 });
-  assert.deepEqual(edgePoint(node, "always"), { x: 210, y: 78 });
-  assert.deepEqual(edgePoint(node, "unknown"), { x: 210, y: 60 });
+  assert.deepEqual(edgePoint(node, "success"), { x: 210, y: 56 });
+  assert.deepEqual(edgePoint(node, "failure"), { x: 210, y: 104 });
+  assert.deepEqual(edgePoint(node, "always"), { x: 210, y: 80 });
+  assert.deepEqual(edgePoint(node, "unknown"), { x: 210, y: 56 });
 });
 
 test("edge kinds share the on_success, on_failure and always labels", async () => {

@@ -36,3 +36,18 @@ test("an edited team payload keeps the chosen organization", async () => {
     organization_id: "org-1",
   });
 });
+
+test("a member role select names the member it belongs to", async () => {
+  const i18n = await import(pathToFileURL(join(__dirname, "..", "js", "core", "i18n.js")).href);
+  i18n.setCatalog("de", {
+    role_of: "Rolle von {name}",
+    viewer: "Betrachter",
+    operator: "Operator",
+    owner: "Besitzer",
+  });
+  const { roleSelect } = await load();
+  const html = roleSelect({ username: "bob", display_name: "Bob", role: "viewer" });
+  assert.match(html, /aria-label="Rolle von Bob"/);
+  assert.match(html, /data-member-role="bob"/);
+  assert.match(html, /data-current="viewer"/);
+});

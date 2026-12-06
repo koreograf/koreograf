@@ -18,7 +18,7 @@ async function signIn(page, user, pass) {
   await page.goto("/");
   const language = page.locator("[data-lang-button]");
   await expect(language).toBeVisible();
-  if ((await language.getAttribute("aria-label")) === "Sprache") {
+  if ((await language.getAttribute("aria-label")).startsWith("Sprache")) {
     await language.click();
     await page.getByRole("option", { name: /English/ }).click();
   }

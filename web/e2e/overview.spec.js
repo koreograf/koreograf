@@ -22,8 +22,8 @@ async function textLines(locator) {
 
 async function signInAs(page, user, secret) {
   await page.goto("/");
-  await expect(page.getByRole("button", { name: /^(Sprache|Language)$/ })).toBeVisible();
-  const german = page.getByRole("button", { name: "Sprache", exact: true });
+  await expect(page.getByRole("button", { name: /^(Sprache|Language)/ })).toBeVisible();
+  const german = page.getByRole("button", { name: /^Sprache/ });
   if (await german.isVisible()) {
     await german.click();
     await page.getByRole("option", { name: /English/ }).click();

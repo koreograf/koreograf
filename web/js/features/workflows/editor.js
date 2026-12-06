@@ -26,7 +26,7 @@ export function workflowTofuApply(graph, templates) {
   });
 }
 
-const PORT_OFFSETS = { success: 40, failure: 76, always: 58 };
+const PORT_OFFSETS = { success: 36, failure: 84, always: 60 };
 const PORT_SYMBOLS = { success: "✓", failure: "✗", always: "↻" };
 const TOOL_ICONS = {
   ansible: `<circle cx="8" cy="8" r="6.4" fill="none" stroke="currentColor" stroke-width="1.3"></circle><path d="M8 3.6 10.7 12 8 10.1 5.3 12Z" fill="currentColor"></path>`,
