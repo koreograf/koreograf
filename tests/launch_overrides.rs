@@ -542,7 +542,7 @@ async fn a_prompt_list_narrows_an_enabled_master_flag() {
 }
 
 #[tokio::test]
-async fn prompt_field_lists_drop_unknown_and_mismatched_keys() {
+async fn prompt_field_lists_drop_mismatched_keys_and_name_unknown_ones() {
     let app = TestApp::boot("prompt-field-fit", Options::default());
     let (cookie, team) = app.sign_in().await;
 
@@ -552,11 +552,31 @@ async fn prompt_field_lists_drop_unknown_and_mismatched_keys() {
         &team,
         "Fit ansible",
         false,
-        &["action", "forks", "bogus", "tags", "limit", "limit"],
+        &["action", "tags", "limit", "limit"],
         json!({}),
     )
     .await;
     assert_eq!(ansible["prompt_fields"], json!(["limit", "tags"]));
+
+    for field in ["forks", "bogus"] {
+        let (status, rejected) = app
+            .call(
+                "POST",
+                "/api/templates",
+                Some(&cookie),
+                Some(&team),
+                Some(json!({
+                    "name": "Unknown prompt",
+                    "tool": "ansible",
+                    "entrypoint": "site.yml",
+                    "prompt_fields": [field],
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+        assert_eq!(rejected["error"], "unknown_prompt_field");
+        assert_eq!(rejected["vars"]["field"], field);
+    }
 
     let (status, shell) = app
         .call(

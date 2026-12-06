@@ -327,8 +327,7 @@ pub struct TemplateBody {
     update_on_launch: bool,
     #[serde(default)]
     prompt_on_launch: bool,
-    /// Fields the launch dialog may replace. Unknown or tool-mismatched keys
-    /// are ignored.
+    /// Fields the launch dialog may replace. An unknown name is rejected.
     #[serde(default)]
     prompt_fields: Vec<String>,
     #[serde(default, deserialize_with = "deserialize_present")]
@@ -871,6 +870,14 @@ fn build_template(
     }
     let credential_ids = chosen.ids;
     let credential_id = chosen.primary_id;
+    for field in &body.prompt_fields {
+        if !db::PROMPT_FIELDS.contains(&field.as_str()) {
+            return Err(ApiError::bad_vars(
+                "unknown_prompt_field",
+                [("field", field.as_str())],
+            ));
+        }
+    }
     let prompt_fields = db::normalize_prompt_fields(&body.tool, &body.prompt_fields);
     Ok((
         Template {

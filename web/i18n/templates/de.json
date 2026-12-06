@@ -22,6 +22,7 @@
   "launch_inventory": "Inventar: {name}",
   "launch_named": "Starten: „{name}“",
   "launch_no_inventory": "Kein Inventar",
+  "launch_options": "Startoptionen",
   "launch_with_options": "Mit Optionen starten",
   "launch_with_options_help": "Inventar, Zugangsdaten, Aktion, Ansible-Optionen und zusätzliche Variablen nur für diesen Lauf setzen. Die Vorlage bleibt unverändert.",
   "module_directory": "Modulverzeichnis",

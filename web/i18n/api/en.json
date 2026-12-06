@@ -298,6 +298,8 @@
   "tool_is_ansible_opentofu_or_shell": "Tool is ansible, opentofu, or shell.",
   "type_is_run_or_check": "Type is run or check.",
   "unknown_credential_type": "Unknown credential type.",
+  "unknown_launch_field": "The launch field {field} is unknown.",
+  "unknown_prompt_field": "The prompt field {field} is unknown.",
   "unknown_user_create_the_account_first": "Unknown user. Create the account first.",
   "username_2_64_characters_a_z_0_9": "Username: 2–64 characters, a-z, 0-9, dot, underscore, hyphen.",
   "username_is_invalid": "Username is invalid.",

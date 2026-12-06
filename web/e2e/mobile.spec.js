@@ -329,6 +329,7 @@ test("keeps the launch dialog limit field clear of the action bar", async ({ pag
   const openLaunchDialog = async (language) => {
     const row = page.locator("#template-table tbody tr").filter({ hasText: "Self-Heal" }).first();
     await expect(row).toBeVisible();
+    await row.getByRole("button", { name: language === "de" ? "Startoptionen" : "Launch options", exact: true }).click();
     await row.getByRole("button", { name: language === "de" ? "Mit Optionen starten" : "Launch with options", exact: true }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog.getByRole("heading")).toContainText("Self-Heal");

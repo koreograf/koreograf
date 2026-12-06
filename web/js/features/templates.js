@@ -423,13 +423,14 @@ async function pageTemplates() {
   const collapsed = collapsedGroups(teamId);
   const rowsFor = (shown) => shown.map((item) => {
     const entry = item.entrypoint || "—";
+    const launchOptions = (item.tool === "ansible" || item.tool === "opentofu") && !item.prompt_on_launch && !(item.prompt_fields || []).length;
     return `
       <tr>
         <td><a href="#/templates?edit=${esc(item.id)}">${esc(item.name)}</a><div class="small muted">${esc(item.description)}</div></td>
         <td class="tool narrow-hide">${esc(item.tool)}</td>
         <td class="mono entry narrow-hide"><span class="entry-path" title="${esc(entry)}">${esc(entry)}</span></td>
         <td class="small narrow-hide">${esc(templateOptionLine(item))}</td>
-        <td>${can("operator") ? `<div class="row"><button class="btn primary" type="button" data-launch="${esc(item.id)}">${h("launch")}</button>${(item.tool === "ansible" || item.tool === "opentofu") && !item.prompt_on_launch && !(item.prompt_fields || []).length ? `<button class="btn" type="button" data-launch-options="${esc(item.id)}">${h("launch_with_options")}</button>` : ""}</div>` : ""}</td>
+        <td>${can("operator") ? `<div class="row template-actions"><button class="btn primary" type="button" data-launch="${esc(item.id)}">${h("launch")}</button>${launchOptions ? `<details class="row-menu"><summary class="btn ghost" role="button" aria-haspopup="menu" aria-expanded="false" aria-label="${h("launch_options")}" title="${h("launch_options")}">⋯</summary><div class="row-menu-items"><button class="btn ghost" type="button" data-launch-options="${esc(item.id)}">${h("launch_with_options")}</button></div></details>` : ""}</div>` : ""}</td>
       </tr>`;
   });
   const headers = [t("name"), t("tool"), t("entry"), t("run_2"), ""];
@@ -454,6 +455,13 @@ async function pageTemplates() {
     </section>`;
   };
   const bindLaunch = (shown) => {
+    document.querySelectorAll(".row-menu").forEach((menu) => {
+      const summary = menu.querySelector("summary");
+      if (!summary) return;
+      menu.addEventListener("toggle", () => {
+        summary.setAttribute("aria-expanded", String(menu.open));
+      });
+    });
     document.querySelectorAll("[data-launch]").forEach((button) => {
       button.addEventListener("click", async () => {
         const item = shown.find((row) => row.id === button.dataset.launch);
@@ -469,6 +477,8 @@ async function pageTemplates() {
       button.addEventListener("click", async () => {
         const item = shown.find((row) => row.id === button.dataset.launchOptions);
         if (!item) return;
+        const menu = button.closest("details");
+        if (menu) menu.open = false;
         try {
           await openLaunchPrompt(item, true);
         } catch (error) {

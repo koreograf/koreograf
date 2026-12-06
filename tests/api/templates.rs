@@ -1424,3 +1424,89 @@ async fn a_template_or_workflow_in_use_cannot_be_deleted() {
         templates_and_workflows_in_use_are_refused(&harness).await;
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_launch_and_prompt_fields_are_named() {
+    let harness = TestApp::boot("unknown-launch-field", Options::default());
+    let app = harness.app.clone();
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().unwrap();
+
+    let (status, created, _) = call(
+        &app,
+        "POST",
+        "/api/v1/templates",
+        Some(&cookie),
+        Some(team),
+        Some(json!({
+            "name": "Unknown fields",
+            "tool": "ansible",
+            "entrypoint": "site.yml",
+            "no_environment": true,
+            "prompt_on_launch": true,
+            "spec": {"job_type": "run"},
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap();
+
+    let (status, rejected, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/templates/{id}/launch"),
+        Some(&cookie),
+        Some(team),
+        Some(json!({"spec": {"job_tags": "x"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    assert_eq!(rejected["error"], "unknown_launch_field");
+    assert_eq!(rejected["vars"]["field"], "job_tags");
+
+    let known = json!({
+        "name": "Unknown fields",
+        "tool": "ansible",
+        "entrypoint": "site.yml",
+        "no_environment": true,
+        "prompt_on_launch": true,
+        "prompt_fields": ["limit"],
+        "spec": {"job_type": "run"},
+    });
+    let (status, saved, _) = call(
+        &app,
+        "PUT",
+        &format!("/api/v1/templates/{id}"),
+        Some(&cookie),
+        Some(team),
+        Some(known.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["prompt_fields"], json!(["limit"]));
+
+    let mut unknown = known;
+    unknown["prompt_fields"] = json!(["job_tags"]);
+    let (status, rejected, _) = call(
+        &app,
+        "PUT",
+        &format!("/api/v1/templates/{id}"),
+        Some(&cookie),
+        Some(team),
+        Some(unknown),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    assert_eq!(rejected["error"], "unknown_prompt_field");
+    assert_eq!(rejected["vars"]["field"], "job_tags");
+}

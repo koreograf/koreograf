@@ -133,6 +133,11 @@ export function roleLabel(role) {
   }[role] || role;
 }
 
+function accountRole() {
+  const team = (appState.me.teams || []).find((item) => item.id === appState.teamId);
+  return team ? roleLabel(team.role) : t("no_team");
+}
+
 export function closeLive() {
   appState.setGeneration(appState.generation + 1);
   document.querySelector("#schedule-form")?.remove();
@@ -402,7 +407,7 @@ export function shell(title, body, actions) {
         <label class="field"><span class="small">${h("organization_team")}</span><select id="team-select">${options || `<option value="">${h("no_team")}</option>`}</select></label>
         ${nav ? `<nav class="nav">${nav}</nav>` : ""}
         <div class="side-foot">
-          <a class="account-link" href="#/account">${esc(appState.me.display_name)} · ${esc(roleLabel(roleOf()))}${appState.me.auth_source === "ldap" ? " · LDAP" : ""}</a>
+          <a class="account-link" href="#/account">${esc(appState.me.display_name)} · ${esc(accountRole())}${appState.me.auth_source === "ldap" ? " · LDAP" : ""}</a>
           ${versionSlot()}
           ${themeSwitch()}
           ${langSwitch()}
@@ -514,7 +519,7 @@ export function needTeam() {
 
 export function renderLogin(message, tone, vars, username) {
   const kind = tone === "good" ? "good" : "bad";
-  const invalid = kind === "bad" && username !== undefined;
+  const invalid = kind === "bad" && username !== undefined && message !== "too_many_sign_in_attempts";
   const errorId = invalid ? "login-error" : "";
   appState.app.innerHTML = `
     <div class="login-wrap">
@@ -565,7 +570,11 @@ export function renderLogin(message, tone, vars, username) {
       form.password.removeAttribute("aria-describedby");
       go(postLoginHash());
     } catch (error) {
-      renderLogin(error.message || "invalid_username_or_password", "bad", error.vars, entered);
+      const key = error.message || "invalid_username_or_password";
+      const messageVars = key === "too_many_sign_in_attempts"
+        ? { seconds: (error.vars && error.vars.seconds) || "60" }
+        : error.vars;
+      renderLogin(key, "bad", messageVars, entered);
       const password = document.querySelector("#login-form [name=password]");
       if (password) password.focus();
     }
@@ -598,7 +607,7 @@ export const ROUTE_TITLES = {
 
 export function routeTitle(parts) {
   const key = parts.length ? ROUTE_TITLES[parts[0]] : "overview";
-  return key ? t(key) : t("loading");
+  return key ? t(key) : t("page_not_found");
 }
 
 export function skeletonBody() {
@@ -694,8 +703,10 @@ export async function route() {
     if (!back) window.scrollTo(0, 0);
     try {
       const matched = matchRoute(hashPath);
-      if (!matched) shell(t("page"), `<div class="card">${h("this_page_does_not_exist")}</div>`);
-      else {
+      if (!matched) {
+        document.title = `${t("page_not_found")} – Koreograf`;
+        shell(t("page_not_found"), `<div class="card"><p>${h("this_page_does_not_exist")}</p><p><a class="btn" href="#/">${h("back_to_overview")}</a></p></div>`);
+      } else {
         const result = await matched.handler(matched.params);
         if (result && result.redirect) {
           location.replace(result.redirect);

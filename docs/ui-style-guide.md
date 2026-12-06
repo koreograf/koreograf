@@ -138,7 +138,7 @@ A list page puts its search in `.search`, optional filters in `.filter-row`, and
 
 A file path in a cell uses `td.entry` with a `span.entry-path` inside. The span stays on one line, ends in an ellipsis when the column is narrow, and carries the full path in `title`; the templates list shows the pattern.
 
-A name column uses `td.cell-name`: the cell stays on one line and ends in an ellipsis when the column is narrow, and its link carries the full value in `title`. A host name uses `.host-name` so it stays on one line and never breaks inside the word. The 640 px card layout restores normal wrapping for both. The overview tables use a fixed column layout above 640 px, so a long name never pushes a status pill out of the card.
+A name column uses `td.cell-name`: the cell stays on one line and ends in an ellipsis when the column is narrow, and its link carries the full value in `title`. A host name uses `.host-name` so it stays on one line and never breaks inside the word. The 640 px card layout restores normal wrapping for both. The overview tables use a fixed column layout above 640 px, so a long name never pushes a status pill out of the card. A template row keeps one primary Launch button; when the template has no prompted field, a `.row-menu` beside it holds Launch with options.
 
 ### Status pills
 
@@ -205,7 +205,7 @@ Use `.overlay` for the backdrop and `.overlay-card` for the panel. `openDialog` 
 
 ### Assistant panel
 
-When the assistant is enabled, `.assistant-dock` sits fixed in the bottom-right corner with `.assistant-launcher`. The launcher opens `.assistant-panel`, which is mounted outside `#app` so a route change keeps the transcript and a pending confirmation. The panel reuses `.assistant-thread`, `.assistant-message`, `.assistant-confirm`, and `.assistant-compose` from the assistant feature. Assistant answers render the safe Markdown subset in `.assistant-markdown` (bold, inline code, lists, and http(s) links); user turns stay escaped text. A reload restores the transcript from `sessionStorage`. `.assistant-context-chip` carries the current page and its `.chip-remove` drops the context for the next message. The panel is `role="dialog"`, the launcher carries `aria-expanded`, Escape closes it, and focus moves to the composer and back to the launcher. At 640 px the panel becomes a fullscreen sheet with `100dvh` and safe-area padding. The assistant has no sidebar entry.
+When the assistant is enabled, `.assistant-dock` sits fixed in the bottom-right corner with `.assistant-launcher`. The launcher opens `.assistant-panel`, which is mounted outside `#app` so a route change keeps the transcript and a pending confirmation. The panel reuses `.assistant-thread`, `.assistant-message`, `.assistant-confirm`, and `.assistant-compose` from the assistant feature. Assistant answers render the safe Markdown subset in `.assistant-markdown` (bold, inline code, lists, and http(s) links); user turns stay escaped text. A reload restores the transcript from `sessionStorage`. `.assistant-context-chip` carries the current page and its `.chip-remove` drops the context for the next message. The panel is `role="dialog"`, the launcher carries `aria-expanded`, Escape closes it, and focus moves to the composer and back to the launcher. The launcher hides while a focused control in `main` would sit under it, so it never covers that control. At 640 px the panel becomes a fullscreen sheet with `100dvh` and safe-area padding. The assistant has no sidebar entry.
 
 ### Logs and code
 

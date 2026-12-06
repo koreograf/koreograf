@@ -708,8 +708,9 @@ pub fn prompt_field_fits_tool(tool: &str, field: &str) -> bool {
     }
 }
 
-/// Drops unknown keys and keys that do not fit the tool, removes duplicates,
-/// and returns the canonical order.
+/// Drops keys that do not fit the tool, removes duplicates, and returns the
+/// canonical order. A caller that accepts stored fields rejects unknown names
+/// before this point.
 pub fn normalize_prompt_fields(tool: &str, fields: &[String]) -> Vec<String> {
     PROMPT_FIELDS
         .iter()

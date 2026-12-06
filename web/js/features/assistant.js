@@ -19,6 +19,31 @@ const TRANSCRIPT_KEY = "koreograf.assistant.transcript";
 const MAX_STORED_TURNS = 40;
 const CONTEXT_NAMES = new Map();
 
+function keepLauncherClear(target) {
+  const toggle = document.querySelector("#assistant-toggle");
+  const main = document.querySelector(".main");
+  if (!toggle || !main) return;
+  if (panelOpen || !target || !main.contains(target) || typeof target.getBoundingClientRect !== "function") {
+    toggle.hidden = false;
+    return;
+  }
+  const box = target.getBoundingClientRect();
+  const launcher = toggle.getBoundingClientRect();
+  const overlaps = box.width > 0
+    && box.height > 0
+    && launcher.width > 0
+    && launcher.height > 0
+    && box.right > launcher.left
+    && box.left < launcher.right
+    && box.bottom > launcher.top
+    && box.top < launcher.bottom;
+  toggle.hidden = overlaps;
+}
+
+if (typeof document !== "undefined" && document.addEventListener) {
+  document.addEventListener("focusin", (event) => keepLauncherClear(event.target));
+}
+
 function storedTranscript() {
   try {
     const raw = globalThis.sessionStorage && globalThis.sessionStorage.getItem(TRANSCRIPT_KEY);
@@ -430,6 +455,7 @@ export function openAssistantPanel(options = {}) {
   }
   panelOpen = true;
   panel.hidden = false;
+  toggle.hidden = false;
   toggle.setAttribute("aria-expanded", "true");
   renderContext();
   renderThread();
@@ -446,6 +472,7 @@ export function closeAssistantPanel() {
   if (!panel || !toggle || !panelOpen) return;
   panel.hidden = true;
   panelOpen = false;
+  toggle.hidden = false;
   toggle.setAttribute("aria-expanded", "false");
   toggle.focus();
 }
