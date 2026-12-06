@@ -308,6 +308,19 @@ test("a phone viewer also gets the desktop note and no danger tab", async () => 
   }
 });
 
+test("the jobs filter and backup file input shrink to the narrow width", () => {
+  const css = stylesheet();
+  const select = rule(css, ".filter-bar > .field select");
+  assert.ok(select, "the filter bar select rule is missing");
+  assert.match(select[1], /min-width:\s*0/, "a long template name widens the filter select");
+  assert.match(select[1], /max-width:\s*100%/, "the filter select may exceed its field");
+  const file = rule(css, '.main input[type="file"]');
+  assert.ok(file, "the file input rule is missing");
+  assert.match(file[1], /width:\s*100%/, "the file input does not fill its field");
+  assert.match(file[1], /min-width:\s*0/, "the file input forces its card wider than the phone");
+  assert.match(file[1], /max-width:\s*100%/, "the file input may exceed its field");
+});
+
 test("the host list keeps a compact sort control on phones", () => {
   const source = readFileSync(join(__dirname, "..", "js", "features", "inventories.js"), "utf8");
   assert.match(source, /id="host-sort"/);
