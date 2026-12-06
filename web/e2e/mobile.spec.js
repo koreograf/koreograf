@@ -906,6 +906,8 @@ test("a phone prompts for one field and keeps the prompt checkboxes usable", asy
   const master = edit.locator('input[name="prompt_on_launch"]');
   await master.check();
   await expect(boxes.first()).toBeChecked();
-  await expect(boxes.first()).toBeDisabled();
+  await expect(boxes.first()).toBeEnabled();
+  await boxes.first().uncheck();
+  await expect(master).not.toBeChecked();
   await noHorizontalScroll(page);
 });

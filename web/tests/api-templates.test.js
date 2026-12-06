@@ -147,6 +147,62 @@ async function openLaunch(tool, item, launchWithOptions = true) {
   return { form: dialog.querySelector(".dialog-form"), posts };
 }
 
+async function openTemplateForm(item = null) {
+  const state = await load("core/state.js");
+  state.setMe({ is_admin: true, display_name: "Admin", teams: [{ id: "t1", name: "Team", role: "owner" }] });
+  state.setTeamId("t1");
+  const main = document.createElement("main");
+  main.className = "main";
+  document.body.appendChild(main);
+  globalThis.fetch = async (path) => {
+    const body = path.startsWith("/api/v1/runner") ? {} : [];
+    return { ok: true, status: 200, text: async () => JSON.stringify(body) };
+  };
+  const { openTemplateDialog } = await load("features/templates.js");
+  await openTemplateDialog(item);
+  return document.querySelector("#template-dialog-form");
+}
+
+test("the tool select is the first field of the template form", async () => {
+  const form = await openTemplateForm();
+  const general = form.querySelector('[data-dialog-panel="general"]');
+  const controls = general.querySelectorAll("*").filter((node) => ["INPUT", "SELECT", "TEXTAREA"].includes(node.tagName));
+  assert.ok(controls.length, "the general tab has no fields");
+  assert.equal(controls[0].getAttribute("name"), "tool");
+});
+
+test("prompt on launch selects every field and a cleared field narrows the list", async () => {
+  const form = await openTemplateForm();
+  const master = form.prompt_on_launch;
+  assert.equal(master.checked, false, "a new template starts with no prompt fields");
+  master.checked = true;
+  master.dispatchEvent({ type: "change" });
+  const fields = form.querySelectorAll('input[name="prompt_field"]');
+  assert.ok(fields.length, "the prompt list is empty");
+  assert.ok(fields.every((input) => input.checked), "select all did not tick every field");
+  const limit = fields.find((input) => input.value === "limit");
+  limit.checked = false;
+  limit.dispatchEvent({ type: "change" });
+  assert.equal(master.checked, false, "the master stayed checked after clearing a field");
+  assert.equal(master.indeterminate, true, "the master did not show the partial selection");
+});
+
+test("the prompt payload stores a subset and leaves the select-all empty", async () => {
+  const { promptFieldsForTool, promptFieldsPayload } = await load("features/templates.js");
+  assert.deepEqual(promptFieldsPayload("ansible", ["limit"]), {
+    prompt_on_launch: false,
+    prompt_fields: ["limit"],
+  });
+  assert.deepEqual(promptFieldsPayload("ansible", promptFieldsForTool("ansible")), {
+    prompt_on_launch: true,
+    prompt_fields: [],
+  });
+  assert.deepEqual(promptFieldsPayload("shell", []), {
+    prompt_on_launch: false,
+    prompt_fields: [],
+  });
+});
+
 test("the launch dialog offers only the credential kinds the tool uses", async () => {
   const cases = [
     ["ansible", ["ssh"], ["aws"], true],
@@ -200,6 +256,17 @@ test("a partial prompt shows and posts only the listed fields", async () => {
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(posts.length, 1, "the launch did not post");
   assert.deepEqual(posts[0], { extra_vars: {}, spec: { limit: "db" } });
+});
+
+test("a prompt list wins over an enabled master flag", async () => {
+  const { form } = await openLaunch("ansible", {
+    prompt_on_launch: true,
+    prompt_fields: ["limit"],
+    spec: { job_type: "run", tags: "ping", limit: "web" },
+  }, false);
+  assert.ok(form.querySelector('input[name="limit"]'), "the listed limit is missing");
+  assert.equal(form.querySelector('input[name="tags"]'), null, "tags are not in the prompt list");
+  assert.equal(form.querySelector('select[name="inventory_id"]'), null, "the inventory is not in the prompt list");
 });
 
 test("the template validation errors map to their fields", async () => {

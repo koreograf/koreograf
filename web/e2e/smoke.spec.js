@@ -1533,6 +1533,15 @@ test("the target hint follows the tool and a stored secret keeps its remove row"
   await expect(switched).toHaveCount(0);
 });
 
+test("the template form starts with the tool select", async ({ page }) => {
+  await signInEnglish(page);
+  await page.goto("/#/templates?new=1");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: "New template" })).toBeVisible();
+  const first = dialog.locator(":is(input, select, textarea):visible").first();
+  await expect(first).toHaveAttribute("name", "tool");
+});
+
 test("a template can prompt for one field and keeps the other values", async ({ page }) => {
   test.setTimeout(60000);
   const suffix = `${test.info().project.name}-${Date.now()}`.replace(/\s+/g, "-");
@@ -1582,7 +1591,15 @@ test("a template can prompt for one field and keeps the other values", async ({ 
   await master.check();
   for (const box of await fieldBoxes.all()) {
     await expect(box).toBeChecked();
-    await expect(box).toBeDisabled();
+    await expect(box).toBeEnabled();
+  }
+  const tags = edit.locator('input[name="prompt_field"][value="tags"]');
+  await tags.uncheck();
+  await expect(tags).not.toBeChecked();
+  await expect(master).not.toBeChecked();
+  await master.check();
+  for (const box of await fieldBoxes.all()) {
+    await expect(box).toBeChecked();
   }
   await edit.getByRole("button", { name: "Save", exact: true }).click();
   await expect(edit).toHaveCount(0);

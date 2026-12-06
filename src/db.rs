@@ -726,11 +726,14 @@ impl Template {
         json_list(&self.prompt_fields)
     }
 
-    /// True when the template's master flag or its own list asks for `field`.
+    /// True when the template's own list asks for `field`, or the master flag
+    /// covers every field while that list is empty.
     pub fn prompts_field(&self, field: &str) -> bool {
-        self.prompt_on_launch
-            || (prompt_field_fits_tool(&self.tool, field)
-                && self.prompt_fields().iter().any(|item| item == field))
+        let fields = self.prompt_fields();
+        if fields.is_empty() {
+            return self.prompt_on_launch;
+        }
+        prompt_field_fits_tool(&self.tool, field) && fields.iter().any(|item| item == field)
     }
 }
 
