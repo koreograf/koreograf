@@ -37,7 +37,8 @@ export function initLanguage() {
 }
 
 export function setCatalog(id, table) {
-  messages[id] = table;
+  if (table === undefined) delete messages[id];
+  else messages[id] = table;
 }
 
 export async function loadCatalog(id) {

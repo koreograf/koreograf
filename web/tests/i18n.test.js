@@ -22,6 +22,15 @@ test("an unknown key stays as the key", async () => {
   assert.equal(lookup("en", "missing.key"), "missing.key");
 });
 
+test("clearing a catalog lets the next load fetch it again", async () => {
+  const { lookup, loadCatalog, setCatalog } = await load();
+  setCatalog("de", { greeting: "Hallo" });
+  setCatalog("de");
+  globalThis.fetch = async () => ({ json: async () => ({ greeting: "Servus" }) });
+  await loadCatalog("de");
+  assert.equal(lookup("de", "greeting"), "Servus");
+});
+
 test("the requested language wins over the German fallback", async () => {
   const { lookup, setCatalog } = await load();
   setCatalog("de", { greeting: "Hallo" });
