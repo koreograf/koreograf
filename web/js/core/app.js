@@ -1,6 +1,6 @@
 import * as appState from "./state.js";
 import { api } from "./api.js";
-import { configureDialogs, discardDialog } from "./dialog.js";
+import { closeOverlays, configureDialogs, discardDialog } from "./dialog.js";
 import { esc, h } from "./dom.js";
 import { FLAG_SVG, LANGUAGES, configureLanguage, currentLanguage, loadCatalog, setLang, t } from "./i18n.js";
 import { matchRoute } from "./router.js";
@@ -666,6 +666,7 @@ export async function route() {
     lastRouteHash = appState.shownHash;
     const previousHash = appState.shownHash;
     appState.setShownHash(nextHash);
+    closeOverlays();
     closeLive();
     if (appState.navToken) appState.navToken.abort();
     const hash = location.hash || "#/";

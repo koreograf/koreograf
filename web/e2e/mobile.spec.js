@@ -249,7 +249,7 @@ test("signs in, opens a labelled template list and launches from a fullscreen di
 
   await row.getByRole("button", { name: "Launch", exact: true }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog.getByRole("heading", { name: "Launch", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("heading")).toContainText(template.name);
   await expect(dialog).toHaveClass(/overlay-card/);
   const viewport = page.viewportSize();
   const box = await dialog.boundingBox();
@@ -331,7 +331,7 @@ test("keeps the launch dialog limit field clear of the action bar", async ({ pag
     await expect(row).toBeVisible();
     await row.getByRole("button", { name: language === "de" ? "Mit Optionen starten" : "Launch with options", exact: true }).click();
     const dialog = page.getByRole("dialog");
-    await expect(dialog.getByRole("heading", { name: language === "de" ? "Starten" : "Launch", exact: true })).toBeVisible();
+    await expect(dialog.getByRole("heading")).toContainText("Self-Heal");
     await dialog.locator('input[name="limit"]').focus();
   };
 
@@ -558,6 +558,9 @@ test("watches a wrapped job log, cancels the job and relaunches it", async ({ pa
   const row = page.locator("#template-table tbody tr").filter({ hasText: template.name }).first();
   await expect(row).toBeVisible();
   await row.getByRole("button", { name: "Launch", exact: true }).click();
+  const dialog = page.locator("#launch-prompt");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Launch", exact: true }).click();
   await expect(page).toHaveURL(/#\/jobs\/[0-9a-f-]+$/);
   await expect(page.getByText("mobile start", { exact: true })).toBeVisible({ timeout: 30000 });
   await expect(page.locator("#log-wrap")).toBeChecked();

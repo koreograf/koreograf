@@ -18,6 +18,9 @@ async function launchTofuPlan(page) {
   await page.getByRole("navigation").getByRole("link", { name: "Templates", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Templates" })).toBeVisible();
   await page.getByRole("row", { name: /Infrastruktur-Plan/ }).getByRole("button", { name: "Launch", exact: true }).click();
+  const dialog = page.locator("#launch-prompt");
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Launch", exact: true }).click();
   await expect(page).toHaveURL(/#\/jobs\/[0-9a-f-]+$/);
   await expect(page.locator(".spread .pill.successful").first()).toBeVisible({ timeout: 60000 });
 }

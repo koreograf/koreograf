@@ -100,15 +100,16 @@ test("a failed launch restores the dialog submit", async () => {
   assert.equal(location.hash, "#/jobs/job-2", "the retry did not open the new job");
 });
 
-test("the list launch disables its button before posting", async () => {
+test("the list launch opens the shared dialog and posts once from it", async () => {
   await setup();
   const router = await load("core/router.js");
   await load("features/templates.js");
   const templates = [{ id: "shell-1", name: "Healthcheck", tool: "shell", entrypoint: "check.sh", spec: {} }];
-  const pending = [];
+  let posts = 0;
   globalThis.fetch = async (path, init) => {
     if (init && init.method === "POST") {
-      return new Promise((resolve) => pending.push(() => resolve({ ok: true, status: 200, text: async () => JSON.stringify({ id: "job-1" }) })));
+      posts += 1;
+      return { ok: true, status: 200, text: async () => JSON.stringify({ id: "job-1" }) };
     }
     const body = path.startsWith("/api/v1/templates") ? templates : [];
     return { ok: true, status: 200, text: async () => JSON.stringify(body) };
@@ -118,9 +119,12 @@ test("the list launch disables its button before posting", async () => {
   const button = document.querySelector('[data-launch="shell-1"]');
   button.dispatchEvent({ type: "click" });
   await tick();
-  assert.equal(button.disabled, true, "the list launch no longer disables its button");
-  pending.forEach((resolve) => resolve());
+  assert.equal(posts, 0, "the list launch still starts the job at once");
+  const dialog = document.querySelector("#launch-prompt");
+  assert.ok(dialog, "the list launch did not open the shared dialog");
+  dialog.querySelector(".dialog-form").dispatchEvent({ type: "submit", preventDefault() {} });
   await tick();
   await tick();
+  assert.equal(posts, 1, "the launch dialog posted more than once");
   assert.equal(location.hash, "#/jobs/job-1");
 });

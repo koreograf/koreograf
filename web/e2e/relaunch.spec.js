@@ -66,6 +66,12 @@ async function waitFinished(page, id) {
   }, { timeout: 30000 }).toMatch(/^(successful|failed|canceled)$/);
 }
 
+async function jobTotal(page, templateId) {
+  const headers = await teamHeaders(page);
+  const response = await page.request.get(`/api/v1/jobs?limit=1&template_id=${encodeURIComponent(templateId)}`, { headers });
+  return (await response.json()).total;
+}
+
 test("relaunches a successful job from the list and shows the source link", async ({ page }) => {
   test.setTimeout(60000);
   const suffix = `${test.info().project.name}-${Date.now()}`.replace(/\s+/g, "-");
@@ -99,6 +105,30 @@ test("relaunches a successful job from the list and shows the source link", asyn
   await expect(page.getByRole("button", { name: "Relaunch", exact: true })).toBeVisible();
 });
 
+test("double-clicking the relaunch confirm starts one job and leaves no overlay", async ({ page }) => {
+  test.setTimeout(60000);
+  const suffix = `${test.info().project.name}-${Date.now()}`.replace(/\s+/g, "-");
+  await signIn(page);
+  const template = await createShellTemplate(page, `Relaunch double ${suffix}`, "#!/bin/sh\nexit 1\n");
+  const source = await launchAndWait(page, template.id);
+  expect(source.status).toBe("failed");
+
+  await page.goto("/#/");
+  await page.reload();
+  await expect(page.getByRole("heading", { level: 1, name: "Operations" })).toBeVisible();
+  const before = await jobTotal(page, template.id);
+  const button = page.locator(`[data-attention-relaunch="${source.id}"]`);
+  await expect(button).toBeVisible();
+  await button.click();
+  const confirm = page.locator("#confirm-dialog");
+  await expect(confirm.getByRole("heading", { name: "Relaunch", exact: true })).toBeVisible();
+  await confirm.locator('button[type="submit"]').dblclick();
+  await expect(page).toHaveURL(/#\/jobs\/[0-9a-f-]+$/);
+  await expect(page.locator(".overlay")).toHaveCount(0);
+  await expect.poll(() => jobTotal(page, template.id), { timeout: 30000 }).toBe(before + 1);
+  expect(await jobTotal(page, template.id)).toBe(before + 1);
+});
+
 test("relaunches a successful job with prompted changes", async ({ page }) => {
   test.setTimeout(60000);
   const suffix = `${test.info().project.name}-${Date.now()}`.replace(/\s+/g, "-");
@@ -118,7 +148,7 @@ test("relaunches a successful job with prompted changes", async ({ page }) => {
   await expect(row.getByRole("button", { name: "Relaunch with changes", exact: true })).toBeVisible();
   await row.getByRole("button", { name: "Relaunch with changes", exact: true }).click();
   const dialog = page.locator("#launch-prompt");
-  await expect(dialog.getByRole("heading", { name: "Relaunch with changes", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("heading")).toContainText(template.name);
   const extra = dialog.locator('textarea[name="extra_vars"]');
   await expect(extra).toHaveValue(/"stored": "yes"/);
   await extra.fill(JSON.stringify({ stored: "yes", changed: "yes" }, null, 2));
