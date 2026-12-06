@@ -104,20 +104,31 @@ fn wire_body(request: &str) -> &str {
         .unwrap_or("")
 }
 
-fn tool_call(name: &str, arguments: Value) -> Value {
+fn tool_calls(calls: &[(&str, Value)]) -> Value {
+    let calls = calls
+        .iter()
+        .enumerate()
+        .map(|(index, (name, arguments))| {
+            json!({
+                "id": format!("call_{}", index + 1),
+                "type": "function",
+                "function": {"name": name, "arguments": arguments.to_string()}
+            })
+        })
+        .collect::<Vec<_>>();
     json!({
         "choices": [{
             "message": {
                 "role": "assistant",
                 "content": "",
-                "tool_calls": [{
-                    "id": "call_1",
-                    "type": "function",
-                    "function": {"name": name, "arguments": arguments.to_string()}
-                }]
+                "tool_calls": calls
             }
         }]
     })
+}
+
+fn tool_call(name: &str, arguments: Value) -> Value {
+    tool_calls(&[(name, arguments)])
 }
 
 #[tokio::test]
@@ -414,4 +425,67 @@ async fn assistant_endpoints_return_the_documented_shape() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, json!({"ok": true}));
+}
+
+#[tokio::test]
+async fn two_write_calls_are_rejected_as_ambiguous() {
+    let harness = TestApp::boot("ambiguous-write", Options::default());
+    let admin = harness.login("admin", "test-admin-pass").await;
+    let (team, _) = team(&harness, &admin).await;
+    let project = demo_project(&harness, &admin, &team).await;
+
+    let (endpoint, server) = stub(tool_calls(&[
+        (
+            "sync_project",
+            json!({"id": project, "team_id": team.clone()}),
+        ),
+        (
+            "sync_project",
+            json!({"id": project, "team_id": team.clone()}),
+        ),
+    ]))
+    .await;
+    save_assistant(&harness, &admin, &endpoint, true).await;
+
+    let (status, body) = harness
+        .call(
+            "POST",
+            "/api/assistant/chat",
+            Some(&admin),
+            Some(&team),
+            Some(json!({"message": "two actions"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "assistant_action_is_ambiguous");
+    assert!(body.get("pending_action").is_none(), "{body}");
+    let _ = server.await;
+}
+
+#[tokio::test]
+async fn an_unknown_write_target_produces_no_confirmation() {
+    let harness = TestApp::boot("unknown-target", Options::default());
+    let admin = harness.login("admin", "test-admin-pass").await;
+    let (team, _) = team(&harness, &admin).await;
+
+    let (endpoint, server) = stub(tool_call(
+        "sync_project",
+        json!({"id": "missing-project", "team_id": team.clone()}),
+    ))
+    .await;
+    save_assistant(&harness, &admin, &endpoint, true).await;
+
+    let (status, body) = harness
+        .call(
+            "POST",
+            "/api/assistant/chat",
+            Some(&admin),
+            Some(&team),
+            Some(json!({"message": "sync a project that does not exist"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "assistant_target_not_found");
+    assert!(body.get("pending_action").is_none(), "{body}");
+    let _ = server.await;
 }
