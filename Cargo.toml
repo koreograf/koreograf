@@ -24,14 +24,14 @@ futures = "0.3"
 hex = "0.4"
 http-body-util = "0.1"
 ldap3 = { version = "0.12.0", default-features = false, features = ["tls-rustls-aws-lc-rs"] }
-nix = { version = "0.31", default-features = false, features = ["dir", "signal", "user", "fs", "process"] }
+nix = { version = "0.32", default-features = false, features = ["dir", "signal", "user", "fs", "process"] }
 percent-encoding = "2"
 rand = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls"] }
 rmcp = { version = "3.9.0", features = ["transport-io", "transport-streamable-http-server"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "logging", "std", "tls12"] }
 rustls-native-certs = "0.8"
-rusqlite = { version = "0.41", features = ["bundled", "backup"] }
+rusqlite = { version = "0.43", features = ["bundled", "backup"] }
 schemars = "1.2.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -47,7 +47,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 zip = { version = "9", default-features = false }
-deadpool-postgres = "0.14.2"
+deadpool-postgres = "0.15.0"
 
 [dev-dependencies]
 proptest = "1"
