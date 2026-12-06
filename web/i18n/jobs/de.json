@@ -2,6 +2,8 @@
   "all_hosts": "alle Hosts",
   "all_statuses": "Alle Status",
   "assistant_explain_failure": "Fehler erklären",
+  "cancel_job": "Auftrag abbrechen",
+  "cancel_job_prompt": "Den laufenden Auftrag \"{name}\" abbrechen? Der Lauf stoppt auf allen Hosts.",
   "changed": "Geändert",
   "counters": "Zähler",
   "date_window": "Zeitfenster: {from} – {to}",

@@ -1432,7 +1432,7 @@ export function jobActions(job, template) {
   const running = job.status === "pending" || job.status === "running";
   const hosts = Array.isArray(job.failed_hosts) ? job.failed_hosts : [];
   if (!can("operator")) return "";
-  if (running) return `<button class="btn danger" type="button" data-action="cancel">${h("cancel")}</button>`;
+  if (running) return `<button class="btn danger" type="button" data-action="cancel">${h("cancel_job")}</button>`;
   if (!["successful", "failed", "canceled"].includes(job.status)) return "";
   const failedHosts = job.status !== "successful" && job.tool === "ansible" && hosts.length
     ? `<button class="btn" type="button" data-action="relaunch-failed">${h("failed_hosts_only")}</button>`
@@ -2323,6 +2323,13 @@ async function pageJob(id) {
   };
   document.querySelectorAll("[data-action=cancel]").forEach((cancel) => {
     cancel.addEventListener("click", async () => {
+      const confirmed = await confirmDialog({
+        title: t("cancel_job"),
+        body: t("cancel_job_prompt", { name: job.name }),
+        confirmLabel: t("cancel_job"),
+        danger: true,
+      });
+      if (!confirmed) return;
       try {
         await api("POST", `/api/v1/jobs/${encodeURIComponent(id)}/cancel`, {});
         if (badge) {
