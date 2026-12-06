@@ -8,6 +8,11 @@ import { descriptionField } from "../core/forms.js";
 import { t } from "../core/i18n.js";
 import { registerRedirect, registerRoute } from "../core/router.js";
 
+export function roleSelect(member) {
+  const name = member.display_name || member.username;
+  return `<select data-member-role="${esc(member.username)}" data-current="${esc(member.role)}" aria-label="${h("role_of", { name })}">${roleOptions(member.role)}</select>`;
+}
+
 export function teamPayload(form) {
   const payload = {
     name: form.name.value,
@@ -84,7 +89,7 @@ async function pageTeam() {
       ? `<a href="#/users?edit=${esc(member.user_id)}">${esc(member.display_name)}</a>`
       : esc(member.display_name);
     const roleCell = member.source === "manual" && can("owner")
-      ? `<select data-member-role="${esc(member.username)}" data-current="${esc(member.role)}">${roleOptions(member.role)}</select>`
+      ? roleSelect(member)
       : esc(roleLabel(member.role));
     const sourceCell = member.source === "ldap"
       ? `${esc(sourceLabel(member.source))} <span class="small muted">${h("comes_from_the_directory")}</span>`

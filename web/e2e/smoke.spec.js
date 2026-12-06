@@ -1399,7 +1399,7 @@ test("the account page creates a token with a lifetime and shows its expiry", as
   await expect(expires).not.toHaveText("Never expires");
   await expect(expires).toContainText(/\d{2}\/\d{2}\/\d{4}/);
 
-  await page.getByRole("button", { name: "Language", exact: true }).click();
+  await page.getByRole("button", { name: /^Language/ }).click();
   await page.getByRole("option", { name: /Deutsch/ }).click();
   await expect(scope.locator("option")).toHaveText(["Lesen und schreiben", "Nur lesen"]);
   await expect(row.locator('td[data-label="Zugriff"]')).toContainText("Nur lesen");

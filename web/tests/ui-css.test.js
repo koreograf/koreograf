@@ -70,6 +70,16 @@ test("short selects keep the fit width and the schedule uses it", () => {
   }
 });
 
+test("the workflow add port is a 24px target and grows on touch", () => {
+  const css = stylesheet();
+  const port = /\.wf-port-add\s*\{([^}]*)\}/.exec(withoutComments(css));
+  assert.ok(port, ".wf-port-add is missing");
+  assert.match(port[1], /width:\s*24px/);
+  assert.match(port[1], /height:\s*24px/);
+  const coarse = mediaBlock(css, "@media (pointer: coarse)");
+  assert.match(coarse, /\.wf-port-add\s*\{[^}]*width:\s*44px[^}]*height:\s*44px/);
+});
+
 test("the shared description field grows with its text", () => {
   const rule = /\.description-field textarea\s*\{([^}]*)\}/.exec(withoutComments(stylesheet()));
   assert.ok(rule, ".description-field textarea is missing");

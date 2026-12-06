@@ -28,7 +28,7 @@ export function langSwitch() {
   const current = LANGUAGES.find((item) => item.id === currentLanguage()) || LANGUAGES[0];
   const options = LANGUAGES.map(langOption).join("");
   return `<div class="lang-switch" data-lang-select>
-    <button class="lang-button" type="button" data-lang-button aria-haspopup="listbox" aria-expanded="false" aria-controls="lang-menu" aria-label="${h("language")}">${flagMarkup(current.country)}<span class="lang-code">${esc(current.code)}</span><span class="lang-caret" aria-hidden="true"></span></button>
+    <button class="lang-button" type="button" data-lang-button aria-haspopup="listbox" aria-expanded="false" aria-controls="lang-menu" aria-label="${h("language_with_code", { language: current.name, code: current.code })}">${flagMarkup(current.country)}<span class="lang-code">${esc(current.code)}</span><span class="lang-caret" aria-hidden="true"></span></button>
     <ul class="lang-menu" id="lang-menu" role="listbox" hidden>${options}</ul>
   </div>`;
 }

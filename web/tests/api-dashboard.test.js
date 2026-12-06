@@ -674,10 +674,19 @@ test("a rejected sign in keeps the username and focuses the password", async () 
 
 test("the language switch offers both catalogs with their flags", async () => {
   const { LANGUAGES, FLAG_SVG } = await load("core/i18n.js");
-  assert.deepEqual(LANGUAGES.map((item) => [item.id, item.code]), [["de", "GER"], ["en", "ENG"]]);
+  assert.deepEqual(LANGUAGES.map((item) => [item.id, item.code]), [["de", "DE"], ["en", "EN"]]);
   assert.equal(LANGUAGES.find((item) => item.id === "en").country, "gb");
   assert.match(FLAG_SVG.gb, /<svg/);
   assert.match(FLAG_SVG.de, /<svg/);
+});
+
+test("the language button names the visible language code", async () => {
+  const i18n = await load("core/i18n.js");
+  i18n.setCatalog("de", { language_with_code: "Sprache: {language}, {code}" });
+  const { langSwitch } = await load("core/app.js");
+  const html = langSwitch();
+  assert.match(html, /aria-label="Sprache: Deutsch, DE"/);
+  assert.match(html, /<span class="lang-code">DE<\/span>/);
 });
 
 test("the verbosity labels cover every level", async () => {

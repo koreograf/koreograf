@@ -1638,9 +1638,9 @@ button.run-line:hover { outline: 1px solid var(--line); }
   align-items: center;
   gap: 2px;
 }
-.wf-port.success { top: 40px; }
-.wf-port.failure { top: 76px; }
-.wf-port.always { top: 58px; }
+.wf-port.success { top: 36px; }
+.wf-port.failure { top: 84px; }
+.wf-port.always { top: 60px; }
 .wf-port-symbol {
   display: inline-flex;
   align-items: center;
@@ -1657,8 +1657,8 @@ button.run-line:hover { outline: 1px solid var(--line); }
 .wf-port.success .wf-port-symbol { color: var(--good); }
 .wf-port.failure .wf-port-symbol { color: var(--bad); }
 .wf-port-add {
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 1px solid var(--line);
   border-radius: 50%;

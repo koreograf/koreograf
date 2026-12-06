@@ -1,6 +1,6 @@
 export const LANGUAGES = [
-  { id: "de", code: "GER", name: "Deutsch", country: "de" },
-  { id: "en", code: "ENG", name: "English", country: "gb" },
+  { id: "de", code: "DE", name: "Deutsch", country: "de" },
+  { id: "en", code: "EN", name: "English", country: "gb" },
 ];
 
 export const FLAG_SVG = {
