@@ -13,7 +13,7 @@ use crate::db::{self, Project, Template, TemplateGroup, TemplateGroupDraft};
 use crate::error::{ApiError, ApiJson, AppResult};
 use crate::features::activity;
 use crate::features::credentials;
-use crate::features::identity::{AuthUser, Role};
+use crate::features::identity::{team_role, AuthUser, Role};
 use crate::features::inventories::{scan_project, ProjectContents};
 use crate::features::jobs::{self, JobResponse, LaunchRequest};
 use crate::http::{
@@ -450,6 +450,13 @@ impl TemplateResponse {
             fact_cache: template.fact_cache,
         }
     }
+
+    fn redacting_extra_vars(mut self, redact: bool) -> Self {
+        if redact {
+            self.extra_vars = crate::redact::redact_extra_vars(&self.extra_vars);
+        }
+        self
+    }
 }
 
 #[derive(Serialize)]
@@ -464,6 +471,7 @@ pub async fn list_templates(
     let team = team_header(&headers)?;
     gate(&state, &user, &team, Role::Viewer)?;
     let db = state.store();
+    let redact = team_role(db, &user, &team, Role::Viewer)? == Role::Viewer;
     let items = db.list_templates(&team)?;
     let links = db.list_template_credential_links(&team)?;
     let mut by_template: HashMap<String, Vec<String>> = HashMap::new();
@@ -478,7 +486,7 @@ pub async fn list_templates(
             .iter()
             .map(|item| {
                 let ids = by_template.get(&item.id).map(Vec::as_slice).unwrap_or(&[]);
-                TemplateResponse::new(item, ids)
+                TemplateResponse::new(item, ids).redacting_extra_vars(redact)
             })
             .collect(),
     )))
@@ -493,12 +501,15 @@ pub async fn get_template(
     let team = team_header(&headers)?;
     gate(&state, &user, &team, Role::Viewer)?;
     let db = state.store();
+    let redact = team_role(db, &user, &team, Role::Viewer)? == Role::Viewer;
     let template = db
         .template(&id)?
         .filter(|template| template.team_id == team)
         .ok_or(ApiError::NotFound)?;
     let credential_ids = db.template_credential_ids(&template.id)?;
-    Ok(Json(TemplateResponse::new(&template, &credential_ids)))
+    Ok(Json(
+        TemplateResponse::new(&template, &credential_ids).redacting_extra_vars(redact),
+    ))
 }
 
 pub async fn create_template(

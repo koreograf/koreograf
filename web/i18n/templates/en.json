@@ -51,6 +51,7 @@
   "script_when_no_entry_path_is_set": "Script, when no entry path is set",
   "search_templates": "Search templates",
   "search_vaults": "Search vaults",
+  "secret_extra_vars_warning": "These extra variable names look like secrets: {keys}. Store the values in a credential or Vault. Viewers see them redacted, while operators and owners see the stored value.",
   "skip": "skip",
   "template_2": "+ Template",
   "template_group": "Group",

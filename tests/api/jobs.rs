@@ -131,6 +131,218 @@ async fn seed_finished_job(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn viewers_see_secret_extra_vars_redacted_and_operators_keep_them() {
+    let harness = TestApp::boot("extra-var-redaction", Options::default());
+    let app = harness.app.clone();
+    let (cookie, team) = harness.sign_in().await;
+    let extra = json!({
+        "db_password": "hunter2",
+        "API_TOKEN": "token-value",
+        "client_secret": "secret-value",
+        "plain": "visible",
+        "nested": {"db_password": "nested-secret-value", "keep": "nested-value"},
+        "items": [{"secret": "list-secret-value"}]
+    });
+
+    let (status, template, _) = call(
+        &app,
+        "POST",
+        "/api/v1/templates",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Secret vars",
+            "tool": "shell",
+            "entrypoint": "",
+            "spec": {"script": "true"},
+            "extra_vars": extra,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{template}");
+    let template_id = template["id"].as_str().unwrap().to_string();
+
+    let viewer = seed_viewer(&app, &cookie, &team, "vars-viewer").await;
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/users",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "username": "vars-operator",
+            "display_name": "Vars operator",
+            "password": "operator-pass",
+            "is_admin": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/teams/{team}/members"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"username": "vars-operator", "role": "operator"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, _, operator) = call(
+        &app,
+        "POST",
+        "/api/v1/login",
+        None,
+        None,
+        Some(json!({"username": "vars-operator", "password": "operator-pass"})),
+    )
+    .await;
+    let operator = operator.expect("operator cookie");
+
+    let (status, viewer_template, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/templates/{template_id}"),
+        Some(&viewer),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{viewer_template}");
+    let viewer_vars = &viewer_template["extra_vars"];
+    assert_eq!(viewer_vars["db_password"], "[redacted]");
+    assert_eq!(viewer_vars["API_TOKEN"], "[redacted]");
+    assert_eq!(viewer_vars["client_secret"], "[redacted]");
+    assert_eq!(viewer_vars["plain"], "visible");
+    assert_eq!(viewer_vars["nested"]["db_password"], "[redacted]");
+    assert_eq!(viewer_vars["nested"]["keep"], "nested-value");
+    assert_eq!(viewer_vars["items"][0]["secret"], "[redacted]");
+    let viewer_text = viewer_template.to_string();
+    assert!(!viewer_text.contains("hunter2"), "{viewer_text}");
+    assert!(!viewer_text.contains("token-value"), "{viewer_text}");
+    assert!(
+        !viewer_text.contains("nested-secret-value"),
+        "{viewer_text}"
+    );
+    assert!(!viewer_text.contains("list-secret-value"), "{viewer_text}");
+
+    let (status, operator_template, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/templates/{template_id}"),
+        Some(&operator),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{operator_template}");
+    assert_eq!(operator_template["extra_vars"]["db_password"], "hunter2");
+    assert_eq!(operator_template["extra_vars"]["API_TOKEN"], "token-value");
+    assert_eq!(
+        operator_template["extra_vars"]["nested"]["db_password"],
+        "nested-secret-value"
+    );
+
+    let (status, templates, _) = call(
+        &app,
+        "GET",
+        "/api/v1/templates",
+        Some(&viewer),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{templates}");
+    let listed = templates
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == template_id)
+        .unwrap();
+    assert_eq!(listed["extra_vars"]["db_password"], "[redacted]");
+    assert_eq!(listed["extra_vars"]["plain"], "visible");
+
+    let parameters = json!({"tool": "shell", "extra_vars": extra});
+    seed_finished_job(
+        &harness,
+        "vars-job",
+        &team,
+        Some(&template_id),
+        "shell",
+        "successful",
+        &parameters,
+        &json!([]),
+    )
+    .await;
+
+    let (status, viewer_job, _) = call(
+        &app,
+        "GET",
+        "/api/v1/jobs/vars-job",
+        Some(&viewer),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{viewer_job}");
+    assert_eq!(viewer_job["extra_vars"]["db_password"], "[redacted]");
+    assert_eq!(viewer_job["extra_vars"]["plain"], "visible");
+    assert_eq!(
+        viewer_job["parameters"]["extra_vars"]["API_TOKEN"],
+        "[redacted]"
+    );
+    assert_eq!(
+        viewer_job["parameters"]["extra_vars"]["nested"]["db_password"],
+        "[redacted]"
+    );
+    assert_eq!(
+        viewer_job["parameters"]["extra_vars"]["nested"]["keep"],
+        "nested-value"
+    );
+    let viewer_job_text = viewer_job.to_string();
+    assert!(!viewer_job_text.contains("hunter2"), "{viewer_job_text}");
+    assert!(
+        !viewer_job_text.contains("token-value"),
+        "{viewer_job_text}"
+    );
+
+    let (status, operator_job, _) = call(
+        &app,
+        "GET",
+        "/api/v1/jobs/vars-job",
+        Some(&operator),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{operator_job}");
+    assert_eq!(operator_job["extra_vars"]["db_password"], "hunter2");
+    assert_eq!(
+        operator_job["parameters"]["extra_vars"]["API_TOKEN"],
+        "token-value"
+    );
+
+    let (status, jobs, _) = call(
+        &app,
+        "GET",
+        "/api/v1/jobs",
+        Some(&viewer),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{jobs}");
+    let job = jobs["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "vars-job")
+        .unwrap();
+    assert_eq!(job["extra_vars"]["db_password"], "[redacted]");
+    assert_eq!(job["extra_vars"]["plain"], "visible");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn host_ansible_detail_is_bounded_censored_and_past_the_cap() {
     let harness = TestApp::boot("host-detail", Options::default());
     let app = harness.app.clone();

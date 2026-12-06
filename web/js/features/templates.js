@@ -59,6 +59,32 @@ const PROMPT_FIELD_LABELS = {
   action: "action",
 };
 
+const SECRET_VAR_MARKERS = ["password", "passwd", "secret", "token", "api_key", "apikey", "private_key", "passphrase", "authorization"];
+
+function secretVarName(key) {
+  const name = key.toLowerCase();
+  if (name.endsWith("_id") || name.endsWith("_ids") || name.endsWith("_name")) return false;
+  if (name === "pass" || name.endsWith("_pass") || (name.startsWith("ansible_") && name.includes("pass"))) return true;
+  return SECRET_VAR_MARKERS.some((marker) => name.includes(marker));
+}
+
+export function secretExtraVarKeys(value) {
+  const found = new Set();
+  const walk = (node) => {
+    if (Array.isArray(node)) {
+      node.forEach(walk);
+      return;
+    }
+    if (!node || typeof node !== "object") return;
+    Object.entries(node).forEach(([key, item]) => {
+      if (secretVarName(key)) found.add(key);
+      walk(item);
+    });
+  };
+  walk(value);
+  return [...found].sort((left, right) => left.localeCompare(right));
+}
+
 export function promptFieldsForTool(tool) {
   return [...(TOOL_PROMPT_FIELDS[tool] || [])];
 }
@@ -752,6 +778,16 @@ async function openTemplateDialog(existing, initialTab = "") {
       try {
         const selectedProject = projects.find((item) => item.id === form.project_id.value);
         const credentialIds = readCredentialIds(form, form.tool.value);
+        const extraVars = jsonObject(form.extra_vars.value, "extra_variables");
+        const secretKeys = secretExtraVarKeys(extraVars);
+        if (secretKeys.length) {
+          const confirmed = await confirmDialog({
+            title: t("extra_variables"),
+            body: t("secret_extra_vars_warning", { keys: secretKeys.join(", ") }),
+            confirmLabel: t("save"),
+          });
+          if (!confirmed) return;
+        }
         const body = {
           name: form.name.value,
           description: form.description.value,
@@ -763,7 +799,7 @@ async function openTemplateDialog(existing, initialTab = "") {
           no_environment: form.environment_id.value === NO_ENVIRONMENT,
           update_on_launch: selectedProject && selectedProject.source_type === "git" ? form.update_on_launch.checked : true,
           entrypoint: chosenEntrypoint(),
-          extra_vars: jsonObject(form.extra_vars.value, "extra_variables"),
+          extra_vars: extraVars,
           spec: templateSpec(form),
           prompt_on_launch: form.prompt_on_launch.checked,
           prompt_fields: form.prompt_on_launch.checked

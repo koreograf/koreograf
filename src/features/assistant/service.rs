@@ -20,6 +20,7 @@ use crate::db::Team;
 use crate::features::identity as auth;
 use crate::features::identity::{AuthUser, Role};
 use crate::features::operations;
+use crate::redact::secret_field;
 use crate::Shared;
 
 use super::model::{
@@ -1287,32 +1288,6 @@ pub(super) fn redact_value(value: &Value, secrets: &SecretSet) -> Value {
         }
         other => other.clone(),
     }
-}
-
-fn secret_field(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    if key.ends_with("_id") || key.ends_with("_ids") || key.ends_with("_name") {
-        return false;
-    }
-    if key == "pass"
-        || key.ends_with("_pass")
-        || (key.starts_with("ansible_") && key.contains("pass"))
-    {
-        return true;
-    }
-    [
-        "password",
-        "passwd",
-        "secret",
-        "token",
-        "api_key",
-        "apikey",
-        "private_key",
-        "passphrase",
-        "authorization",
-    ]
-    .iter()
-    .any(|marker| key.contains(marker))
 }
 
 pub(super) fn truncate_chars(text: &str, max: usize) -> String {
