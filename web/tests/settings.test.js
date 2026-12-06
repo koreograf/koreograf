@@ -1,6 +1,6 @@
 "use strict";
 
-require("./dom-stub.js");
+require("./test-dom.js").install();
 const assert = require("node:assert/strict");
 const { join } = require("node:path");
 const { pathToFileURL } = require("node:url");
@@ -9,6 +9,21 @@ const test = require("node:test");
 const { catalog } = require("./catalog.js");
 
 const load = () => import(pathToFileURL(join(__dirname, "..", "js", "features", "settings.js")).href);
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+test("the settings reset focuses cancel and enter does not reset", async () => {
+  const { confirmSettingsReset } = await load();
+  const answer = confirmSettingsReset();
+  const overlay = document.querySelector("#confirm-dialog");
+  const cancel = overlay.querySelector("[data-dialog-cancel]");
+  const submit = overlay.querySelector('button[type="submit"]');
+  assert.ok(submit.classList.contains("danger"), "the reset button is not a danger button");
+  assert.equal(document.activeElement, cancel, "the safe action did not receive focus");
+  cancel.dispatchEvent({ type: "click" });
+  assert.equal(await answer, false, "the reset was confirmed instead of cancelled");
+  await tick();
+  assert.equal(document.querySelector("#confirm-dialog"), null, "the dialog did not close");
+});
 
 test("the reset confirmation names the default execution environments", () => {
   const en = catalog("en")["discard_the_saved_settings_and_use_the_environment"];
