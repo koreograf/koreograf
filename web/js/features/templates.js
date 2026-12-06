@@ -99,6 +99,16 @@ export function selectedPromptFields(form) {
   return [...form.querySelectorAll('input[name="prompt_field"]:checked')].map((input) => input.value);
 }
 
+export function promptFieldsPayload(tool, fields) {
+  const selected = normalizePromptFields(tool, fields);
+  const every = promptFieldsForTool(tool);
+  const all = every.length > 0 && selected.length === every.length;
+  return {
+    prompt_on_launch: all,
+    prompt_fields: all ? [] : selected,
+  };
+}
+
 export function promptFieldsControl(tool, selected, options = {}) {
   const chosen = new Set(selected || []);
   const disabled = options.disabled || options.readOnly ? " disabled" : "";
@@ -226,10 +236,11 @@ function tofuApply(item) {
 export async function openLaunchPrompt(item, launchWithOptions = false, preset = {}, target = {}) {
   const previous = document.querySelector("#launch-prompt");
   if (previous) previous.remove();
-  const promptAll = launchWithOptions || Boolean(item.prompt_on_launch);
+  const promptFields = normalizePromptFields(item.tool, item.prompt_fields || []);
+  const promptAll = launchWithOptions || (!promptFields.length && Boolean(item.prompt_on_launch));
   const wanted = new Set(promptAll
     ? promptFieldsForTool(item.tool)
-    : normalizePromptFields(item.tool, item.prompt_fields || []));
+    : promptFields);
   const shows = (field) => wanted.has(field);
   const spec = {
     ...(item.spec || {}),
@@ -645,7 +656,7 @@ export function environmentsFor(environments, tool) {
   return [...matching, ...legacy];
 }
 
-async function openTemplateDialog(existing, initialTab = "") {
+export async function openTemplateDialog(existing, initialTab = "") {
   if (!needTeam()) return;
   const [projects, inventories, credentials, environments, runner, groups] = await Promise.all([
     api("GET", "/api/v1/projects"),
@@ -683,11 +694,23 @@ async function openTemplateDialog(existing, initialTab = "") {
     ).join("");
     return control + rows;
   };
-  const promptFieldSelected = normalizePromptFields(item.tool, item.prompt_fields || []);
+  const storedPromptFields = normalizePromptFields(item.tool, item.prompt_fields || []);
+  const promptFieldSelected = storedPromptFields.length || !item.prompt_on_launch
+    ? storedPromptFields
+    : promptFieldsForTool(item.tool);
   const groupChoices = [`<option value="">${h("ungrouped")}</option>`]
     .concat(groups.map((group) => `<option value="${esc(group.id)}"${item.group_id === group.id ? " selected" : ""}>${esc(group.name)}</option>`))
     .join("");
   const general = `
+    <div class="field-row">
+      <label class="field"><span>${h("tool")}</span>
+        <select class="fit" name="tool">
+          <option value="ansible"${item.tool === "ansible" ? " selected" : ""}>Ansible</option>
+          <option value="opentofu"${item.tool === "opentofu" ? " selected" : ""}>OpenTofu</option>
+          <option value="shell"${item.tool === "shell" ? " selected" : ""}>Shell</option>
+        </select>
+      </label>
+    </div>
     <label class="field required"><span>${h("name")}</span><input name="name" required value="${esc(item.name)}"></label>
     ${descriptionField(item.description)}
     <div class="form-section">
@@ -700,16 +723,7 @@ async function openTemplateDialog(existing, initialTab = "") {
       <label class="field check"><span>${h("prompt_on_launch")}</span><input name="prompt_on_launch" type="checkbox"${item.prompt_on_launch ? " checked" : ""}${readOnly ? " disabled" : ""}></label>
       <p class="small muted">${h("the_launch_dialog_starts_from_the_template")}</p>
       <p class="small muted">${h("prompt_fields_hint")}</p>
-      ${promptFieldsControl(item.tool, promptFieldSelected, { disabled: item.prompt_on_launch, readOnly })}
-    </div>
-    <div class="field-row">
-      <label class="field"><span>${h("tool")}</span>
-        <select class="fit" name="tool">
-          <option value="ansible"${item.tool === "ansible" ? " selected" : ""}>Ansible</option>
-          <option value="opentofu"${item.tool === "opentofu" ? " selected" : ""}>OpenTofu</option>
-          <option value="shell"${item.tool === "shell" ? " selected" : ""}>Shell</option>
-        </select>
-      </label>
+      ${promptFieldsControl(item.tool, promptFieldSelected, { readOnly })}
     </div>`;
   const target = `
     <div class="field-grid">
@@ -780,6 +794,7 @@ async function openTemplateDialog(existing, initialTab = "") {
         const credentialIds = readCredentialIds(form, form.tool.value);
         const extraVars = jsonObject(form.extra_vars.value, "extra_variables");
         const secretKeys = secretExtraVarKeys(extraVars);
+        const prompts = promptFieldsPayload(form.tool.value, selectedPromptFields(form));
         if (secretKeys.length) {
           const confirmed = await confirmDialog({
             title: t("extra_variables"),
@@ -801,10 +816,8 @@ async function openTemplateDialog(existing, initialTab = "") {
           entrypoint: chosenEntrypoint(),
           extra_vars: extraVars,
           spec: templateSpec(form),
-          prompt_on_launch: form.prompt_on_launch.checked,
-          prompt_fields: form.prompt_on_launch.checked
-            ? []
-            : normalizePromptFields(form.tool.value, selectedPromptFields(form)),
+          prompt_on_launch: prompts.prompt_on_launch,
+          prompt_fields: prompts.prompt_fields,
           group_id: form.group_id.value || null,
           fact_cache: form.tool.value === "ansible" && form.fact_cache.checked,
         };
@@ -823,24 +836,38 @@ async function openTemplateDialog(existing, initialTab = "") {
     onTab: (tab) => rememberEditHash(editing ? { edit: item.id, tab } : { create: "1", tab }, false),
   });
   const form = dialog.form;
+  const promptFieldInputs = () => [...form.querySelectorAll('input[name="prompt_field"]')];
   const syncPromptFieldState = () => {
-    const disabled = form.prompt_on_launch.checked || readOnly;
-    form.querySelectorAll('input[name="prompt_field"]').forEach((input) => {
-      input.disabled = disabled;
-      if (form.prompt_on_launch.checked) input.checked = true;
-    });
+    const inputs = promptFieldInputs();
+    const checked = inputs.filter((input) => input.checked).length;
+    form.prompt_on_launch.checked = inputs.length > 0 && checked === inputs.length;
+    form.prompt_on_launch.indeterminate = checked > 0 && checked < inputs.length;
+    form.prompt_on_launch.disabled = readOnly || inputs.length === 0;
+  };
+  const bindPromptFieldInputs = () => {
+    promptFieldInputs().forEach((input) => input.addEventListener("change", syncPromptFieldState));
   };
   const drawPromptFields = () => {
     const host = form.querySelector("#prompt-fields");
     if (!host) return;
+    const selectAll = form.prompt_on_launch.checked;
     const current = new Set(selectedPromptFields(form));
-    host.outerHTML = promptFieldsControl(form.tool.value, [...current], {
-      disabled: form.prompt_on_launch.checked,
-      readOnly,
-    });
+    host.outerHTML = promptFieldsControl(
+      form.tool.value,
+      selectAll ? promptFieldsForTool(form.tool.value) : [...current],
+      { readOnly },
+    );
+    bindPromptFieldInputs();
     syncPromptFieldState();
   };
-  form.prompt_on_launch.addEventListener("change", syncPromptFieldState);
+  form.prompt_on_launch.addEventListener("change", () => {
+    const checked = form.prompt_on_launch.checked;
+    promptFieldInputs().forEach((input) => {
+      input.checked = checked;
+    });
+    syncPromptFieldState();
+  });
+  bindPromptFieldInputs();
   syncPromptFieldState();
   const initialCredentialIds = new Set(selectedCredentialIds(item));
   const toolKinds = new Set(Object.values(TOOL_CREDENTIAL_KINDS).flat());

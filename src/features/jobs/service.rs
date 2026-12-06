@@ -820,8 +820,9 @@ fn check_override_prompt_rules(
     if !template.prompt_on_launch && !launch_with_options && template.prompt_fields().is_empty() {
         return Err(ApiError::bad("prompt_on_launch_is_off"));
     }
-    let prompts_all = template.prompt_on_launch || launch_with_options;
     let prompt_fields = template.prompt_fields();
+    let prompts_all =
+        launch_with_options || (template.prompt_on_launch && prompt_fields.is_empty());
     let prompted = |field: &str| {
         prompts_all
             || prompt_fields

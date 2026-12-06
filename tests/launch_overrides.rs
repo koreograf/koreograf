@@ -490,6 +490,58 @@ async fn a_partial_prompt_accepts_only_the_listed_field() {
 }
 
 #[tokio::test]
+async fn a_prompt_list_narrows_an_enabled_master_flag() {
+    let app = TestApp::boot("prompt-list-master", Options::default());
+    let (cookie, team) = app.sign_in().await;
+    let template = ansible_template(
+        &app,
+        &cookie,
+        &team,
+        "Narrow prompt",
+        true,
+        &["limit"],
+        json!({"job_type": "run", "tags": "ping", "limit": "web"}),
+    )
+    .await;
+    let template_id = template["id"].as_str().unwrap().to_string();
+    assert_eq!(template["prompt_on_launch"], true);
+    assert_eq!(template["prompt_fields"], json!(["limit"]));
+
+    let (status, launched) = app
+        .call(
+            "POST",
+            &format!("/api/templates/{template_id}/launch"),
+            Some(&cookie),
+            Some(&team),
+            Some(json!({"spec": {"limit": "db"}})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{launched}");
+    assert_eq!(launched["parameters"]["spec"]["limit"], "db");
+    assert_eq!(launched["parameters"]["spec"]["tags"], "ping");
+    cancel(&app, &cookie, &team, launched["id"].as_str().unwrap()).await;
+
+    for body in [
+        json!({"inventory_id": "missing"}),
+        json!({"extra_vars": {"from_launch": "yes"}}),
+        json!({"spec": {"tags": "db"}}),
+        json!({"spec": {"job_type": "check"}}),
+    ] {
+        let (status, denied) = app
+            .call(
+                "POST",
+                &format!("/api/templates/{template_id}/launch"),
+                Some(&cookie),
+                Some(&team),
+                Some(body.clone()),
+            )
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {denied}");
+        assert_eq!(denied["error"], "field_is_not_prompted", "{body}");
+    }
+}
+
+#[tokio::test]
 async fn prompt_field_lists_drop_unknown_and_mismatched_keys() {
     let app = TestApp::boot("prompt-field-fit", Options::default());
     let (cookie, team) = app.sign_in().await;
