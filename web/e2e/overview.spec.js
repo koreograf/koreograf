@@ -161,6 +161,46 @@ test("the 1440 overview keeps kpis and five recent jobs in the first viewport", 
   await noHorizontalScroll(page);
 });
 
+test("the 1440 overview keeps status columns visible with a long template name", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "overview", "the desktop viewport project only");
+  test.setTimeout(120000);
+  await signIn(page);
+  const longName = "Overview long template name for status clipping".padEnd(60, "x");
+  expect(longName).toHaveLength(60);
+  const template = await createShellTemplate(page, longName, "echo long-name-ok");
+  const headers = await teamHeaders(page);
+  await createSchedule(page, headers["X-Team-Id"], template.id, "Nightly long name");
+  await launchAndWait(page, template);
+
+  await page.goto("/#/");
+  await page.reload();
+  await expect(page.getByRole("heading", { level: 1, name: "Operations" })).toBeVisible();
+
+  const clipped = await page.$$eval(".table-wrap", (els) => els.filter((element) => element.scrollWidth > element.clientWidth + 1).length);
+  expect(clipped).toBe(0);
+
+  const clippedPills = await page.$$eval(".table-wrap .pill", (pills) => pills.filter((pill) => {
+    const wrap = pill.closest(".table-wrap").getBoundingClientRect();
+    const box = pill.getBoundingClientRect();
+    return box.left < wrap.left - 1 || box.right > wrap.right + 1;
+  }).length);
+  expect(clippedPills).toBe(0);
+
+  const recent = page.locator("[data-recent-activity] tbody tr").filter({ hasText: longName }).first();
+  const nameCell = recent.locator("td").first();
+  await expect(nameCell).toHaveClass(/cell-name/);
+  const name = nameCell.locator("a");
+  await expect(name).toHaveAttribute("title", longName);
+  const geometry = await name.evaluate((node) => ({ scroll: node.scrollWidth, client: node.clientWidth }));
+  expect(geometry.scroll).toBeGreaterThan(geometry.client);
+  await expect(recent.locator(".pill")).toBeVisible();
+
+  const schedule = page.locator('[data-glance-card="schedules"] tbody tr').filter({ hasText: longName }).first();
+  await expect(schedule).toBeVisible();
+  await expect(schedule.locator("td").nth(1)).toHaveAttribute("title", longName);
+  await noHorizontalScroll(page);
+});
+
 test("the dashboard shows range rates and drills into a failed day", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== "overview", "the desktop viewport project only");
   test.setTimeout(120000);
