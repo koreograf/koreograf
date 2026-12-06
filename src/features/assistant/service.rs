@@ -291,7 +291,6 @@ pub(super) async fn run_tools(
         .map(|message| json!({"role": message.role, "content": message.content}))
         .collect::<Vec<_>>();
     let tools = tool_specs();
-    let mut pending: Option<PendingActionResponse> = None;
     for _ in 0..MAX_TOOL_ROUNDS {
         let reply = request_chat(config, &wire, Some(&tools))
             .await
@@ -300,17 +299,23 @@ pub(super) async fn run_tools(
         if reply.calls.is_empty() {
             return Ok(ToolOutcome {
                 answer: reply.content,
-                pending,
+                pending: None,
             });
+        }
+        if reply
+            .calls
+            .iter()
+            .filter(|call| is_write(&call.name))
+            .count()
+            > 1
+        {
+            return Err(RunError::Key(
+                StatusCode::BAD_REQUEST,
+                "assistant_action_is_ambiguous",
+            ));
         }
         for call in reply.calls {
             if is_write(&call.name) {
-                if pending.is_some() {
-                    return Err(RunError::Key(
-                        StatusCode::BAD_REQUEST,
-                        "assistant_action_is_ambiguous",
-                    ));
-                }
                 let action_team = tool_team(&call.arguments, team).ok_or(RunError::Key(
                     StatusCode::BAD_REQUEST,
                     "assistant_write_needs_a_team",
@@ -321,9 +326,15 @@ pub(super) async fn run_tools(
                         "assistant_write_is_forbidden",
                     ));
                 }
-                let name =
+                let Some(name) =
                     action_target(state, credential, &call.name, &call.arguments, &action_team)
-                        .await;
+                        .await
+                else {
+                    return Err(RunError::Key(
+                        StatusCode::BAD_REQUEST,
+                        "assistant_target_not_found",
+                    ));
+                };
                 let id = store_pending(user, &action_team, &call.name, &call.arguments, &name);
                 tracing::info!(
                     user = %user.username,
@@ -331,14 +342,13 @@ pub(super) async fn run_tools(
                     target = %name,
                     "assistant write needs confirmation"
                 );
-                pending = Some(PendingActionResponse {
-                    id,
-                    tool: call.name,
-                    target: name,
-                });
                 return Ok(ToolOutcome {
                     answer: reply.content,
-                    pending,
+                    pending: Some(PendingActionResponse {
+                        id,
+                        tool: call.name,
+                        target: name,
+                    }),
                 });
             }
             let result = read_tool(
@@ -522,8 +532,12 @@ async fn action_target(
     tool: &str,
     arguments: &Value,
     team: &str,
-) -> String {
-    let id = arguments.get("id").and_then(Value::as_str).unwrap_or("");
+) -> Option<String> {
+    let id = arguments
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())?;
     let list = match tool {
         "launch_template" => Some("/api/templates"),
         "launch_workflow" => Some("/api/workflows"),
@@ -532,26 +546,22 @@ async fn action_target(
         _ => None,
     };
     if let Some(path) = list {
-        if let Ok(Value::Array(items)) =
+        let Ok(Value::Array(items)) =
             api_json(state, credential, Method::GET, path, Some(team)).await
-        {
-            if let Some(name) = items
-                .iter()
-                .find(|item| item["id"].as_str() == Some(id))
-                .and_then(|item| item["name"].as_str())
-            {
-                return name.to_string();
-            }
-        }
-        return id.to_string();
+        else {
+            return None;
+        };
+        return items
+            .iter()
+            .find(|item| item["id"].as_str() == Some(id))
+            .and_then(|item| item["name"].as_str())
+            .map(str::to_string);
     }
     let path = format!("/api/jobs/{}", encode_segment(id));
-    if let Ok(job) = api_json(state, credential, Method::GET, &path, Some(team)).await {
-        if let Some(name) = job["name"].as_str() {
-            return name.to_string();
-        }
-    }
-    id.to_string()
+    let job = api_json(state, credential, Method::GET, &path, Some(team))
+        .await
+        .ok()?;
+    job["name"].as_str().map(str::to_string)
 }
 
 pub(super) fn is_context_kind(kind: &str) -> bool {
