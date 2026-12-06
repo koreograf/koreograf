@@ -193,9 +193,28 @@ async function assistantPanelScenario(page, fake, { phone = false } = {}) {
   await expect(page).toHaveURL(new RegExp(`#/jobs/${job}$`));
   await expect(launcher).toHaveAttribute("aria-expanded", "true");
   await expect(panel.locator("#assistant-context-label")).toContainText("Job");
+  await expect(panel.locator("#assistant-context-label")).toContainText(jobName);
+  await expect(panel).toContainText(/confirm/i);
   await expect(panel).toContainText("Explain why this job failed.");
   await expect(panel).toContainText(fake.state.answer);
   await expect(panel.getByLabel("Message")).toBeFocused();
+
+  const originalAnswer = fake.state.answer;
+  fake.state.answer = "**Fett** with `code`\n- one\n- two\n<img src=x onerror=\"window.__xss=1\">";
+  await sendMessage(panel, "show markdown");
+  const markdown = panel.locator(".from-assistant").last();
+  await expect(markdown.locator("strong")).toHaveText("Fett");
+  await expect(markdown.locator("code")).toHaveText("code");
+  await expect(markdown.locator("li")).toHaveCount(2);
+  await expect(markdown).toContainText('<img src=x onerror="window.__xss=1">');
+  expect(await page.evaluate(() => window.__xss || 0)).toBe(0);
+  await page.reload();
+  await expect(launcher).toBeVisible();
+  await launcher.click();
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText("Fett");
+  await expect(panel.locator("#assistant-context-label")).toContainText(jobName);
+  fake.state.answer = originalAnswer;
 
   await goHash(page, `#/workflows/${workflow}`);
   await expect(panel.locator("#assistant-context-label")).toContainText("Workflow");

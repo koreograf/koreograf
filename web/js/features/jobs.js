@@ -8,7 +8,7 @@ import { can, go, handle, needTeam, shell } from "../core/app.js";
 import { chipReadout } from "../core/chips.js";
 import { credentialKindLabel } from "../core/credentials.js";
 import { pill, relativeTime, spanText, statusLabel, verbosityLabel, when } from "../core/format.js";
-import { explainFailure } from "./assistant.js";
+import { explainFailure, rememberAssistantContextName } from "./assistant.js";
 import { openLaunchPrompt } from "./templates.js";
 
 export function jobsState(hash = location.hash || "") {
@@ -2171,6 +2171,7 @@ async function pageJob(id) {
   const live = appState.generation;
   const startedAt = performance.now();
   const job = await api("GET", `/api/v1/jobs/${encodeURIComponent(id)}`);
+  rememberAssistantContextName("job", String(job.id), job.name);
   let template = null;
   if (can("operator") && job.template_id && ["successful", "failed", "canceled"].includes(job.status)) {
     try {

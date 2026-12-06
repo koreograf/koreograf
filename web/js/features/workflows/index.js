@@ -7,6 +7,7 @@ import { pill, relativeTime, when } from "../../core/format.js";
 import { t } from "../../core/i18n.js";
 import { registerRedirect, registerRoute } from "../../core/router.js";
 import { confirmTofuApply } from "../../core/tofu.js";
+import { rememberAssistantContextName } from "../assistant.js";
 import { mountEditor, workflowTofuApply } from "./editor.js";
 import { pageRun } from "./run.js";
 
@@ -101,6 +102,7 @@ async function pageWorkflow(id) {
     api("GET", "/api/v1/credentials"),
     api("GET", `/api/v1/workflow-jobs?workflow_id=${encodeURIComponent(id)}`).catch(() => []),
   ]);
+  rememberAssistantContextName("workflow", String(workflow.id), workflow.name);
   mountEditor(workflow, templates, false, {}, { inventories, credentials, runs });
 }
 
