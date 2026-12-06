@@ -82,6 +82,15 @@ export function settingsTabAddress(tab) {
   return tab === "directory" ? "#/settings" : `#/settings?tab=${tab}`;
 }
 
+export function confirmSettingsReset() {
+  return confirmDialog({
+    title: t("discard_the_saved_settings_and_use_the_environment"),
+    confirmLabel: t("reset"),
+    danger: true,
+    safeFocus: true,
+  });
+}
+
 function settingsTabBar(active) {
   const item = (id) => `<button class="btn pill${active === id ? " primary" : ""}" type="button" role="tab" id="settings-tab-${id}" aria-selected="${active === id}" aria-controls="settings-panel-${id}" tabindex="${active === id ? "0" : "-1"}" data-settings-tab="${id}">${h(id)}</button>`;
   return `<div class="spread tab-bar"><div class="tabs" role="tablist" aria-label="${h("settings")}">${["directory", "proxy", "jobs", "assistant", "database"].map(item).join("")}</div></div>`;
@@ -286,7 +295,7 @@ async function pageSettings(notice) {
     }
   });
   document.querySelector("#settings-reset").addEventListener("click", async () => {
-    if (!(await confirmDialog({ title: t("discard_the_saved_settings_and_use_the_environment"), confirmLabel: t("ok") }))) return;
+    if (!(await confirmSettingsReset())) return;
     try {
       await api("PUT", "/api/v1/settings", { reset: true });
       await pageSettings();

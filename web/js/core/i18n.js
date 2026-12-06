@@ -40,6 +40,10 @@ export function setCatalog(id, table) {
   messages[id] = table;
 }
 
+export function catalogFor(id) {
+  return { ...(messages[id] || {}) };
+}
+
 export async function loadCatalog(id) {
   if (messages[id]) return;
   try {

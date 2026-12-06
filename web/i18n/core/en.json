@@ -186,6 +186,7 @@
   "remove": "Remove",
   "remove_tag_name": "Remove tag {name}",
   "request.failed": "The request failed.",
+  "reset": "Reset",
   "resources": "Resources",
   "retry": "Try again",
   "revision": "Revision",

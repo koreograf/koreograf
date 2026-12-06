@@ -38,23 +38,28 @@ test("a non-danger confirm keeps the focus on the primary action", async () => {
 });
 
 test("the discard dialog labels the safe action and focuses it", async () => {
-  const { setCatalog } = await import(pathToFileURL(join(__dirname, "..", "js", "core", "i18n.js")).href);
-  setCatalog("de", {
+  const i18n = await import(pathToFileURL(join(__dirname, "..", "js", "core", "i18n.js")).href);
+  const previous = i18n.catalogFor("de");
+  i18n.setCatalog("de", {
     discard: "Verwerfen",
     discard_unsaved_changes: "Nicht gespeicherte Änderungen verwerfen?",
     keep_editing: "Weiter bearbeiten",
   });
-  const { discardDialog } = await load();
-  const answer = discardDialog();
-  const overlay = document.querySelector("#confirm-dialog");
-  const safe = overlay.querySelector("[data-dialog-cancel]");
-  assert.match(overlay.innerHTML, /Weiter bearbeiten/);
-  assert.match(overlay.innerHTML, /Verwerfen/);
-  const focused = document.activeElement === safe;
-  overlay.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
-  assert.equal(await answer, false);
-  await tick();
-  assert.equal(focused, true, "the safe action did not receive focus");
+  try {
+    const { discardDialog } = await load();
+    const answer = discardDialog();
+    const overlay = document.querySelector("#confirm-dialog");
+    const safe = overlay.querySelector("[data-dialog-cancel]");
+    assert.match(overlay.innerHTML, /Weiter bearbeiten/);
+    assert.match(overlay.innerHTML, /Verwerfen/);
+    const focused = document.activeElement === safe;
+    overlay.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+    assert.equal(await answer, false);
+    await tick();
+    assert.equal(focused, true, "the safe action did not receive focus");
+  } finally {
+    i18n.setCatalog("de", previous);
+  }
 });
 
 test("closing the confirm dialog resolves false", async () => {
