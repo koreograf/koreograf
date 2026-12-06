@@ -667,8 +667,8 @@ INSERT INTO public.seed_state VALUES ('default_environments', '1');
 -- Data for Name: sessions; Type: TABLE DATA; Schema: public; Owner: -
 --
 
-INSERT INTO public.sessions VALUES ('fixture-session-token-admin', '81dc1d3c-2574-49cb-9ace-afd8745990ce', '2026-12-01T10:00:00Z', 'fixture-session-admin', '2026-11-20T10:00:00Z', '2026-11-21T10:00:00Z');
-INSERT INTO public.sessions VALUES ('fixture-session-token-user', '5461dc4a-7282-4c9d-9e53-f1d61aed16ea', '2026-12-01T11:00:00Z', 'fixture-session-user', '2026-11-20T11:00:00Z', '2026-11-21T11:00:00Z');
+INSERT INTO public.sessions VALUES ('fixture-session-token-admin', '81dc1d3c-2574-49cb-9ace-afd8745990ce', '2099-12-01T10:00:00Z', 'fixture-session-admin', '2026-11-20T10:00:00Z', '2026-11-21T10:00:00Z');
+INSERT INTO public.sessions VALUES ('fixture-session-token-user', '5461dc4a-7282-4c9d-9e53-f1d61aed16ea', '2099-12-01T11:00:00Z', 'fixture-session-user', '2026-11-20T11:00:00Z', '2026-11-21T11:00:00Z');
 
 
 --
