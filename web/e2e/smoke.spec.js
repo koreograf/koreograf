@@ -141,6 +141,18 @@ async function expectVisibleRing(locator, name) {
   expect(ring.outlineWidth, `${name} ring is too thin`).toBe("2px");
 }
 
+test("a signed-out deep link returns after sign-in", async ({ page }) => {
+  await page.goto("/#/settings");
+  await expect(page.getByRole("button", { name: "Sprache" })).toBeVisible();
+  await page.getByRole("button", { name: "Sprache" }).click();
+  await page.getByRole("option", { name: /English/ }).click();
+  await page.getByLabel("Username").fill(username);
+  await page.getByLabel("Password").fill(password);
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page).toHaveURL(/#\/settings$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
+});
+
 test("an administrator navigates every route, launches the demo shell job and switches language", async ({ page }) => {
   test.setTimeout(120000);
   await page.goto("/");

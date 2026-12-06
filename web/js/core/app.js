@@ -187,6 +187,7 @@ export function handle(error) {
   if (error && error.name === "AbortError") return;
   if (error && error.status === 401) {
     appState.setMe(null);
+    rememberPostLoginHash(location.hash);
     renderLogin("session.expired");
     return;
   }
@@ -210,6 +211,7 @@ export function renderRouteError(error) {
   if (error && error.name === "AbortError") return;
   if (error && error.status === 401) {
     appState.setMe(null);
+    rememberPostLoginHash(location.hash);
     renderLogin("session.expired");
     return;
   }
@@ -227,6 +229,37 @@ export function renderRouteError(error) {
 export function go(hash) {
   if ((location.hash || "#/") === hash) route();
   else location.hash = hash;
+}
+
+const POST_LOGIN_KEY = "koreograf.redirect";
+
+export function safePostLoginHash(value) {
+  const target = String(value === null || value === undefined ? "" : value);
+  if (!target.startsWith("#/") || target.startsWith("#//")) return "";
+  if (target === "#/login" || target.startsWith("#/login?") || target.startsWith("#/login/")) return "";
+  if (/[\\\u0000-\u001f\u007f]/.test(target)) return "";
+  return target;
+}
+
+export function rememberPostLoginHash(value) {
+  const target = safePostLoginHash(value);
+  if (!target || target === "#/") return;
+  try {
+    sessionStorage.setItem(POST_LOGIN_KEY, target);
+  } catch {
+    return;
+  }
+}
+
+export function postLoginHash() {
+  let value = "";
+  try {
+    value = sessionStorage.getItem(POST_LOGIN_KEY);
+    sessionStorage.removeItem(POST_LOGIN_KEY);
+  } catch {
+    value = "";
+  }
+  return safePostLoginHash(value) || "#/";
 }
 
 let lastRouteHash = null;
@@ -487,7 +520,7 @@ export function renderLogin(message, tone, vars, username) {
       if (!known) appState.setTeamId(preferredTeam());
       localStorage.setItem("koreograf.team", appState.teamId);
       await loadAssistantStatus();
-      go("#/");
+      go(postLoginHash());
     } catch (error) {
       renderLogin(error.message || "invalid_username_or_password", "bad", error.vars, entered);
       const password = document.querySelector("#login-form [name=password]");
@@ -597,7 +630,10 @@ export async function route() {
     const token = new AbortController();
     appState.setNavToken(token);
     if (!appState.me) {
-      if (hashPath !== "#/login") location.hash = "#/login";
+      if (hashPath !== "#/login") {
+        rememberPostLoginHash(hash);
+        location.hash = "#/login";
+      }
       renderLogin("");
       return;
     }
