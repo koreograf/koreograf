@@ -76,7 +76,7 @@ export function t(key, vars) {
 
 export async function setLang(next) {
   const guard = hooks.leaveGuard();
-  if (guard && guard() && !(await hooks.ask({ title: t("discard_unsaved_changes"), confirmLabel: t("ok") }))) return;
+  if (guard && guard() && !(await hooks.ask({ title: t("discard_unsaved_changes"), confirmLabel: t("discard"), cancelLabel: t("keep_editing"), safeFocus: true }))) return;
   hooks.clearLeaveGuard();
   lang = languageId(next);
   await loadCatalog(lang);

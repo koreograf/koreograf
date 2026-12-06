@@ -19,11 +19,42 @@ test("the confirm dialog uses the shared overlay and resolves true on submit", a
   const form = overlay.querySelector(".dialog-form");
   const button = form.querySelector('button[type="submit"]');
   assert.ok(button.classList.contains("danger"), "the confirm button is not a danger button");
-  assert.equal(document.activeElement, button, "the confirm button did not receive focus");
+  assert.equal(document.activeElement, form.querySelector("[data-dialog-cancel]"), "the safe action did not receive focus");
   form.dispatchEvent({ type: "submit", preventDefault() {} });
   assert.equal(await answer, true);
   await tick();
   assert.equal(document.querySelector("#confirm-dialog"), null, "the dialog did not close");
+});
+
+test("a non-danger confirm keeps the focus on the primary action", async () => {
+  const { confirmDialog } = await load();
+  const answer = confirmDialog({ title: "Relaunch?", confirmLabel: "Relaunch" });
+  const overlay = document.querySelector("#confirm-dialog");
+  const button = overlay.querySelector('button[type="submit"]');
+  assert.equal(document.activeElement, button, "the primary action did not receive focus");
+  overlay.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+  assert.equal(await answer, false);
+  await tick();
+});
+
+test("the discard dialog labels the safe action and focuses it", async () => {
+  const { setCatalog } = await import(pathToFileURL(join(__dirname, "..", "js", "core", "i18n.js")).href);
+  setCatalog("de", {
+    discard: "Verwerfen",
+    discard_unsaved_changes: "Nicht gespeicherte Änderungen verwerfen?",
+    keep_editing: "Weiter bearbeiten",
+  });
+  const { discardDialog } = await load();
+  const answer = discardDialog();
+  const overlay = document.querySelector("#confirm-dialog");
+  const safe = overlay.querySelector("[data-dialog-cancel]");
+  assert.match(overlay.innerHTML, /Weiter bearbeiten/);
+  assert.match(overlay.innerHTML, /Verwerfen/);
+  const focused = document.activeElement === safe;
+  overlay.dispatchEvent({ type: "keydown", key: "Escape", preventDefault() {} });
+  assert.equal(await answer, false);
+  await tick();
+  assert.equal(focused, true, "the safe action did not receive focus");
 });
 
 test("closing the confirm dialog resolves false", async () => {

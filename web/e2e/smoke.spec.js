@@ -312,7 +312,7 @@ test("an administrator navigates every route, launches the demo shell job and sw
   await nav.getByRole("link", { name: "Jobs", exact: true }).click();
   const discard = page.getByRole("dialog");
   await expect(discard.getByRole("heading", { name: "Discard unsaved changes?" })).toBeVisible();
-  await discard.getByRole("button", { name: "Cancel", exact: true }).click();
+  await discard.getByRole("button", { name: "Keep editing", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   expect(new URL(page.url()).hash).toMatch(/^#\/workflows\/[^?]+$/);
 
@@ -1563,7 +1563,7 @@ test("the target hint follows the tool and a stored secret keeps its remove row"
   await switched.getByRole("button", { name: "Close" }).click();
   const discard = page.getByRole("dialog").filter({ has: page.getByRole("heading", { name: "Discard unsaved changes?" }) });
   await expect(discard).toBeVisible();
-  await discard.getByRole("button", { name: "OK", exact: true }).click();
+  await discard.getByRole("button", { name: "Discard", exact: true }).click();
   await expect(switched).toHaveCount(0);
 });
 

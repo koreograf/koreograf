@@ -1,6 +1,6 @@
 import * as appState from "./state.js";
 import { api } from "./api.js";
-import { configureDialogs, confirmDialog } from "./dialog.js";
+import { configureDialogs, discardDialog } from "./dialog.js";
 import { esc, h } from "./dom.js";
 import { FLAG_SVG, LANGUAGES, configureLanguage, currentLanguage, loadCatalog, setLang, t } from "./i18n.js";
 import { matchRoute } from "./router.js";
@@ -418,7 +418,7 @@ export function shell(title, body, actions) {
     </div>`;
   const select = document.querySelector("#team-select");
   select.addEventListener("change", async () => {
-    if (appState.leaveGuard && appState.leaveGuard() && !(await confirmDialog({ title: t("discard_unsaved_changes"), confirmLabel: t("ok") }))) {
+    if (appState.leaveGuard && appState.leaveGuard() && !(await discardDialog())) {
       select.value = appState.teamId;
       return;
     }
@@ -653,7 +653,7 @@ export function routeDirection(state) {
 export async function route() {
   const nextHash = location.hash || "#/";
   if (appState.leaveGuard && appState.shownHash !== null && nextHash !== appState.shownHash && appState.leaveGuard()) {
-    return confirmDialog({ title: t("discard_unsaved_changes"), confirmLabel: t("ok") }).then((leave) => {
+    return discardDialog().then((leave) => {
       if (!leave) {
         history.replaceState({ idx: (history.state && history.state.idx) || 0 }, "", appState.shownHash);
         return;

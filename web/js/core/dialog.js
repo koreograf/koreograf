@@ -123,7 +123,7 @@ export function makeModal(overlay, close, opener = focusOpener()) {
   return dismiss;
 }
 
-export function openDialog({ id, formId, title, body, submit, onSubmit, danger, form = Boolean(onSubmit), actions = true, wide = false, bodyClass = "", footer = "", tabs = "", opener, onClose, onError }) {
+export function openDialog({ id, formId, title, body, submit, onSubmit, danger, form = Boolean(onSubmit), actions = true, wide = false, bodyClass = "", footer = "", tabs = "", opener, onClose, onError, cancelLabel = t("cancel"), safeFocus = false }) {
   const serial = ++dialogSerial;
   const titleId = `dialog-title-${serial}`;
   const shellTag = form ? "form" : "div";
@@ -143,7 +143,7 @@ export function openDialog({ id, formId, title, body, submit, onSubmit, danger, 
         ${actions ? `<div class="dialog-actions">
           <div class="dialog-danger">${danger || ""}</div>
           <div class="dialog-buttons">
-            <button class="btn" type="button" data-dialog-cancel>${h("cancel")}</button>
+            <button class="btn" type="button" data-dialog-cancel>${esc(cancelLabel)}</button>
             ${onSubmit ? `<button class="btn pill primary" type="submit">${esc(submit || t("save"))}</button>` : ""}
           </div>
         </div>` : ""}
@@ -163,13 +163,14 @@ export function openDialog({ id, formId, title, body, submit, onSubmit, danger, 
     return true;
   };
   const requestClose = async () => {
-    if (dirty && !(await confirmDialog({ title: t("discard_unsaved_changes"), confirmLabel: t("ok") }))) return false;
+    if (dirty && !(await discardDialog())) return false;
     return remove();
   };
   const dismiss = makeModal(overlay, requestClose, opener);
   overlay.querySelector(".dialog-close").addEventListener("click", dismiss);
   const cancel = overlay.querySelector("[data-dialog-cancel]");
   if (cancel) cancel.addEventListener("click", dismiss);
+  if (safeFocus && cancel) cancel.focus();
   overlay.addEventListener("click", (event) => {
     if (event.target === overlay) dismiss();
   });
@@ -187,7 +188,7 @@ export function openDialog({ id, formId, title, body, submit, onSubmit, danger, 
   return { overlay, card, form: shell, close: () => { dirty = false; dismiss(); }, clean: () => { dirty = false; }, dirty: () => dirty };
 }
 
-export function confirmDialog({ title = t("confirm"), body = "", confirmLabel = t("ok"), danger = false } = {}) {
+export function confirmDialog({ title = t("confirm"), body = "", confirmLabel = t("ok"), cancelLabel = t("cancel"), danger = false, safeFocus = danger } = {}) {
   return new Promise((resolve) => {
     let settled = false;
     const finish = (value) => {
@@ -200,6 +201,8 @@ export function confirmDialog({ title = t("confirm"), body = "", confirmLabel = 
       title,
       body: body ? `<p>${esc(body)}</p>` : "",
       submit: confirmLabel,
+      cancelLabel,
+      safeFocus,
       onSubmit: ({ close }) => {
         finish(true);
         close();
@@ -211,6 +214,15 @@ export function confirmDialog({ title = t("confirm"), body = "", confirmLabel = 
       button.classList.remove("primary");
       button.classList.add("danger");
     }
-    button.focus();
+    if (!safeFocus) button.focus();
+  });
+}
+
+export function discardDialog() {
+  return confirmDialog({
+    title: t("discard_unsaved_changes"),
+    confirmLabel: t("discard"),
+    cancelLabel: t("keep_editing"),
+    safeFocus: true,
   });
 }
