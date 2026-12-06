@@ -472,7 +472,7 @@ test("a long workflow description stays complete in the editor header at 1440 px
   expect(pageWidth).toBeLessThanOrEqual(1440);
 });
 
-test("the launch dialog keeps tags and limit visible at 1440 px", async ({ page }) => {
+test("the launch dialog keeps the limit visible and tags under Advanced at 1440 px", async ({ page }) => {
   await signInInEnglish(page);
   const teamId = await page.evaluate(async () => {
     const response = await fetch("/api/v1/me");
@@ -523,8 +523,10 @@ test("the launch dialog keeps tags and limit visible at 1440 px", async ({ page 
   const body = dialog.locator(".dialog-body");
   const tags = body.locator('[data-chips="tags"]');
   const limit = body.locator('input[name="limit"]');
-  await expect(tags).toBeVisible();
   await expect(limit).toBeVisible();
+  await expect(body.locator("#launch-advanced")).toBeVisible();
+  await body.locator("#launch-advanced summary").click();
+  await expect(tags).toBeVisible();
 
   const layout = await dialog.evaluate((node) => {
     const bodyNode = node.querySelector(".dialog-body");
@@ -1450,7 +1452,7 @@ test("the account page creates a token with a lifetime and shows its expiry", as
 });
 
 test("the target hint follows the tool and a stored secret keeps its remove row", async ({ page }) => {
-  const vaultHint = "One credential of each kind. Search a vault credential; it appears here as a pill.";
+  const vaultHint = "One credential of each kind. Search a vault credential to attach it here.";
   await page.setViewportSize({ width: 1280, height: 900 });
   await signInInEnglish(page);
 
