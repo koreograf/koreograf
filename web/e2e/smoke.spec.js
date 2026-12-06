@@ -588,6 +588,7 @@ test("the launch dialog keeps the limit visible and tags under Advanced at 1440 
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.getByRole("navigation").getByRole("link", { name: "Templates", exact: true }).click();
   const row = page.getByRole("row", { name: new RegExp(`Layout probe ${suffix}`) });
+  await row.getByRole("button", { name: "Launch options", exact: true }).click();
   await row.getByRole("button", { name: "Launch with options", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("heading")).toContainText(`Layout probe ${suffix}`);

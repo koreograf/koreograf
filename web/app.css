@@ -860,6 +860,7 @@ textarea.secret-mask { -webkit-text-security: disc; }
 .template-actions .row-menu > summary::-webkit-details-marker { display: none; }
 .template-actions .row-menu > summary::marker { content: ""; }
 .template-actions .row-menu[open] > summary { border-color: var(--accent); }
+.template-actions .row-menu:not([open]) .row-menu-items { display: none; }
 .template-actions .row-menu-items {
   position: absolute;
   right: 0;
