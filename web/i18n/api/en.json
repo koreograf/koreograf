@@ -26,6 +26,7 @@
   "assistant_message_is_too_long": "The message is too long.",
   "assistant_rate_limited": "The assistant is rate limited. Try again later.",
   "assistant_response_is_invalid": "The assistant returned an empty or invalid answer.",
+  "assistant_target_not_found": "The assistant asked to change something that does not exist.",
   "assistant_tool_failed": "The assistant could not call that tool.",
   "assistant_tool_is_unknown": "The assistant asked for an unknown tool.",
   "assistant_tool_limit_reached": "The assistant used too many tool rounds.",
