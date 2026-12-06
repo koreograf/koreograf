@@ -24,7 +24,8 @@ All design tokens are custom properties on `:root` in `web/app.css`.
 | `--ink` | Body text and dark surfaces |
 | `--paper` | Page background |
 | `--panel` | Cards, dialogs, and controls |
-| `--line` | Borders and table rules |
+| `--line` | Separators, cards, and table rules |
+| `--field-line` | Input, select, textarea, and chip field borders |
 | `--muted` | Secondary text and help text |
 | `--accent` | Links, focus rings, primary buttons, selected tabs |
 | `--accent-soft` | Chips and selected choices |

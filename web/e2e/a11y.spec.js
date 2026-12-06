@@ -22,6 +22,23 @@ async function teamId(page) {
   });
 }
 
+function relativeLuminance(colour) {
+  const match = /rgba?\(([^)]+)\)/.exec(colour);
+  if (!match) throw new Error(`unexpected colour ${colour}`);
+  const channels = match[1]
+    .split(",")
+    .slice(0, 3)
+    .map((part) => Number(part.trim()) / 255)
+    .map((channel) => (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+}
+
+function contrastRatio(first, second) {
+  const a = relativeLuminance(first);
+  const b = relativeLuminance(second);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+}
+
 test("the language button keeps its visible code in the accessible name", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("button", { name: /Sprache/ })).toBeVisible();
@@ -105,4 +122,39 @@ test("the workflow add ports meet the target size rule at 1440 by 900", async ({
   }
   const result = await new AxeBuilder({ page }).withRules(["target-size"]).analyze();
   expect(result.violations).toEqual([]);
+});
+
+test("template field borders meet the non-text contrast rule in both themes", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/#/templates?new=1");
+  for (const theme of ["light", "dark"]) {
+    await page.evaluate((mode) => localStorage.setItem("koreograf.theme", mode), theme);
+    await page.reload();
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByRole("heading", { name: "New template" })).toBeVisible();
+    const fields = await dialog.evaluate((root) => {
+      function backgroundOf(element) {
+        let node = element.parentElement;
+        while (node) {
+          const colour = getComputedStyle(node).backgroundColor;
+          if (colour && colour !== "rgba(0, 0, 0, 0)" && colour !== "transparent") return colour;
+          node = node.parentElement;
+        }
+        return getComputedStyle(document.body).backgroundColor;
+      }
+      return [...root.querySelectorAll('input:not([type="checkbox"]):not([type="radio"]), select, textarea')]
+        .filter((element) => element.offsetParent !== null)
+        .map((element) => ({
+          name: element.name,
+          border: getComputedStyle(element).borderTopColor,
+          background: backgroundOf(element),
+        }));
+    });
+    expect(fields.length).toBeGreaterThan(0);
+    expect(fields.map((field) => field.name)).toContain("name");
+    for (const field of fields) {
+      expect(contrastRatio(field.border, field.background), `${theme} ${field.name}`).toBeGreaterThanOrEqual(3);
+    }
+  }
 });

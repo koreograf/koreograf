@@ -4,6 +4,7 @@
   --paper: #f3efe8;
   --panel: #fffdf9;
   --line: #e4ddd3;
+  --field-line: #8a8177;
   --muted: #57534e;
   --accent: #c2410c;
   --accent-soft: #ffedd5;
@@ -76,6 +77,7 @@
   --paper: #17130f;
   --panel: #211c17;
   --line: #3b342d;
+  --field-line: #857a6e;
   --muted: #b9b0a5;
   --accent: #fb923c;
   --accent-soft: #3d2414;
@@ -230,11 +232,11 @@ h1[data-focus-silent]:focus { outline: none; }
 .side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
 .side select, .main select, .main input, .main textarea {
   background: var(--control);
-  border: 1px solid var(--line);
+  border: 1px solid var(--field-line);
   border-radius: 8px;
   padding: 8px 10px;
 }
-.side select { background: var(--side-control); color: var(--side-strong); border-color: var(--side-line); width: 100%; }
+.side select { background: var(--side-control); color: var(--side-strong); border-color: var(--field-line); width: 100%; }
 
 .main { padding: calc(22px + env(safe-area-inset-top)) calc(28px + env(safe-area-inset-right)) calc(48px + env(safe-area-inset-bottom)) calc(28px + env(safe-area-inset-left)); min-width: 0; }
 .top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 16px; align-items: flex-end; margin-bottom: 18px; }
@@ -597,7 +599,7 @@ a.btn { display: inline-block; text-decoration: none; }
 .theme-select {
   background: var(--control);
   color: var(--ink);
-  border: 1px solid var(--line);
+  border: 1px solid var(--field-line);
   border-radius: 8px;
   padding: 7px 10px;
   cursor: pointer;
@@ -605,13 +607,13 @@ a.btn { display: inline-block; text-decoration: none; }
 .side .theme-select {
   background: var(--side-control);
   color: var(--side-strong);
-  border-color: var(--side-line);
+  border-color: var(--field-line);
   width: 100%;
 }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
 .search {
   width: min(420px, 100%);
-  border: 1px solid var(--line);
+  border: 1px solid var(--field-line);
   border-radius: 999px;
   padding: 8px 14px;
   background: var(--control);
@@ -669,7 +671,7 @@ select.group-select { width: 100%; max-width: 100%; field-sizing: fixed; }
   min-height: 38px;
   padding: 4px 6px;
   background: var(--control);
-  border: 1px solid var(--line);
+  border: 1px solid var(--field-line);
   border-radius: 8px;
 }
 .chips:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
@@ -809,7 +811,7 @@ textarea.secret-mask { -webkit-text-security: disc; }
 .overlay-card.dialog select,
 .overlay-card.dialog textarea {
   background: var(--control);
-  border: 1px solid var(--line);
+  border: 1px solid var(--field-line);
   border-radius: 8px;
   padding: 8px 10px;
   min-height: 38px;

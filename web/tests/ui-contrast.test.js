@@ -2,9 +2,10 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { rootTokens, themeTokens, rules, stylesheet, token } = require("./css.js");
+const { rootTokens, themeTokens, rule, rules, stylesheet, token } = require("./css.js");
 
 const AA_NORMAL_TEXT = 4.5;
+const AA_NON_TEXT = 3;
 
 function luminance(hex) {
   const value = String(hex).trim().replace(/^#/, "");
@@ -162,4 +163,41 @@ test("dark status colours stay distinguishable", () => {
   assert.equal(new Set(backgrounds).size, backgrounds.length, "status pills share a background");
   const foregrounds = ["--good", "--bad", "--warn", "--info"].map((name) => token(tokens, name));
   assert.equal(new Set(foregrounds).size, foregrounds.length, "status pills share a text colour");
+});
+
+test("field borders meet WCAG non-text contrast in both themes", () => {
+  const css = stylesheet();
+  const surfaces = ["--paper", "--panel", "--control", "--hover", "--skipped-bg", "--canvas", "--accent-soft", "--side-control", "--good-bg", "--bad-bg", "--warn-bg", "--info-bg"];
+  for (const [theme, tokens] of [["light", rootTokens(css)], ["dark", themeTokens(css, "dark")]]) {
+    const fieldLine = token(tokens, "--field-line");
+    assert.match(fieldLine, /^#[0-9a-f]{6}$/, `the ${theme} field border token is missing`);
+    assert.notEqual(fieldLine, token(tokens, "--line"), `the ${theme} field border shares the separator token`);
+    for (const surface of surfaces) {
+      const background = token(tokens, surface);
+      assert.ok(
+        contrast(fieldLine, background) >= AA_NON_TEXT,
+        `${theme} --field-line ${fieldLine} on ${surface} ${background} is below ${AA_NON_TEXT}:1`,
+      );
+    }
+  }
+});
+
+test("field controls use the dedicated border token", () => {
+  const css = stylesheet();
+  const selectors = [
+    ".side select, .main select, .main input, .main textarea",
+    ".side select",
+    ".theme-select",
+    ".side .theme-select",
+    ".search",
+    ".chips",
+  ];
+  for (const selector of selectors) {
+    const found = rule(css, selector);
+    assert.ok(found, `${selector} is missing`);
+    assert.match(found[1], /var\(--field-line\)/, `${selector} does not use --field-line`);
+  }
+  const dialog = rules(css).find(([selector]) => selector.includes(".overlay-card.dialog textarea"));
+  assert.ok(dialog, "the dialog field rule is missing");
+  assert.match(dialog[1], /var\(--field-line\)/, "the dialog fields do not use --field-line");
 });
