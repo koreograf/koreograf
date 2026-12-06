@@ -304,6 +304,15 @@ pub(crate) fn client_source(
     client_source_from(cfg.trusted_proxy, headers, peer)
 }
 
+pub(super) fn session_user_agent(headers: &HeaderMap) -> Option<String> {
+    headers
+        .get(header::USER_AGENT)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.chars().take(512).collect())
+}
+
 pub(super) fn client_source_from(
     trusted_proxy: bool,
     headers: &HeaderMap,
@@ -1085,6 +1094,7 @@ pub(super) fn session_response(
     state: &Shared,
     headers: &HeaderMap,
     user: &User,
+    source: &str,
 ) -> AppResult<Response> {
     if user.disabled || user.auth_source == "service" {
         tracing::warn!(
@@ -1099,7 +1109,12 @@ pub(super) fn session_response(
         return Err(ApiError::SignInFailed);
     }
     let token = crypto::random_token();
-    state.store().create_session(&token, &user.id)?;
+    state.store().create_session(
+        &token,
+        &user.id,
+        session_user_agent(headers).as_deref(),
+        Some(source),
+    )?;
     let auth_user = AuthUser::from(user.clone());
     let body = profile_json(state, &auth_user)?;
     let mut response = (StatusCode::OK, Json(body)).into_response();

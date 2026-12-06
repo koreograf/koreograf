@@ -58,15 +58,17 @@ pub(crate) const DELETE_USER_GUARDED: &str = "DELETE FROM users WHERE id = ?1
 pub(crate) const LOCK_ACTIVE_ADMINS: &str =
     "SELECT id FROM users WHERE is_admin = 1 AND disabled = 0 ORDER BY id FOR UPDATE";
 pub(crate) const CREATE_SESSION: &str =
-    "INSERT INTO sessions (token, id, user_id, created_at, last_seen_at, expires_at)
-     VALUES (?1, ?2, ?3, ?4, ?5, ?6)";
+    "INSERT INTO sessions (token, id, user_id, created_at, last_seen_at, expires_at,
+        user_agent, source)
+     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
 pub(crate) const DELETE_SESSION: &str = "DELETE FROM sessions WHERE token = ?1";
 pub(crate) const DELETE_SESSION_FOR_USER: &str =
     "DELETE FROM sessions WHERE id = ?1 AND user_id = ?2";
 pub(crate) const PURGE_SESSIONS: &str = "DELETE FROM sessions WHERE expires_at < ?1";
 pub(crate) const SESSION_ID: &str = "SELECT id FROM sessions WHERE token = ?1";
 pub(crate) const TOUCH_SESSION: &str = "UPDATE sessions SET last_seen_at = ?2 WHERE id = ?1";
-pub(crate) const LIST_SESSIONS: &str = "SELECT id, created_at, last_seen_at, expires_at
+pub(crate) const LIST_SESSIONS: &str = "SELECT id, created_at, last_seen_at, expires_at,
+        user_agent, source
  FROM sessions WHERE user_id = ?1 AND expires_at > ?2
  ORDER BY COALESCE(last_seen_at, created_at) DESC, created_at DESC";
 pub(crate) const USER_BY_SESSION: &str = "SELECT u.id, u.username, u.display_name, u.password_hash,
@@ -315,7 +317,13 @@ pub(crate) fn delete_user(c: &Connection, id: &str) -> AppResult<bool> {
     Ok(c.execute(DELETE_USER, [id])? > 0)
 }
 
-pub(crate) fn create_session(c: &Connection, token: &str, user_id: &str) -> AppResult<()> {
+pub(crate) fn create_session(
+    c: &Connection,
+    token: &str,
+    user_id: &str,
+    user_agent: Option<&str>,
+    source: Option<&str>,
+) -> AppResult<()> {
     let times = db::session_times();
     c.execute(
         CREATE_SESSION,
@@ -325,7 +333,9 @@ pub(crate) fn create_session(c: &Connection, token: &str, user_id: &str) -> AppR
             user_id,
             times.created_at,
             times.last_seen_at,
-            times.expires_at
+            times.expires_at,
+            user_agent,
+            source
         ],
     )?;
     Ok(())
@@ -477,6 +487,8 @@ pub(crate) fn row_session<R: SqlRow>(row: &R) -> AppResult<db::Session> {
         created_at: row.get(1)?,
         last_seen_at: row.get(2)?,
         expires_at: row.get(3)?,
+        user_agent: row.get(4)?,
+        source: row.get(5)?,
     })
 }
 

@@ -6,6 +6,9 @@
   "create_token": "Create token",
   "current_session": "This session",
   "delete_this_token": "Revoke token \"{name}\"?",
+  "device": "Device",
+  "end_other_sessions": "End all other sessions",
+  "end_other_sessions_body": "Every other session ends immediately. Those devices have to sign in again.",
   "end_session": "End session",
   "end_session_body": "This session ends immediately. The device has to sign in again.",
   "expires": "Expires",
@@ -25,5 +28,6 @@
   "token_never_expires": "Never expires",
   "token_scope": "Scope",
   "token_scope_read": "Read-only",
-  "token_scope_write": "Read and write"
+  "token_scope_write": "Read and write",
+  "unknown_device": "Unknown device"
 }

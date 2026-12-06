@@ -31,7 +31,7 @@ pub(crate) fn routes() -> Router<Shared> {
         .route("/login", post(login))
         .route("/logout", post(logout))
         .route("/me", get(me).put(update_me))
-        .route("/me/sessions", get(list_sessions))
+        .route("/me/sessions", get(list_sessions).delete(end_sessions))
         .route("/me/sessions/{id}", delete(revoke_session))
         .route("/me/tokens", get(list_tokens).post(create_token))
         .route("/me/tokens/{id}", delete(delete_token))
@@ -100,7 +100,7 @@ pub async fn login(
                 return Err(disabled_sign_in(&state, &username, &source));
             }
             signin_succeeded(&state.cfg.data_dir, &username, &source);
-            return session_response(&state, &headers, &user);
+            return session_response(&state, &headers, &user, &source);
         }
     }
     let directory = crate::features::operations::load(&state)?
@@ -114,7 +114,7 @@ pub async fn login(
                     return Err(disabled_sign_in(&state, &username, &source));
                 }
                 signin_succeeded(&state.cfg.data_dir, &username, &source);
-                return session_response(&state, &headers, &user);
+                return session_response(&state, &headers, &user, &source);
             }
             Err(err) => {
                 tracing::warn!(
@@ -186,6 +186,15 @@ pub async fn list_sessions(
             })
             .collect(),
     )))
+}
+
+pub async fn end_sessions(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    user: AuthUser,
+) -> AppResult<Response> {
+    end_other_sessions(&state, &headers, &user.id)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 pub async fn revoke_session(

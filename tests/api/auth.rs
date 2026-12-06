@@ -1912,7 +1912,15 @@ async fn browser_sessions_list_current_flags_and_revoke_one_owner_at_a_time() {
         keys.sort_unstable();
         assert_eq!(
             keys,
-            ["created_at", "current", "expires_at", "id", "last_seen_at"]
+            [
+                "created_at",
+                "current",
+                "expires_at",
+                "id",
+                "last_seen_at",
+                "source",
+                "user_agent"
+            ]
         );
         assert!(!session["created_at"].as_str().unwrap_or("").is_empty());
         assert!(!session["expires_at"].as_str().unwrap_or("").is_empty());
@@ -2125,6 +2133,129 @@ async fn browser_sessions_list_current_flags_and_revoke_one_owner_at_a_time() {
     assert_eq!(status, StatusCode::OK, "{disabled}");
     let (status, gone, _) = call(&app, "GET", "/api/v1/me", Some(&other_cookie), None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{gone}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn account_responses_are_not_cached_and_ending_other_sessions_keeps_the_current_one() {
+    let harness = TestApp::boot("bulk-session-revoke", Options::default());
+    let app = harness.app.clone();
+    let body = serde_json::to_vec(&json!({
+        "username": "admin",
+        "password": "test-admin-pass",
+    }))
+    .expect("login body");
+    let first_agent = "Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0";
+    let second_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                        (KHTML, like Gecko) Chrome/130.0 Safari/537.36";
+
+    let (status, _, cookie_a) = call_raw_peer(
+        &app,
+        "POST",
+        "/api/v1/login",
+        loopback_peer(),
+        None,
+        &[
+            ("content-type", "application/json"),
+            ("user-agent", first_agent),
+        ],
+        Some(body.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie_a = cookie_a.expect("first cookie");
+
+    let (status, _, cookie_b) = call_raw_peer(
+        &app,
+        "POST",
+        "/api/v1/login",
+        loopback_peer(),
+        None,
+        &[
+            ("content-type", "application/json"),
+            ("user-agent", second_agent),
+        ],
+        Some(body),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie_b = cookie_b.expect("second cookie");
+    assert_ne!(cookie_a, cookie_b);
+
+    let me = call_full(&app, "GET", "/api/v1/me", Some(&cookie_a), None, None).await;
+    assert_eq!(me.status, StatusCode::OK, "{}", me.body);
+    let cache = me
+        .headers
+        .get("cache-control")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    assert!(cache.contains("no-store"), "{cache:?}");
+
+    let sessions = call_full(
+        &app,
+        "GET",
+        "/api/v1/me/sessions",
+        Some(&cookie_a),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(sessions.status, StatusCode::OK, "{}", sessions.body);
+    let cache = sessions
+        .headers
+        .get("cache-control")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
+    assert!(cache.contains("no-store"), "{cache:?}");
+    let listed = sessions.body.as_array().expect("session array");
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    let current = listed
+        .iter()
+        .find(|session| session["current"] == true)
+        .expect("current session");
+    let current_id = current["id"].as_str().expect("current id").to_string();
+    assert_eq!(current["user_agent"], first_agent);
+    assert_eq!(current["source"], "127.0.0.1");
+    let other = listed
+        .iter()
+        .find(|session| session["current"] == false)
+        .expect("other session");
+    assert_eq!(other["user_agent"], second_agent);
+    assert_eq!(other["source"], "127.0.0.1");
+
+    let reply = call_full(
+        &app,
+        "DELETE",
+        "/api/v1/me/sessions?others=1",
+        Some(&cookie_a),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+    assert!(
+        reply.headers.get("set-cookie").is_none(),
+        "the current session must stay signed in"
+    );
+
+    let (status, ended, _) = call(&app, "GET", "/api/v1/me", Some(&cookie_b), None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{ended}");
+    let (status, kept, _) = call(&app, "GET", "/api/v1/me", Some(&cookie_a), None, None).await;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+
+    let (status, remaining, _) = call(
+        &app,
+        "GET",
+        "/api/v1/me/sessions",
+        Some(&cookie_a),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{remaining}");
+    let remaining = remaining.as_array().expect("session array");
+    assert_eq!(remaining.len(), 1, "{remaining:?}");
+    assert_eq!(remaining[0]["id"], current_id.as_str());
+    assert_eq!(remaining[0]["current"], true);
 }
 
 #[tokio::test(flavor = "multi_thread")]

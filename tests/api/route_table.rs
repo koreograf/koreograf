@@ -499,6 +499,11 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "DELETE",
+        path: "/me/sessions",
+        shape: Shape::None,
+    },
+    Route {
+        method: "DELETE",
         path: "/me/sessions/{id}",
         shape: Shape::None,
     },

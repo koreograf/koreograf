@@ -212,6 +212,15 @@ async fn read_only_guard(State(state): State<Shared>, request: Request, next: Ne
     }
 }
 
+async fn api_no_store(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    response
+        .headers_mut()
+        .entry(header::CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
+    response
+}
+
 fn public_routes() -> Router<Shared> {
     Router::new().route(
         "/hooks/{id}/{token}",
@@ -226,6 +235,7 @@ fn guarded_api_routes(state: Shared) -> Router<Shared> {
             origin_guard,
         ))
         .layer(axum::middleware::from_fn_with_state(state, read_only_guard))
+        .layer(axum::middleware::from_fn(api_no_store))
 }
 
 pub(crate) fn api_router(state: Shared) -> Router {

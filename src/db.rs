@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::error::{ApiError, AppResult};
 
-pub(crate) const SCHEMA_VERSION: u32 = 19;
+pub(crate) const SCHEMA_VERSION: u32 = 20;
 const BASELINE_VERSION: u32 = 1;
 
 /// A session row moves its last-seen time at most once per interval, so a
@@ -140,6 +140,11 @@ pub(crate) const SQLITE_MIGRATIONS: &[Migration] = &[
         name: "0019_template_fact_cache",
         sql: include_str!("../migrations/sqlite/0019_template_fact_cache.sql"),
     },
+    Migration {
+        version: 20,
+        name: "0020_session_client",
+        sql: include_str!("../migrations/sqlite/0020_session_client.sql"),
+    },
 ];
 
 pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -237,6 +242,11 @@ pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 19,
         name: "0019_template_fact_cache",
         sql: include_str!("../migrations/postgres/0019_template_fact_cache.sql"),
+    },
+    Migration {
+        version: 20,
+        name: "0020_session_client",
+        sql: include_str!("../migrations/postgres/0020_session_client.sql"),
     },
 ];
 
@@ -467,6 +477,8 @@ pub struct Session {
     pub created_at: String,
     pub last_seen_at: Option<String>,
     pub expires_at: String,
+    pub user_agent: Option<String>,
+    pub source: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -1383,6 +1395,10 @@ mod tests {
             .unwrap();
         conn.execute("ALTER TABLE templates DROP COLUMN fact_cache", [])
             .unwrap();
+        conn.execute("ALTER TABLE sessions DROP COLUMN user_agent", [])
+            .unwrap();
+        conn.execute("ALTER TABLE sessions DROP COLUMN source", [])
+            .unwrap();
         conn.pragma_update(None, "user_version", 11).unwrap();
         conn.execute("PRAGMA foreign_keys = OFF", []).unwrap();
         conn.execute(
@@ -1409,6 +1425,10 @@ mod tests {
         conn.execute("ALTER TABLE templates DROP COLUMN group_id", [])
             .unwrap();
         conn.execute("ALTER TABLE templates DROP COLUMN fact_cache", [])
+            .unwrap();
+        conn.execute("ALTER TABLE sessions DROP COLUMN user_agent", [])
+            .unwrap();
+        conn.execute("ALTER TABLE sessions DROP COLUMN source", [])
             .unwrap();
         conn.execute_batch(
             "DROP INDEX IF EXISTS idx_template_groups_team_position;

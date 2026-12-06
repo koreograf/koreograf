@@ -49,6 +49,7 @@ test("the session list marks the current session and only offers End session for
     current_session: "Diese Sitzung",
     end_session: "Sitzung beenden",
     never: "Nie",
+    unknown_device: "Unbekanntes Gerät",
   });
   const rows = sessionRows([
     {
@@ -57,6 +58,8 @@ test("the session list marks the current session and only offers End session for
       created_at: "2026-01-01T00:00:00Z",
       last_seen_at: "2026-01-02T00:00:00Z",
       expires_at: "2026-01-08T00:00:00Z",
+      user_agent: "Mozilla/5.0 (X11; Linux x86_64) Gecko/20100101 Firefox/128.0",
+      source: "192.0.2.10",
     },
     {
       id: "other-session",
@@ -64,13 +67,31 @@ test("the session list marks the current session and only offers End session for
       created_at: "2026-01-01T00:00:00Z",
       last_seen_at: null,
       expires_at: "2026-01-08T00:00:00Z",
+      user_agent: null,
+      source: null,
     },
   ]);
   assert.match(rows[0], /Diese Sitzung/);
+  assert.match(rows[0], /Firefox · Linux/);
+  assert.match(rows[0], /192\.0\.2\.10/);
   assert.doesNotMatch(rows[0], /data-end-session/);
   assert.match(rows[1], /data-end-session="other-session"/);
   assert.match(rows[1], /Sitzung beenden/);
+  assert.match(rows[1], /Unbekanntes Gerät/);
   assert.match(rows[1], /Nie/);
+});
+
+test("the device label names a known browser and system and shortens the rest", async () => {
+  const { deviceLabel } = await load();
+  const i18n = await import(pathToFileURL(join(__dirname, "..", "js", "core", "i18n.js")).href);
+  i18n.setCatalog("de", { unknown_device: "Unbekanntes Gerät" });
+  assert.equal(
+    deviceLabel("Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 Safari/605.1.15"),
+    "Safari · macOS"
+  );
+  assert.equal(deviceLabel(null), "Unbekanntes Gerät");
+  const long = "x".repeat(80);
+  assert.equal(deviceLabel(long).length, 49);
 });
 
 test("the token expiry cell shows the date and marks an expired token", async () => {
