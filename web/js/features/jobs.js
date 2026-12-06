@@ -968,7 +968,11 @@ export function filterAnsibleTree(tree, options = {}) {
       const hosts = task.hosts.filter((host) =>
         (!hostFilter || host.host.toLocaleLowerCase().includes(hostFilter))
         && (!hostSet || hostSet.has(host.host))
-        && (!statusFilter || host.status === statusFilter));
+        && (!statusFilter
+          ? true
+          : statusFilter === "problems"
+            ? host.status === "failed" || host.status === "unreachable"
+            : host.status === statusFilter));
       if (!hosts.length) continue;
       const status = worstStatus(hosts);
       const durations = hosts.map((host) => host.duration).filter((value) => value !== null);
@@ -1527,25 +1531,23 @@ function bindStructuredOutput(job, startedAt) {
   const treeBox = document.querySelector("#st-tree");
   const log = document.querySelector("#log");
   const tools = document.querySelector("#output-tools");
-  const hostInput = document.querySelector("#st-host");
+  const hostSearch = document.querySelector("#host-search");
   const hostHints = document.querySelector("#st-host-hints");
-  const statusSelect = document.querySelector("#st-status");
+  const hostStatus = document.querySelector("#host-status");
   const failedFirst = document.querySelector("#st-failed-first");
   const recapBox = document.querySelector("#log-result");
   const recapTotal = document.querySelector("#st-recap-total");
   const recapCounts = document.querySelector("#st-counts");
   const recapNote = document.querySelector("#st-recap-note");
   const hostPanel = document.querySelector("#st-host-panel");
-  const hostSearch = document.querySelector("#host-search");
-  const hostStatus = document.querySelector("#host-status");
   const hostSort = document.querySelector("#host-sort");
   const hostSize = document.querySelector("#host-size");
   const hostTable = document.querySelector("#host-table");
   const hostTotal = document.querySelector("#host-total");
   const hostPager = document.querySelector("#host-pager");
   const hostCount = document.querySelector("#st-host-count");
-  if (!switchBox || !box || !treeBox || !hostInput || !statusSelect || !failedFirst
-    || !recapBox || !recapCounts || !hostTable || !hostStatus || !hostSort || !hostSize
+  if (!switchBox || !box || !treeBox || !hostSearch || !failedFirst || !hostStatus
+    || !recapBox || !recapCounts || !hostTable || !hostSort || !hostSize
     || !hostTotal || !hostPager) return null;
   const state = {
     events: [...(job.ansible_events || [])],
@@ -1564,11 +1566,9 @@ function bindStructuredOutput(job, startedAt) {
     hostQuery: "",
     hintsOpen: false,
     listStatus: defaultHostListStatus(job),
-    listSearch: "",
     listSort: "severity",
     listPage: 1,
     listSize: 50,
-    countFilter: "",
   };
   const absorbStats = (item) => {
     const event = eventPayload(item);
@@ -1671,7 +1671,8 @@ function bindStructuredOutput(job, startedAt) {
     const host = String(name || "");
     state.hostQuery = host;
     state.hintsOpen = false;
-    hostInput.value = host;
+    state.listPage = 1;
+    hostSearch.value = host;
     if (hostHints) {
       hostHints.hidden = true;
       hostHints.replaceChildren();
@@ -1698,7 +1699,7 @@ function bindStructuredOutput(job, startedAt) {
       button.addEventListener("mousedown", (event) => {
         event.preventDefault();
         selectHost(name);
-        hostInput.focus();
+        hostSearch.focus();
       });
       return button;
     }));
@@ -1729,15 +1730,15 @@ function bindStructuredOutput(job, startedAt) {
       return;
     }
     const totals = recapTotals(rows);
-    recapCounts.replaceChildren(...RECAP_STATUSES.map((status) => {
-      const active = state.countFilter === status;
+    const statuses = RECAP_STATUSES.filter((status) => totals.counts[status] > 0);
+    recapCounts.replaceChildren(...statuses.map((status) => {
+      const active = state.listStatus === status;
       const button = stNode("button", `btn compact st-count ${status}${active ? " primary" : ""}`);
       button.type = "button";
       button.dataset.stCount = status;
       button.setAttribute("aria-pressed", active ? "true" : "false");
-      button.disabled = !totals.counts[status];
       button.appendChild(stNode("span", "st-count-label", t(status)));
-      button.appendChild(stNode("span", "st-count-value", String(totals.counts[status] || 0)));
+      button.appendChild(stNode("span", "st-count-value", String(totals.counts[status])));
       return button;
     }));
     if (recapNote) recapNote.hidden = state.stats.parts === 0 || state.stats.complete;
@@ -1746,7 +1747,7 @@ function bindStructuredOutput(job, startedAt) {
   const drawHostList = (rows, total) => {
     const filtered = filterRecapRows(rows, {
       status: state.listStatus,
-      search: state.listSearch,
+      search: state.hostQuery,
       sort: state.listSort,
     });
     const page = pageRecapRows(filtered, state.listPage, state.listSize);
@@ -1789,14 +1790,16 @@ function bindStructuredOutput(job, startedAt) {
   };
 
   const drawTree = (rows) => {
-    const countHosts = state.countFilter
-      ? new Set(rows.filter((row) => recapMatches(row, state.countFilter)).map((row) => row.host))
+    const activeStatus = state.listStatus && state.listStatus !== "all" ? state.listStatus : "";
+    const statusHosts = activeStatus && rows.length
+      ? new Set(rows.filter((row) => recapMatches(row, activeStatus)).map((row) => row.host))
       : null;
+    const treeStatuses = ["problems", "failed", "unreachable", "changed", "ok", "skipped"];
     const filtered = filterAnsibleTree(state.tree, {
       host: state.hostQuery,
-      status: statusSelect.value,
+      status: treeStatuses.includes(activeStatus) ? activeStatus : "",
       failedFirst: failedFirst.checked,
-      hosts: countHosts,
+      hosts: statusHosts,
     });
     const detailHost = state.hostQuery.trim();
     const detail = detailHost ? state.details.get(detailHost) : null;
@@ -1886,25 +1889,27 @@ function bindStructuredOutput(job, startedAt) {
   bindOutputViewSwitch(switchBox, state, applyView);
   recapCounts.addEventListener("click", (event) => {
     const button = event.target.closest("[data-st-count]");
-    if (!button || button.disabled) return;
+    if (!button) return;
     const status = button.dataset.stCount;
-    state.countFilter = state.countFilter === status ? "" : status;
-    state.listStatus = state.countFilter || "all";
+    state.listStatus = state.listStatus === status ? "all" : status;
     state.listPage = 1;
     hostStatus.value = state.listStatus;
     draw();
   });
   hostSearch.addEventListener("input", () => {
+    state.hintsOpen = true;
     if (hostSearch.hostTimer) window.clearTimeout(hostSearch.hostTimer);
     hostSearch.hostTimer = window.setTimeout(() => {
-      state.listSearch = hostSearch.value.trim();
+      state.hostQuery = hostSearch.value.trim();
       state.listPage = 1;
+      if (state.hostQuery && (state.stats.rows.has(state.hostQuery) || hostedNames(state.tree).includes(state.hostQuery))) {
+        ensureHostDetail(state.hostQuery);
+      }
       draw();
     }, 150);
   });
   hostStatus.addEventListener("change", () => {
     state.listStatus = hostStatus.value || "problems";
-    state.countFilter = "";
     state.listPage = 1;
     draw();
   });
@@ -1928,7 +1933,7 @@ function bindStructuredOutput(job, startedAt) {
       return;
     }
     if (event.target.closest("#clear-host-filter")) {
-      state.listSearch = "";
+      state.hostQuery = "";
       state.listStatus = "problems";
       state.listPage = 1;
       hostSearch.value = "";
@@ -1950,18 +1955,7 @@ function bindStructuredOutput(job, startedAt) {
     draw();
     hostPager.focus();
   });
-  hostInput.addEventListener("input", () => {
-    state.hintsOpen = true;
-    if (hostInput.hostTimer) window.clearTimeout(hostInput.hostTimer);
-    hostInput.hostTimer = window.setTimeout(() => {
-      state.hostQuery = hostInput.value.trim();
-      if (state.hostQuery && (state.stats.rows.has(state.hostQuery) || hostedNames(state.tree).includes(state.hostQuery))) {
-        ensureHostDetail(state.hostQuery);
-      }
-      draw();
-    }, 120);
-  });
-  hostInput.addEventListener("keydown", (event) => {
+  hostSearch.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       state.hintsOpen = false;
       if (hostHints) hostHints.hidden = true;
@@ -1973,15 +1967,13 @@ function bindStructuredOutput(job, startedAt) {
     event.preventDefault();
     selectHost(first.textContent);
   });
-  hostInput.addEventListener("blur", () => {
+  hostSearch.addEventListener("blur", () => {
     window.setTimeout(() => {
       state.hintsOpen = false;
       if (hostHints) hostHints.hidden = true;
     }, 150);
   });
-  [statusSelect, failedFirst].forEach((control) => {
-    control.addEventListener("change", () => draw());
-  });
+  failedFirst.addEventListener("change", () => draw());
   const refresh = () => {
     state.tree = buildAnsibleTree([...state.events, ...detailEvents()]);
     const available = state.tree.plays.length > 0 || state.stats.total > 0;
@@ -2256,41 +2248,34 @@ async function pageJob(id) {
           <div class="st-counts" id="st-counts"></div>
           <p class="small muted st-recap-note" id="st-recap-note" hidden>${h("recap_incomplete")}</p>
         </section>
+        <div class="filter-bar st-filters">
+          <label class="field st-host-field"><span>${h("host")}</span>
+            <input class="search" id="host-search" type="search" placeholder="${h("filter_by_host")}" aria-label="${h("filter_by_host")}" autocomplete="off">
+            <div class="st-hints" id="st-host-hints" role="listbox" hidden></div>
+          </label>
+          <label class="field"><span>${h("status")}</span><select id="host-status" aria-label="${h("status")}">
+            <option value="problems"${defaultHostListStatus(job) === "problems" ? " selected" : ""}>${h("problem_hosts")}</option>
+            <option value="all"${defaultHostListStatus(job) === "all" ? " selected" : ""}>${h("all_hosts")}</option>
+            ${RECAP_STATUSES.map((status) => `<option value="${status}">${esc(t(status))}</option>`).join("")}
+          </select></label>
+          <label class="field"><span>${h("sort_by")}</span><select id="host-sort" aria-label="${h("sort_by")}">
+            <option value="severity" selected>${h("severity")}</option>
+            <option value="host">${h("host")} ↑</option>
+            <option value="-host">${h("host")} ↓</option>
+            ${RECAP_FIELDS.map((field) => `<option value="${field}">${esc(t(field))} ↓</option>`).join("")}
+          </select></label>
+          <label class="field"><span>${h("page_size")}</span><select id="host-size" aria-label="${h("page_size")}">${[25, 50, 100].map((size) => `<option value="${size}"${size === 50 ? " selected" : ""}>${size}</option>`).join("")}</select></label>
+          <label class="row"><input id="st-failed-first" type="checkbox" checked> ${h("failed_first")}</label>
+        </div>
         <details class="st-host-panel" id="st-host-panel" open hidden>
           <summary class="st-host-panel-head">
             <h2>${h("host_list")}</h2>
             <span class="small muted" id="st-host-count"></span>
           </summary>
-          <div class="filter-bar st-host-filters">
-            <input class="search" id="host-search" type="search" placeholder="${h("search_hosts")}" aria-label="${h("search_hosts")}" autocomplete="off">
-            <label class="field"><span>${h("status")}</span><select id="host-status" aria-label="${h("status")}">
-              <option value="problems"${defaultHostListStatus(job) === "problems" ? " selected" : ""}>${h("problem_hosts")}</option>
-              <option value="all"${defaultHostListStatus(job) === "all" ? " selected" : ""}>${h("all_hosts")}</option>
-              ${RECAP_STATUSES.map((status) => `<option value="${status}">${esc(t(status))}</option>`).join("")}
-            </select></label>
-            <label class="field"><span>${h("sort_by")}</span><select id="host-sort" aria-label="${h("sort_by")}">
-              <option value="severity" selected>${h("severity")}</option>
-              <option value="host">${h("host")} ↑</option>
-              <option value="-host">${h("host")} ↓</option>
-              ${RECAP_FIELDS.map((field) => `<option value="${field}">${esc(t(field))} ↓</option>`).join("")}
-            </select></label>
-            <label class="field"><span>${h("page_size")}</span><select id="host-size" aria-label="${h("page_size")}">${[25, 50, 100].map((size) => `<option value="${size}"${size === 50 ? " selected" : ""}>${size}</option>`).join("")}</select></label>
-          </div>
           <p class="small muted st-host-total" id="host-total" tabindex="-1" aria-live="polite"></p>
           <div class="st-host-table-body" id="host-table"></div>
           <div class="row st-host-pager" id="host-pager" tabindex="-1"></div>
         </details>
-        <div class="filter-bar st-filters">
-          <label class="field st-host-field"><span>${h("host")}</span>
-            <input class="search" id="st-host" type="search" placeholder="${h("filter_by_host")}" aria-label="${h("filter_by_host")}" autocomplete="off">
-            <div class="st-hints" id="st-host-hints" role="listbox" hidden></div>
-          </label>
-          <label class="field"><span>${h("status")}</span><select id="st-status" aria-label="${h("status")}">
-            <option value="">${h("all_statuses")}</option>
-            ${["failed", "unreachable", "changed", "ok", "skipped"].map((status) => `<option value="${status}">${esc(t(status))}</option>`).join("")}
-          </select></label>
-          <label class="row"><input id="st-failed-first" type="checkbox" checked> ${h("failed_first")}</label>
-        </div>
         <div class="st-tree" id="st-tree"></div>
       </div>
       <div class="log" id="log" tabindex="0"></div>

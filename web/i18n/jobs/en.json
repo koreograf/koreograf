@@ -1,6 +1,5 @@
 {
   "all_hosts": "all hosts",
-  "all_statuses": "All statuses",
   "assistant_explain_failure": "Explain this failure",
   "cancel_job": "Cancel job",
   "cancel_job_prompt": "Cancel the running job \"{name}\"? The run stops on every host.",

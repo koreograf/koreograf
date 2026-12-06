@@ -136,15 +136,18 @@ test("an Ansible job shows a structured tree, the recap, and the unchanged raw l
   await expect(page.getByRole("button", { name: "Structured", exact: true })).toHaveClass(/primary/);
   await expect(page.getByRole("button", { name: "Raw log", exact: true })).toBeVisible();
   await expect(page.locator(".st-play-name")).toHaveText("Structured demo");
-  await expect(page.locator(".st-task")).toHaveCount(3);
+  await expect(page.locator("main input[type=search]")).toHaveCount(1);
+  await expect(page.locator('main select[aria-label="Status"]')).toHaveCount(1);
+  await expect(page.locator(".st-count")).toHaveCount(1);
+  await expect(page.locator(".st-count.ok")).toHaveCount(0);
+  await expect(page.locator(".st-count.failed .st-count-value")).toHaveText("1");
+  await expect(page.locator(".st-task")).toHaveCount(1);
   await expect(page.locator(".st-task").first()).toHaveAttribute("data-status", "failed");
   await expect(page.locator(".st-badge.failed").first()).toBeVisible();
-  await expect(page.locator(".st-badge.changed").first()).toBeVisible();
 
   const recap = page.locator("#log-result");
   await expect(recap).toBeVisible();
   await expect(page.locator("#st-recap-total")).toContainText("1");
-  await expect(page.locator(".st-count.failed .st-count-value")).toHaveText("1");
   await expect(page.locator('[data-st-select-host="localhost"]')).toBeVisible();
   await expect(page.locator("#host-table tbody tr")).toHaveCount(1);
   await expect(page.locator("#host-status")).toHaveValue("problems");
@@ -154,19 +157,22 @@ test("an Ansible job shows a structured tree, the recap, and the unchanged raw l
   await expect(failedHost).toContainText("Service is not running");
   await expect(failedHost).toContainText("nginx: down");
 
+  await page.locator("#host-status").selectOption("all");
+  await expect(page.locator(".st-task")).toHaveCount(3);
+  await expect(page.locator(".st-badge.changed").first()).toBeVisible();
   const secretTask = page.locator(".st-task", { hasText: "Read a secret" });
   await secretTask.locator("summary").first().click();
   const secretHost = secretTask.locator(".st-host").first();
   await secretHost.locator("summary").click();
   await expect(secretHost).toContainText("hidden by no_log");
 
-  await page.locator("#st-host").fill("localhost");
+  await page.locator("#host-search").fill("localhost");
   await expect(page.locator(".st-task")).toHaveCount(3);
-  await page.locator("#st-status").selectOption("failed");
+  await page.locator("#host-status").selectOption("failed");
   await expect(page.locator(".st-task")).toHaveCount(1);
   await expect(page.locator(".st-task")).toHaveAttribute("data-status", "failed");
-  await page.locator("#st-status").selectOption("");
-  await page.locator("#st-host").fill("");
+  await page.locator("#host-status").selectOption("all");
+  await page.locator("#host-search").fill("");
   await noHorizontalScroll(page);
 
   await page.getByRole("button", { name: "Raw log", exact: true }).click();
@@ -204,6 +210,9 @@ test("a successful job opens the host list on all hosts", async ({ page }) => {
   const structured = page.locator("#structured-output");
   await expect(structured).toBeVisible({ timeout: 60000 });
   await expect(page.locator("#host-status")).toHaveValue("all");
+  await expect(page.locator(".st-count")).toHaveCount(1);
+  await expect(page.locator(".st-count.ok")).toBeVisible();
+  await expect(page.locator(".st-count.failed")).toHaveCount(0);
   const rows = page.locator("#host-table tbody tr");
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(0)).toHaveAttribute("data-status", "ok");
@@ -311,7 +320,7 @@ test("a job with 5000 hosts keeps the summary complete and the DOM bounded", asy
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText("bulk-0001");
   await rows.first().locator("[data-st-select-host]").click();
-  await expect(page.locator("#st-host")).toHaveValue("bulk-0001");
+  await expect(page.locator("#host-search")).toHaveValue("bulk-0001");
   await expect(page.locator("#st-host-hints")).toBeHidden();
   await expect(page.locator(".st-task")).toHaveCount(1);
   await expect(page.locator(".st-host")).toHaveCount(1);
