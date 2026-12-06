@@ -3,6 +3,7 @@ import { confirmDialog, openDialog } from "../core/dialog.js";
 import { addLink, emptyState, esc, h, selectOptions, table } from "../core/dom.js";
 import { t } from "../core/i18n.js";
 import { registerRedirect, registerRoute } from "../core/router.js";
+import { rememberAssistantContextName } from "./assistant.js";
 import { can, go, handle, markSaved, needTeam, route, shell } from "../core/app.js";
 import { teamId } from "../core/state.js";
 import { bindChips, flushChips } from "../core/chips.js";
@@ -512,6 +513,7 @@ async function pageTemplates() {
     clearEditHash();
     return;
   }
+  rememberAssistantContextName("template", String(item.id), item.name);
   await openTemplateDialog(item, request.tab);
 }
 

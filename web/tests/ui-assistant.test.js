@@ -16,6 +16,8 @@ async function setup() {
     assistant: "Assistant",
     assistant_action_done: "Done",
     assistant_action_canceled: "Canceled",
+    assistant_answer_forbidden: "Your role cannot run that action.",
+    assistant_hint: "Actions need your confirmation. Answers may be wrong.",
     assistant_context_job: "Job",
     assistant_context_workflow: "Workflow",
     assistant_context_inventory: "Inventory",
@@ -156,6 +158,62 @@ test("the context chip follows the page, clears the next message, and maps every
   window.dispatchEvent({ type: "hashchange" });
   assert.equal(document.querySelector("#assistant-context-row").hidden, false, "navigation does not update the chip");
   assert.match(document.querySelector("#assistant-context-label").textContent, /Workflow · w1/);
+});
+
+test("the context chip shows the remembered job name", async () => {
+  await setup();
+  const assistant = await load("features/assistant.js");
+  location.hash = "#/jobs/j1";
+  assistant.rememberAssistantContextName("job", "j1", "Nightly deploy");
+  assistant.syncAssistantPanel();
+  assistant.openAssistantPanel();
+  assert.match(document.querySelector("#assistant-context-label").textContent, /Job · Nightly deploy/);
+});
+
+test("a forbidden write is answered as an assistant turn", async () => {
+  await setup();
+  const assistant = await load("features/assistant.js");
+  assistant.syncAssistantPanel();
+  assistant.openAssistantPanel();
+  globalThis.fetch = async () => ({
+    ok: false,
+    status: 403,
+    text: async () => JSON.stringify({ error: "assistant_write_is_forbidden" }),
+  });
+  document.querySelector("#assistant-form").message.value = "launch the template";
+  document.querySelector("#assistant-form").dispatchEvent({ type: "submit" });
+  await tick();
+  await tick();
+  assert.match(document.querySelector("#assistant-thread").innerHTML, /Your role cannot run that action/);
+  assert.equal(document.querySelector("#assistant-error").hidden, true, "the role error is still only a banner");
+});
+
+test("the transcript of the current tab survives a reload", async () => {
+  await setup();
+  const store = new Map();
+  globalThis.sessionStorage = {
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => store.set(key, String(value)),
+    removeItem: (key) => store.delete(key),
+  };
+  const url = pathToFileURL(join(__dirname, "..", "js", "features", "assistant.js")).href;
+  const first = await import(`${url}?reload=one`);
+  first.syncAssistantPanel();
+  first.openAssistantPanel();
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    text: async () => JSON.stringify({ answer: "Persisted answer" }),
+  });
+  document.querySelector("#assistant-form").message.value = "remember this";
+  document.querySelector("#assistant-form").dispatchEvent({ type: "submit" });
+  await tick();
+  await tick();
+  const second = await import(`${url}?reload=two`);
+  second.syncAssistantPanel();
+  second.openAssistantPanel();
+  assert.match(document.querySelector("#assistant-thread").innerHTML, /Persisted answer/);
+  delete globalThis.sessionStorage;
 });
 
 test("the old assistant hash opens the panel and redirects to the previous page", async () => {

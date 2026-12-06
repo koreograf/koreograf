@@ -15,6 +15,47 @@ let panelError = "";
 let built = false;
 let documentKeyBound = false;
 
+const TRANSCRIPT_KEY = "koreograf.assistant.transcript";
+const MAX_STORED_TURNS = 40;
+const CONTEXT_NAMES = new Map();
+
+function storedTranscript() {
+  try {
+    const raw = globalThis.sessionStorage && globalThis.sessionStorage.getItem(TRANSCRIPT_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((turn) => turn && (turn.role === "user" || turn.role === "assistant") && typeof turn.content === "string")
+      .slice(-MAX_STORED_TURNS);
+  } catch {
+    return [];
+  }
+}
+
+function saveTranscript() {
+  try {
+    if (!globalThis.sessionStorage) return;
+    const turns = transcript.slice(-MAX_STORED_TURNS);
+    if (turns.length) globalThis.sessionStorage.setItem(TRANSCRIPT_KEY, JSON.stringify(turns));
+    else globalThis.sessionStorage.removeItem(TRANSCRIPT_KEY);
+  } catch {}
+}
+
+function appendTurn(role, content) {
+  transcript.push({ role, content: String(content) });
+  saveTranscript();
+}
+
+export function rememberAssistantContextName(type, id, name) {
+  if (!type || !id || !name) return;
+  const key = `${type}:${id}`;
+  CONTEXT_NAMES.set(key, String(name));
+  if (context && context.type === type && context.id === id) {
+    context = { ...context, name: String(name) };
+    renderContext();
+  }
+}
+
 const CONTEXT_LABELS = {
   job: "assistant_context_job",
   workflow: "assistant_context_workflow",
@@ -42,11 +83,56 @@ export function assistantActionKey(tool) {
   }[tool] || "assistant_confirmation";
 }
 
+export function assistantMarkdown(text) {
+  const inline = (value) => {
+    const code = [];
+    let out = String(value).replace(/`([^`]+)`/g, (_match, body) => {
+      code.push(body);
+      return `\u0000${code.length - 1}\u0000`;
+    });
+    out = out.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
+    out = out.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/gi, (_match, label, href) => {
+      return `<a href="${href}" rel="noopener noreferrer" target="_blank">${label}</a>`;
+    });
+    out = out.replace(/\u0000(\d+)\u0000/g, (_match, index) => `<code>${code[Number(index)]}</code>`);
+    return out;
+  };
+  const lines = esc(text).split(/\r?\n/);
+  const html = [];
+  let list = "";
+  const close = () => {
+    if (!list) return;
+    html.push(`</${list}>`);
+    list = "";
+  };
+  for (const line of lines) {
+    const unordered = /^\s*[-*+]\s+(.*)$/.exec(line);
+    const ordered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
+    if (unordered || ordered) {
+      const next = unordered ? "ul" : "ol";
+      if (list !== next) {
+        close();
+        html.push(`<${next}>`);
+        list = next;
+      }
+      html.push(`<li>${inline((unordered || ordered)[1])}</li>`);
+      continue;
+    }
+    close();
+    if (line.trim()) html.push(`<p>${inline(line)}</p>`);
+  }
+  close();
+  return html.join("");
+}
+
 export function assistantTurnHtml(turn) {
   const fromUser = turn.role === "user";
+  const body = fromUser
+    ? `<p>${esc(turn.content)}</p>`
+    : `<div class="assistant-markdown">${assistantMarkdown(turn.content)}</div>`;
   return `<div class="assistant-message ${fromUser ? "from-user" : "from-assistant"}">
     <p class="small muted">${h(fromUser ? "assistant_you" : "assistant")}</p>
-    <p>${esc(turn.content)}</p>
+    ${body}
   </div>`;
 }
 
@@ -126,6 +212,10 @@ function adoptRouteContext() {
   if (hash === contextHash) return;
   context = assistantContextForHash(hash);
   contextHash = hash;
+  if (context && context.id) {
+    const name = CONTEXT_NAMES.get(`${context.type}:${context.id}`);
+    if (name) context = { ...context, name };
+  }
   renderContext();
 }
 
@@ -163,7 +253,7 @@ function bindAssistantAction() {
   const cancel = document.querySelector("[data-assistant-cancel]");
   const finish = (text) => {
     pendingAction = null;
-    transcript.push({ role: "assistant", content: text });
+    appendTurn("assistant", text);
     renderThread();
   };
   if (confirm) {
@@ -209,7 +299,7 @@ function setSending(sending) {
 async function send(text) {
   if (!text || pending || pendingAction) return;
   const reference = context;
-  transcript.push({ role: "user", content: text });
+  appendTurn("user", text);
   panelError = "";
   renderError();
   const form = document.querySelector("#assistant-form");
@@ -225,11 +315,15 @@ async function send(text) {
     }
     const result = await api("POST", "/api/v1/assistant/chat", body);
     if (result && result.answer) {
-      transcript.push({ role: "assistant", content: String(result.answer) });
+      appendTurn("assistant", result.answer);
     }
     if (result && result.pending_action) pendingAction = result.pending_action;
   } catch (error) {
-    showAssistantError(error);
+    if (error && error.status === 403 && error.message === "assistant_write_is_forbidden") {
+      appendTurn("assistant", t("assistant_answer_forbidden"));
+    } else {
+      showAssistantError(error);
+    }
   } finally {
     pending = false;
     setSending(false);
@@ -292,6 +386,7 @@ function ensurePanel() {
     });
   }
   built = true;
+  if (!transcript.length) transcript = storedTranscript();
   if (!documentKeyBound) {
     documentKeyBound = true;
     document.addEventListener("keydown", (event) => {
@@ -310,6 +405,8 @@ function removePanel() {
   const root = document.querySelector("#assistant-root");
   if (root) root.remove();
   transcript = [];
+  CONTEXT_NAMES.clear();
+  saveTranscript();
   pending = false;
   pendingAction = null;
   context = null;

@@ -1,6 +1,7 @@
 {
   "assistant_action_canceled": "Action canceled. Nothing changed.",
   "assistant_action_done": "Action executed.",
+  "assistant_answer_forbidden": "Your role cannot run that action. Ask someone with the operator or owner role to do it.",
   "assistant_close": "Close the assistant",
   "assistant_confirm_cancel_job": "Cancel job {name}?",
   "assistant_confirm_launch_template": "Launch template {name}?",
@@ -22,7 +23,7 @@
   "assistant_context_workflow": "Workflow",
   "assistant_empty": "No messages yet.",
   "assistant_explain_prompt": "Explain why this job failed.",
-  "assistant_hint": "Ask about this Koreograf instance. Answers use your account, your teams, and the page context you attach.",
+  "assistant_hint": "Ask about jobs, projects, inventories, templates, workflows, and schedules. Actions need your confirmation. Answers may be wrong.",
   "assistant_message": "Message",
   "assistant_model": "Model: {model}",
   "assistant_open": "Open the assistant",
