@@ -107,10 +107,12 @@ export function credentialFields(credentials, selectedIds, tool = "", options = 
   const present = new Set(credentials.map((row) => row.kind));
   const offered = tool ? toolCredentialKinds(tool) : null;
   const toolKinds = new Set(Object.values(TOOL_CREDENTIAL_KINDS).flat());
+  const wanted = options.kinds ? new Set(options.kinds) : null;
   const selectKinds = CREDENTIAL_KINDS
     .map((row) => row[0])
     .filter((kind) => kind !== "vault" && present.has(kind))
-    .filter((kind) => !offered || toolKinds.has(kind));
+    .filter((kind) => !offered || toolKinds.has(kind))
+    .filter((kind) => !wanted || wanted.has(kind));
   const shownKinds = selectKinds.filter((kind) => !offered || offered.has(kind));
   const selects = selectKinds
     .map((kind) => {
@@ -121,7 +123,8 @@ export function credentialFields(credentials, selectedIds, tool = "", options = 
     })
     .join("");
   const grid = selects ? `<div class="field-grid">${selects}</div>` : "";
-  const empty = credentials.length ? "" : `<p class="small muted">${h("no_credentials_in_this_team")}</p>`;
+  const messages = options.messages !== false;
+  const empty = messages && !credentials.length ? `<p class="small muted">${h("no_credentials_in_this_team")}</p>` : "";
   const vaults = credentials.filter((row) => row.kind === "vault");
   const vaultHidden = offered && !offered.has("vault") ? " hidden" : "";
   const vaultPicker = vaults.length && !readOnly
@@ -130,8 +133,8 @@ export function credentialFields(credentials, selectedIds, tool = "", options = 
       <div class="vault-options" id="vault-options" role="listbox" hidden></div>
     </div>`
     : "";
-  const vaultEmpty = vaults.length ? "" : `<p class="small muted">${h("no_vault_credentials_in_this_team")}</p>`;
-  const vault = `<div class="field" id="template-vault-field"${vaultHidden}>
+  const vaultEmpty = vaults.length || !messages ? "" : `<p class="small muted">${h("no_vault_credentials_in_this_team")}</p>`;
+  const vault = options.vault === false ? "" : `<div class="field" id="template-vault-field"${vaultHidden}>
     <span>${esc(credentialKindLabel("vault"))}</span>
     <div class="vault-row">
       <div class="chips" id="vault-pills"></div>
@@ -139,11 +142,11 @@ export function credentialFields(credentials, selectedIds, tool = "", options = 
     </div>
     ${vaultEmpty}
   </div>`;
-  const legacy = tool
+  const legacy = tool && options.legacy !== false
     ? `<div class="field" id="template-legacy-credentials" hidden><span>${h("other_credentials")}</span><div class="chips" id="legacy-pills"></div></div>`
     : "";
-  const hintKey = credentialHintKey(tool, shownKinds);
-  const hint = `<p class="small muted" id="template-credential-hint"${hintKey ? "" : " hidden"}>${hintKey ? h(hintKey) : ""}</p>`;
+  const hintKey = messages ? credentialHintKey(tool, shownKinds) : "";
+  const hint = messages ? `<p class="small muted" id="template-credential-hint"${hintKey ? "" : " hidden"}>${hintKey ? h(hintKey) : ""}</p>` : "";
   return `${empty}${hint}${grid}${vault}${legacy}`;
 }
 

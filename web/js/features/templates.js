@@ -7,7 +7,7 @@ import { rememberAssistantContextName } from "./assistant.js";
 import { can, go, handle, markSaved, needTeam, route, shell } from "../core/app.js";
 import { teamId } from "../core/state.js";
 import { bindChips, flushChips } from "../core/chips.js";
-import { credentialKindLabel } from "../core/credentials.js";
+import { CREDENTIAL_KINDS, credentialKindLabel } from "../core/credentials.js";
 import { clearEditHash, editQuery, openEditDialog, rememberEditHash } from "../core/edit.js";
 import { environmentToolLabel, scopeLabel, verbosityLabel } from "../core/format.js";
 import { descriptionField, jsonObject } from "../core/forms.js";
@@ -254,23 +254,63 @@ export async function openLaunchPrompt(item, launchWithOptions = false, preset =
     shows("credentials") ? api("GET", "/api/v1/credentials") : Promise.resolve([]),
   ]);
   const inventoryId = preset.inventoryId || item.inventory_id;
-  const inventory = ansible && shows("inventory") ? inventoryField(inventories, inventoryId) : "";
-  const ansibleOptions = ansible
-    ? ansibleFields(spec, { extras: false, only: promptAll ? null : [...wanted] })
+  const selectedIds = selectedCredentialIds(item);
+  const offeredKinds = toolCredentialKinds(item.tool);
+  const presentKinds = new Set(credentials.map((row) => row.kind));
+  const credentialKinds = CREDENTIAL_KINDS
+    .map(([kind]) => kind)
+    .filter((kind) => kind !== "vault" && offeredKinds.has(kind) && presentKinds.has(kind));
+  const commonCredentialKinds = credentialKinds.slice(0, 2);
+  const extraCredentialKinds = credentialKinds.slice(2);
+  const hiddenCredentialKinds = [...presentKinds].filter((kind) => kind !== "vault" && !offeredKinds.has(kind));
+  const credentialCount = shows("credentials")
+    ? commonCredentialKinds.length + (offeredKinds.has("vault") && presentKinds.has("vault") ? 1 : 0)
+    : 0;
+  const primaryCredentials = shows("credentials")
+    ? credentialFields(credentials, selectedIds, item.tool, { kinds: [...commonCredentialKinds, ...hiddenCredentialKinds] })
     : "";
-  const tofuOptions = tofu && shows("action") ? tofuFields(spec) : "";
+  const extraCredentials = shows("credentials") && extraCredentialKinds.length
+    ? credentialFields(credentials, selectedIds, item.tool, { kinds: extraCredentialKinds, vault: false, messages: false, legacy: false })
+    : "";
+  const groups = [];
+  const addGroup = (html, count) => {
+    if (html) groups.push({ html, count });
+  };
+  if (ansible && shows("inventory")) addGroup(inventoryField(inventories, inventoryId), 1);
+  if (shows("credentials")) addGroup(primaryCredentials, credentialCount);
+  if (tofu && shows("action")) addGroup(tofuFields(spec), 1);
+  if (ansible && shows("limit")) addGroup(ansibleFields(spec, { extras: false, only: ["limit"] }), 1);
+  const tagFields = ["tags", "skip_tags"].filter(shows);
+  if (ansible && tagFields.length) addGroup(ansibleFields(spec, { extras: false, only: tagFields }), tagFields.length);
+  const runFields = ["job_type", "verbosity"].filter(shows);
+  if (ansible && runFields.length) addGroup(ansibleFields(spec, { extras: false, only: runFields }), runFields.length);
+  if (shows("extra_vars")) addGroup(extraVarsField(item.extra_vars), 1);
+  if (extraCredentials) addGroup(extraCredentials, extraCredentialKinds.length);
+  const totalControls = groups.reduce((sum, group) => sum + group.count, 0);
+  let visible = groups;
+  let advanced = [];
+  if (totalControls > 4) {
+    let used = 0;
+    visible = [];
+    for (const group of groups) {
+      if (!advanced.length && used + group.count <= 4) {
+        visible.push(group);
+        used += group.count;
+      } else {
+        advanced.push(group);
+      }
+    }
+  }
+  const dialogBody = `
+      <p class="small muted">${h(target.help || (launchWithOptions ? "launch_with_options_help" : "the_launch_dialog_starts_from_the_template"))}</p>
+      ${visible.map((group) => group.html).join("")}
+      ${advanced.length ? `<details class="advanced-fieldset" id="launch-advanced"><summary>${h("advanced")}</summary><div class="form">${advanced.map((group) => group.html).join("")}</div></details>` : ""}`;
   let submitting = false;
   const dialog = openDialog({
     id: "launch-prompt",
     formId: "launch-prompt-form",
     title: t(target.title || "launch"),
-    body: `
-      <p class="small muted">${h(target.help || (launchWithOptions ? "launch_with_options_help" : "the_launch_dialog_starts_from_the_template"))}</p>
-      ${inventory}
-      ${shows("credentials") ? credentialFields(credentials, selectedCredentialIds(item), item.tool) : ""}
-      ${ansibleOptions}
-      ${tofuOptions}
-      ${shows("extra_vars") ? extraVarsField(item.extra_vars) : ""}`,
+    body: dialogBody,
     submit: t(target.submit || "launch"),
     onSubmit: async ({ form, close }) => {
       if (submitting || !flushChips(form)) return;
