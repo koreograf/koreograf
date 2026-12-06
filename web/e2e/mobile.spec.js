@@ -448,6 +448,36 @@ test("keeps every phone touch target at least 44 px", async ({ page }) => {
   }
 });
 
+test("keeps jobs, a job detail and backup inside a 320 px viewport", async ({ page }) => {
+  test.setTimeout(90000);
+  const suffix = `${test.info().project.name}-${Date.now()}`.replace(/\s+/g, "-");
+  await signIn(page);
+  const template = await createShellTemplate(
+    page,
+    `Reflow long template name ${suffix} that must stay inside the job filter bar`,
+    "#!/bin/sh\necho \"reflow ok\"\n",
+  );
+  const headers = await teamHeaders(page);
+  const launched = await post(page.request, `/api/v1/templates/${template.id}/launch`, { headers, data: {} });
+  expect(launched.status()).toBe(202);
+  const job = await launched.json();
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  const routes = [
+    { route: "#/jobs", target: "#job-template", option: template.name },
+    { route: `#/jobs/${job.id}`, target: "#log" },
+    { route: "#/backup", target: "#backup-download" },
+  ];
+  for (const { route, target, option } of routes) {
+    await page.goto(`/${route}`);
+    await expect(page.locator(target)).toBeVisible({ timeout: 30000 });
+    if (option) await expect(page.locator("#job-template option").filter({ hasText: option })).toHaveCount(1);
+    await noHorizontalScroll(page);
+    const overflow = await page.evaluate(() => document.scrollingElement.scrollWidth - window.innerWidth);
+    expect(overflow, `${route} scrolls sideways at 320x640`).toBeLessThanOrEqual(0);
+  }
+});
+
 test("shows an inventory host list with a compact sort control", async ({ page }) => {
   await signIn(page);
   await goTo(page, "Inventories");
