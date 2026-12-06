@@ -1,6 +1,6 @@
 import * as appState from "../core/state.js";
 import { api } from "../core/api.js";
-import { confirmDialog } from "../core/dialog.js";
+import { confirmDialog, discardDialog } from "../core/dialog.js";
 import { deny, handle, markSaved, roleLabel, route, shell } from "../core/app.js";
 import { addLink, esc, h, roleLegend, roleOptions, table } from "../core/dom.js";
 import { editQuery, openEditDialog, rememberEditHash } from "../core/edit.js";
@@ -134,7 +134,7 @@ function openUserDialog(item, teams, initialTab = "") {
     select.addEventListener("change", async (event) => {
       event.stopPropagation();
       const next = select.value;
-      if (dialog.dirty() && !(await confirmDialog({ title: t("discard_unsaved_changes"), confirmLabel: t("ok") }))) {
+      if (dialog.dirty() && !(await discardDialog())) {
         select.value = select.dataset.current;
         return;
       }
@@ -154,7 +154,7 @@ function openUserDialog(item, teams, initialTab = "") {
   });
   dialog.overlay.querySelectorAll("[data-leave]").forEach((button) => {
     button.addEventListener("click", async () => {
-      if (dialog.dirty() && !(await confirmDialog({ title: t("discard_unsaved_changes"), confirmLabel: t("ok") }))) return;
+      if (dialog.dirty() && !(await discardDialog())) return;
       try {
         await api("DELETE", `/api/v1/teams/${encodeURIComponent(button.dataset.leave)}/members/${encodeURIComponent(item.id)}`);
         dialog.clean();
@@ -171,7 +171,7 @@ function openUserDialog(item, teams, initialTab = "") {
     grant.addEventListener("click", async () => {
       const team = dialog.overlay.querySelector("[name=grant_team]");
       const role = dialog.overlay.querySelector("[name=grant_role]");
-      if (dialog.dirty() && !(await confirmDialog({ title: t("discard_unsaved_changes"), confirmLabel: t("ok") }))) return;
+      if (dialog.dirty() && !(await discardDialog())) return;
       try {
         await api("POST", `/api/v1/teams/${encodeURIComponent(team.value)}/members`, {
           username: item.username,
