@@ -39,7 +39,7 @@ test("a non-danger confirm keeps the focus on the primary action", async () => {
 
 test("the discard dialog labels the safe action and focuses it", async () => {
   const i18n = await import(pathToFileURL(join(__dirname, "..", "js", "core", "i18n.js")).href);
-  const previous = i18n.catalogFor("de");
+  const previous = {};
   i18n.setCatalog("de", {
     discard: "Verwerfen",
     discard_unsaved_changes: "Nicht gespeicherte Änderungen verwerfen?",
