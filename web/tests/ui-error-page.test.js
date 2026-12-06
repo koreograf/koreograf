@@ -80,3 +80,15 @@ test("the route error copy is in both catalogs", () => {
     assert.deepEqual(keys, [...keys].sort(), `${id}.json is not alphabetical`);
   }
 });
+
+test("an unknown hash route names the page and links back", async () => {
+  const { app, state } = await setup();
+  const i18n = await load("core/i18n.js");
+  i18n.setCatalog("de", catalog("de"));
+  location.hash = "#/gibtsnicht";
+  await app.route();
+  assert.equal(document.title, "Seite nicht gefunden – Koreograf");
+  assert.match(state.app.innerHTML, /Seite nicht gefunden/);
+  assert.match(state.app.innerHTML, /href="#\/"/);
+  assert.match(state.app.innerHTML, /Zurück zur Übersicht/);
+});

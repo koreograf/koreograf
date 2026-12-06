@@ -76,3 +76,11 @@ test("a team keeps the full navigation for a viewer", async () => {
   assert.equal(groups.length, 4);
   assert.ok(groups.some(([, links]) => links.some(([href]) => href === "#/jobs")));
 });
+
+test("an account without a team shows No team instead of a role", async () => {
+  const { app, state } = await setup(viewer);
+  location.hash = "#/";
+  app.needTeam();
+  assert.match(state.app.innerHTML, /class="account-link"[^>]*>Carol · no_team/);
+  assert.doesNotMatch(state.app.innerHTML, /Carol · viewer/);
+});

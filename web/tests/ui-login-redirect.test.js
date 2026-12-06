@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const { join } = require("node:path");
 const { pathToFileURL } = require("node:url");
 const test = require("node:test");
+const { catalog } = require("./catalog.js");
 
 const load = (path) => import(pathToFileURL(join(__dirname, "..", "js", path)).href);
 const tick = () => new Promise((resolve) => setImmediate(resolve));
@@ -125,4 +126,36 @@ test("a non-hash sign-in target falls back to the overview", async () => {
   await app.route();
   await submitLogin();
   assert.equal(location.hash, "#/", "a non-hash target replaced the overview");
+});
+
+test("a rate-limited sign in shows the retry hint", async () => {
+  const app = await load("core/app.js");
+  const state = await load("core/state.js");
+  const i18n = await load("core/i18n.js");
+  i18n.setCatalog("de", catalog("de"));
+  sessionStorage.clear();
+  state.setMe(null);
+  state.setTeamId("");
+  globalThis.fetch = async (path) => {
+    if (path === "/api/v1/login") {
+      return {
+        ok: false,
+        status: 429,
+        text: async () => JSON.stringify({
+          error: "too_many_sign_in_attempts",
+          vars: { seconds: "42" },
+        }),
+      };
+    }
+    return response({});
+  };
+  location.hash = "#/login";
+  await app.route();
+  await submitLogin();
+  const alert = document.querySelector('[role="alert"]');
+  assert.ok(alert, "the retry hint is not announced");
+  assert.match(alert.innerHTML, /Zu viele Anmeldeversuche/);
+  assert.match(alert.innerHTML, /42/);
+  const password = document.querySelector("#login-form [name=password]");
+  assert.equal(password.getAttribute("aria-invalid"), null, "the rate limit marks the password invalid");
 });

@@ -22,6 +22,7 @@
   "launch_inventory": "Inventory: {name}",
   "launch_named": "Launch \"{name}\"",
   "launch_no_inventory": "No inventory",
+  "launch_options": "Launch options",
   "launch_with_options": "Launch with options",
   "launch_with_options_help": "Set the inventory, credentials, action, Ansible options, and extra variables for this run only. The template stays unchanged.",
   "module_directory": "Module directory",

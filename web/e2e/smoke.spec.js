@@ -153,6 +153,43 @@ test("a signed-out deep link returns after sign-in", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
 });
 
+test("an unknown hash route names the page and links to the overview", async ({ page }) => {
+  await signInEnglish(page);
+  await page.goto("/#/does-not-exist");
+  await expect(page).toHaveTitle(/Page not found/);
+  await expect(page.getByRole("heading", { level: 1, name: "Page not found" })).toBeVisible();
+  await page.getByRole("link", { name: "Back to overview", exact: true }).click();
+  await expect(page).toHaveURL(/#\/$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Operations" })).toBeVisible();
+});
+
+test("a rate-limited sign-in shows when to try again", async ({ page }) => {
+  test.setTimeout(60000);
+  const user = `locked-${Date.now().toString(36)}`;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const reply = await post(page.request, "/api/v1/login", {
+      data: { username: user, password: "wrong-password" },
+    });
+    expect(reply.status()).toBe(401);
+  }
+  const limited = await post(page.request, "/api/v1/login", {
+    data: { username: user, password: "wrong-password" },
+  });
+  expect(limited.status()).toBe(429);
+  expect((await limited.json()).error).toBe("too_many_sign_in_attempts");
+  expect(limited.headers()["retry-after"]).toMatch(/^\d+$/);
+
+  await page.goto("/");
+  await page.getByRole("button", { name: "Sprache" }).click();
+  await page.getByRole("option", { name: /English/ }).click();
+  await page.getByLabel("Username").fill(user);
+  await page.getByLabel("Password").fill("wrong-password");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("Too many sign-in attempts.");
+  await expect(alert).toContainText(/\d+ seconds/);
+});
+
 test("a failed sign-in announces the error and marks the password invalid", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("button", { name: "Sprache" }).click();

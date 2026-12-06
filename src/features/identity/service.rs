@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::config::LdapConfig;
 use crate::crypto::{self, hash_api_token, hash_password, verify_password};
 use crate::db::{self, User};
-use crate::error::{ApiError, AppResult, ErrorBody};
+use crate::error::{ApiError, AppResult};
 use crate::Shared;
 
 use super::model::{AuthUser, LdapIdentity, ProfileResponse, Role};
@@ -1049,7 +1049,10 @@ pub(super) fn throttled(retry: Duration) -> Response {
     let seconds = retry.as_secs().max(1);
     let mut response = (
         StatusCode::TOO_MANY_REQUESTS,
-        Json(ErrorBody::key("invalid_username_or_password")),
+        Json(serde_json::json!({
+            "error": "too_many_sign_in_attempts",
+            "vars": { "seconds": seconds.to_string() },
+        })),
     )
         .into_response();
     if let Ok(value) = HeaderValue::from_str(&seconds.to_string()) {

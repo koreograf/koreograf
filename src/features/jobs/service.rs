@@ -817,6 +817,9 @@ fn check_override_prompt_rules(
     spec: Option<&Value>,
     extra_vars: bool,
 ) -> AppResult<()> {
+    if let Some(spec) = spec.and_then(Value::as_object) {
+        validate_launch_spec_fields(&template.tool, spec.keys()).map_err(ApiError::bad)?;
+    }
     if !template.prompt_on_launch && !launch_with_options && template.prompt_fields().is_empty() {
         return Err(ApiError::bad("prompt_on_launch_is_off"));
     }
@@ -863,16 +866,10 @@ fn merge_prompt_spec(base: &Value, overlay: &Value, tool: &str) -> Result<Value,
     let Some(incoming) = overlay.as_object() else {
         return Err("spec_must_be_an_object".into());
     };
+    validate_launch_spec_fields(tool, incoming.keys())?;
     let mut spec = base.as_object().cloned().unwrap_or_default();
     for (key, value) in incoming {
-        let ansible_field = matches!(
-            key.as_str(),
-            "job_type" | "tags" | "skip_tags" | "limit" | "verbosity"
-        );
         if key == "action" {
-            if tool != "opentofu" {
-                return Err("launch_fields_are_only_for_ansible".into());
-            }
             match value.as_str() {
                 Some("plan" | "apply") => {
                     spec.insert(key.clone(), value.clone());
@@ -880,9 +877,6 @@ fn merge_prompt_spec(base: &Value, overlay: &Value, tool: &str) -> Result<Value,
                 }
                 _ => return Err("action_is_plan_or_apply".into()),
             }
-        }
-        if !ansible_field || tool != "ansible" {
-            return Err("launch_fields_are_only_for_ansible".into());
         }
         let clear = match value {
             Value::Null => true,
@@ -897,6 +891,38 @@ fn merge_prompt_spec(base: &Value, overlay: &Value, tool: &str) -> Result<Value,
         }
     }
     Ok(Value::Object(spec))
+}
+
+fn unknown_launch_field(field: &str) -> String {
+    format!(
+        "unknown_launch_field\u{1f}{}",
+        serde_json::json!({ "field": field })
+    )
+}
+
+fn validate_launch_spec_fields<'a>(
+    tool: &str,
+    keys: impl Iterator<Item = &'a String>,
+) -> Result<(), String> {
+    for key in keys {
+        if key == "action" {
+            if tool != "opentofu" {
+                return Err("launch_fields_are_only_for_ansible".into());
+            }
+            continue;
+        }
+        if matches!(
+            key.as_str(),
+            "job_type" | "tags" | "skip_tags" | "limit" | "verbosity"
+        ) {
+            if tool != "ansible" {
+                return Err("launch_fields_are_only_for_ansible".into());
+            }
+            continue;
+        }
+        return Err(unknown_launch_field(key));
+    }
+    Ok(())
 }
 
 fn capture_parameters(

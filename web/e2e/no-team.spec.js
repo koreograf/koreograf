@@ -67,6 +67,7 @@ async function expectViewerShellWithoutTeam(page) {
 
   await revealSidebar(page);
   await expect(page.locator(".account-link")).toBeVisible();
+  await expect(page.locator(".account-link")).toContainText("No team");
   await expect(page.locator("[data-theme-select]")).toBeVisible();
   await expect(page.locator("[data-lang-button]")).toBeVisible();
   await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
@@ -97,6 +98,7 @@ test("a viewer without a team sees one empty state and no team navigation", asyn
       await page.reload();
       await expect(page.getByRole("heading", { level: 1, name: language === "de" ? "Übersicht" : "Overview" })).toBeVisible();
       await expect(page.getByText(language === "de" ? german : emptyState, { exact: true })).toBeVisible();
+      await expect(page.locator(".account-link")).toContainText(language === "de" ? "Kein Team" : "No team");
       await expect(page.locator('a[href="#/team"]')).toHaveCount(0);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await noHorizontalScroll(page);

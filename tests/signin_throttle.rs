@@ -129,7 +129,12 @@ async fn a_burst_of_bad_passwords_ends_in_a_retry_after() {
 
     let blocked = login_reply(&app, None, "admin", "wrong-password").await;
     assert_eq!(blocked.status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(blocked.body["error"], "invalid_username_or_password");
+    assert_eq!(blocked.body["error"], "too_many_sign_in_attempts");
+    let hinted = blocked.body["vars"]["seconds"]
+        .as_str()
+        .and_then(|value| value.parse::<u64>().ok())
+        .unwrap_or_default();
+    assert!((1..=60).contains(&hinted), "{hinted}");
     let retry = retry_after(&blocked);
     assert!((1..=60).contains(&retry), "{retry}");
 

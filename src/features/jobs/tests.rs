@@ -21,7 +21,7 @@ fn prompt_spec_replaces_listed_fields_and_clears_blanks() {
     assert!(merged.get("tags").is_none());
     assert!(merged.get("verbosity").is_none());
     let rejected = merge_prompt_spec(&base, &json!({"forks": 2}), "ansible").expect_err("forks");
-    assert_eq!(rejected, "launch_fields_are_only_for_ansible");
+    assert!(rejected.starts_with("unknown_launch_field"), "{rejected}");
 }
 
 #[test]

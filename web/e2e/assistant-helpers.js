@@ -282,6 +282,10 @@ async function assistantPanelScenario(page, fake, { phone = false } = {}) {
 
 module.exports = {
   assistantPanelScenario,
+  createShellTemplate,
   disableAssistant,
+  enableAssistant,
+  signIn,
   startFakeLlm,
+  teamId,
 };
