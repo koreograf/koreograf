@@ -123,6 +123,7 @@
   "nav.administration": "Verwaltung",
   "nav.operations": "Betrieb",
   "nav.team": "Team",
+  "navigation": "Navigation",
   "netbox": "NetBox",
   "netbox_credential_address_hint": "Inventarquellen nutzen diese Adresse. Ein NetBox-Zugang ohne Adresse kann nicht verwendet werden.",
   "network": "Netzwerk",

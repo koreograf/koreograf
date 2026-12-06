@@ -397,7 +397,7 @@ export function shell(title, body, actions) {
     <div class="shell">
       <a class="skip-link" href="#main">${h("skip_to_content")}</a>
       <div class="scrim" id="nav-scrim"></div>
-      <aside class="side">
+      <aside class="side" aria-label="${h("navigation")}">
         <div class="brand-lockup"><span class="mark" aria-hidden="true"></span><p class="word">Koreograf</p></div>
         <label class="field"><span class="small">${h("organization_team")}</span><select id="team-select">${options || `<option value="">${h("no_team")}</option>`}</select></label>
         ${nav ? `<nav class="nav">${nav}</nav>` : ""}
@@ -441,16 +441,55 @@ export function shell(title, body, actions) {
   const navToggle = document.querySelector("#nav-toggle");
   const sidePanel = document.querySelector(".side");
   const navScrim = document.querySelector("#nav-scrim");
+  const mainPanel = document.querySelector(".main");
+  const skipLink = document.querySelector(".skip-link");
+  const navFocusables = () => [...sidePanel.querySelectorAll('a[href], button:not([disabled]), select:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')].filter((node) => node.offsetParent !== null);
   const setNavOpen = (open) => {
+    const wasOpen = appState.navOpen;
     appState.setNavOpen(open);
     navToggle.setAttribute("aria-expanded", String(open));
     sidePanel.classList.toggle("open", open);
     navScrim.classList.toggle("open", open);
+    mainPanel.inert = open;
+    skipLink.inert = open;
+    if (open) {
+      sidePanel.setAttribute("role", "dialog");
+      sidePanel.setAttribute("aria-modal", "true");
+      const first = navFocusables()[0];
+      if (first) first.focus();
+    } else {
+      sidePanel.removeAttribute("role");
+      sidePanel.removeAttribute("aria-modal");
+      if (wasOpen) navToggle.focus();
+    }
   };
   navToggle.addEventListener("click", () => setNavOpen(!appState.navOpen));
   navScrim.addEventListener("click", () => setNavOpen(false));
-  appState.setNavKey((event) => { if (event.key === "Escape") setNavOpen(false); });
-  document.addEventListener("keydown", appState.navKey);
+  const onNavKey = (event) => {
+    if (!appState.navOpen) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      setNavOpen(false);
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const items = navFocusables();
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = document.activeElement;
+    const outside = !sidePanel.contains(active);
+    if (event.shiftKey && (outside || active === first)) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && (outside || active === last)) {
+      event.preventDefault();
+      first.focus();
+    }
+  };
+  if (appState.navKey) document.removeEventListener("keydown", appState.navKey);
+  appState.setNavKey(onNavKey);
+  document.addEventListener("keydown", onNavKey);
   loadVersion();
   loadMaintenance();
 }
