@@ -1389,6 +1389,27 @@ button.run-line:hover { outline: 1px solid var(--line); }
   .overlay[data-edit-overlay],
   .overlay#schedule-form { left: 232px; }
 }
+@media (min-width: 641px) {
+  :is([data-recent-activity], [data-glance-card], [data-dashboard-table]) .table { table-layout: fixed; }
+  :is([data-recent-activity], [data-glance-card], [data-dashboard-table]) .table .cell-name { width: auto; max-width: none; }
+  :is([data-recent-activity], [data-glance-card], [data-dashboard-table]) .table .cell-name a { display: block; overflow: hidden; text-overflow: ellipsis; }
+  [data-recent-activity] .table :is(th, td):nth-child(2) { width: 42%; }
+  [data-recent-activity] .table :is(th, td):nth-child(3) { width: 20%; }
+  [data-glance-card="schedules"] .table :is(th, td):nth-child(2) { width: 20%; }
+  [data-glance-card="schedules"] .table :is(th, td):nth-child(3) { width: 26%; }
+  [data-glance-card="schedules"] .table :is(th, td):nth-child(4) { width: 32%; }
+  [data-glance-card="hosts"] .table :is(th, td):nth-child(2) { width: 20%; }
+  [data-glance-card="hosts"] .table :is(th, td):nth-child(3) { width: 45%; }
+  [data-glance-card="hosts"] .table :is(th, td):nth-child(4) { width: 16%; }
+  [data-glance-card="syncs"] .table :is(th, td):nth-child(2) { width: 20%; }
+  [data-glance-card="syncs"] .table :is(th, td):nth-child(3) { width: 30%; }
+  [data-glance-card="workflows"] .table :is(th, td):nth-child(2) { width: 18%; }
+  [data-glance-card="workflows"] .table :is(th, td):nth-child(3) { width: 44%; }
+  [data-glance-card="workflows"] .table :is(th, td):nth-child(4) { width: 18%; }
+  [data-dashboard-table] .table :is(th, td):nth-child(2) { width: 16%; }
+  [data-dashboard-table] .table :is(th, td):nth-child(3) { width: 16%; }
+  [data-dashboard-table] .table :is(th, td):nth-child(4) { width: 24%; }
+}
 .overlay-card {
   width: min(920px, 100%);
   max-height: min(80vh, 760px);

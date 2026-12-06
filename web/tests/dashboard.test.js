@@ -25,6 +25,14 @@ test("the dashboard address omits the default range", async () => {
   assert.equal(dashboardAddress("overview", "7"), "#/");
 });
 
+test("overview name cells keep the full value in a title", async () => {
+  const { recentActivityCard } = await load();
+  const name = "x".repeat(60);
+  const html = recentActivityCard([{ id: "job-1", name, status: "successful", created_at: new Date().toISOString() }]);
+  assert.match(html, /class="cell-name"/);
+  assert.match(html, new RegExp(`title="${name}"`));
+});
+
 test("the clear-cache button is rendered for owners only", async () => {
   const { cacheClearButton } = await load();
   assert.equal(cacheClearButton(false), "");

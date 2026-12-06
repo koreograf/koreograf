@@ -137,7 +137,7 @@ A list page puts its search in `.search`, optional filters in `.filter-row`, and
 
 A file path in a cell uses `td.entry` with a `span.entry-path` inside. The span stays on one line, ends in an ellipsis when the column is narrow, and carries the full path in `title`; the templates list shows the pattern.
 
-A name column uses `td.cell-name`: the cell stays on one line and ends in an ellipsis when the column is narrow. A host name uses `.host-name` so it stays on one line and never breaks inside the word. The 640 px card layout restores normal wrapping for both.
+A name column uses `td.cell-name`: the cell stays on one line and ends in an ellipsis when the column is narrow, and its link carries the full value in `title`. A host name uses `.host-name` so it stays on one line and never breaks inside the word. The 640 px card layout restores normal wrapping for both. The overview tables use a fixed column layout above 640 px, so a long name never pushes a status pill out of the card.
 
 ### Status pills
 

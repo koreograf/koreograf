@@ -244,7 +244,7 @@ export function attentionHtml(data) {
 
 export function recentActivityCard(jobs) {
   const rows = (jobs || []).slice(0, 5).map((job) =>
-    `<tr><td class="cell-name"><a href="#/jobs/${esc(job.id)}">${esc(job.name)}</a></td><td>${pill(job.status)}</td><td class="small muted">${esc(relativeTime(job.created_at))}</td></tr>`
+    `<tr><td class="cell-name"><a href="#/jobs/${esc(job.id)}" title="${esc(job.name)}">${esc(job.name)}</a></td><td>${pill(job.status)}</td><td class="small muted">${esc(relativeTime(job.created_at))}</td></tr>`
   );
   return `<section class="card" data-recent-activity>
     <div class="spread"><h2>${h("recent_activity")}</h2><a href="#/jobs">${h("all")}</a></div>
@@ -384,8 +384,8 @@ function concurrencyCard(item) {
 function schedulesCard(item) {
   const schedules = item || {};
   const rows = (schedules.items || []).map((entry) => `<tr>
-    <td class="cell-name"><a href="#/schedules?edit=${encodeURIComponent(entry.id)}">${esc(entry.name)}</a></td>
-    <td>${esc(entry.target_name || "—")}</td>
+    <td class="cell-name"><a href="#/schedules?edit=${encodeURIComponent(entry.id)}" title="${esc(entry.name)}">${esc(entry.name)}</a></td>
+    <td class="cell-name" title="${esc(entry.target_name || "—")}">${esc(entry.target_name || "—")}</td>
     <td class="small muted">${entry.next_run_at ? esc(when(entry.next_run_at)) : "—"}</td>
     <td>${entry.missed_at ? `<span class="pill warn">${h("schedule_missed_state")}</span>` : ""}</td>
   </tr>`);
@@ -409,8 +409,8 @@ function schedulesCard(item) {
 function hostsCard(item) {
   const hosts = item || {};
   const rows = (hosts.items || []).map((entry) => `<tr>
-    <td class="cell-name"><a class="mono host-name" href="#/inventories/${encodeURIComponent(entry.inventory_id)}/hosts/${encodeURIComponent(entry.host)}">${esc(entry.host)}</a></td>
-    <td class="cell-name">${esc(entry.inventory_name || "—")}</td>
+    <td class="cell-name"><a class="mono host-name" href="#/inventories/${encodeURIComponent(entry.inventory_id)}/hosts/${encodeURIComponent(entry.host)}" title="${esc(entry.host)}">${esc(entry.host)}</a></td>
+    <td class="cell-name" title="${esc(entry.inventory_name || "—")}">${esc(entry.inventory_name || "—")}</td>
     <td>${pill(entry.result)}</td>
     <td class="small muted">${esc(when(entry.ts))}</td>
   </tr>`);
@@ -436,7 +436,7 @@ function syncsCard(item) {
   const projects = syncs.projects || [];
   const inventories = syncs.inventories || [];
   const row = (entry, kind, href) => `<tr>
-    <td class="cell-name"><a href="${href}">${esc(entry.name)}</a></td>
+    <td class="cell-name"><a href="${href}" title="${esc(entry.name)}">${esc(entry.name)}</a></td>
     <td>${h(kind)}</td>
     <td class="small muted">${entry.last_sync_at ? esc(when(entry.last_sync_at)) : h("never")}</td>
   </tr>`;
@@ -465,7 +465,7 @@ function syncsCard(item) {
 function workflowsCard(item) {
   const workflows = item || {};
   const rows = (workflows.items || []).map((entry) => `<tr>
-    <td class="cell-name"><a href="#/runs/${encodeURIComponent(entry.id)}">${esc(entry.name)}</a></td>
+    <td class="cell-name"><a href="#/runs/${encodeURIComponent(entry.id)}" title="${esc(entry.name)}">${esc(entry.name)}</a></td>
     <td>${entry.workflow_id ? `<a href="#/workflows/${encodeURIComponent(entry.workflow_id)}">${h("workflow")}</a>` : "—"}</td>
     <td>${pill(entry.status)}</td>
     <td class="small muted">${esc(when(entry.created_at))}</td>
@@ -638,7 +638,7 @@ function templateTable(id, title, items, compare, filter) {
     .sort(compare)
     .slice(0, 5)
     .map((item) => `<tr>
-      <td class="cell-name">${esc(item.name)}</td>
+      <td class="cell-name" title="${esc(item.name)}">${esc(item.name)}</td>
       <td class="num">${esc(Number(item.runs) || 0)}</td>
       <td class="num">${esc(Number(item.failed) || 0)}</td>
       <td class="num">${Number(item.avg_duration) > 0 ? esc(formatDuration(item.avg_duration)) : "—"}</td>

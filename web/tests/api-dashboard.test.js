@@ -86,6 +86,15 @@ test("dashboard name cells and host names stay on one line", () => {
   assert.match(host[1], /word-break:\s*normal/);
 });
 
+test("the overview tables fix their columns so status pills stay visible", () => {
+  const { mediaBlock, stylesheet } = require("./css.js");
+  const block = mediaBlock(stylesheet(), "@media (min-width: 641px)");
+  assert.ok(block, "the overview table block is missing");
+  assert.match(block, /\[data-glance-card\][^\n]*\.table \{ table-layout:\s*fixed; \}/);
+  assert.match(block, /\.table \.cell-name a \{[^}]*display:\s*block/);
+  assert.match(block, /\[data-glance-card="schedules"\] \.table :is\(th, td\):nth-child\(4\) \{ width:\s*32%; \}/);
+});
+
 test("a one-day series keeps the column narrow and the failed segment visible", async () => {
   const { dashboardBody } = await load("features/dashboard.js");
   const { stylesheet, rule } = require("./css.js");
