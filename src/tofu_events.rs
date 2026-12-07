@@ -99,6 +99,9 @@ impl Capture {
                 accept_outputs(input, &self.scrub, &mut out, &mut human)?;
             }
             _ => {
+                // A UI event without a structured model still has useful
+                // human text. Keeping only `@message` keeps the log free of
+                // raw JSON objects.
                 if let Some(message) = message {
                     push_human(&mut human, message);
                 }

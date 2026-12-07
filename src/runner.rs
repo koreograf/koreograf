@@ -1092,7 +1092,6 @@ struct JobRun<'a> {
     inventory_rel: String,
     structured: bool,
     tofu_scrub: Option<Vec<String>>,
-    extra: Value,
     container_mode: Option<(String, Environment)>,
     env: Vec<(String, String)>,
     fact_cache: Option<(PathBuf, String)>,
@@ -1146,7 +1145,6 @@ impl<'a> JobRun<'a> {
             inventory_rel: String::new(),
             structured: false,
             tofu_scrub: None,
-            extra: Value::Null,
             container_mode: None,
             env: Vec::new(),
             fact_cache: None,
@@ -1202,7 +1200,7 @@ impl<'a> JobRun<'a> {
     }
 
     async fn build_env(&mut self) -> Result<(), RunnerError> {
-        self.extra = saved_extra_vars(&self.job, &self.template);
+        let mut extra = saved_extra_vars(&self.job, &self.template);
         self.container_mode = resolve_container_mode(
             self.state,
             self.job_id,
@@ -1217,12 +1215,12 @@ impl<'a> JobRun<'a> {
         } else {
             self.work.display().to_string()
         };
-        if let Value::Object(map) = &mut self.extra {
+        if let Value::Object(map) = &mut extra {
             map.insert("koreograf_work".into(), Value::String(view_work));
         }
-        let extra_file = write_extra_file(&self.work, &self.template.tool, &self.extra)?;
+        let extra_file = write_extra_file(&self.work, &self.template.tool, &extra)?;
         let mut env = Vec::new();
-        export_plain_vars(&self.extra, &mut env);
+        export_plain_vars(&extra, &mut env);
         env.extend(base_env(container, &self.work));
         self.append_tool_env(&mut env, &extra_file)?;
         self.append_cache_env(&mut env, container)?;
@@ -1454,6 +1452,7 @@ impl<'a> JobRun<'a> {
             bin: None,
         };
         remember(self.state, self.job_id, proc.clone());
+        // The job log keeps this pid. The cancel test reads the group from it.
         log(
             self.state,
             self.job_id,
@@ -4038,6 +4037,8 @@ impl ContainerRun<'_> {
         &self,
         state: &Shared,
     ) -> Result<(Vec<(String, String, bool)>, String, PasswdPrep), RunnerError> {
+        // `--env-file` is read by the client in this process.
+        // Mount sources are paths the daemon can see.
         let mut mounts = container_mounts(
             self.stage,
             self.work,
