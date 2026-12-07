@@ -5,6 +5,29 @@ import { t } from "./i18n.js";
 export const DISPLAY_NAME_MAX_LENGTH = 100;
 export const PASSWORD_MIN_LENGTH = 8;
 
+export function submitOnce(form, action) {
+  const button = form.querySelector('button[type="submit"]');
+  let pending = false;
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (pending) return;
+    pending = true;
+    if (button) {
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+    }
+    try {
+      await action();
+    } finally {
+      pending = false;
+      if (button) {
+        button.disabled = false;
+        button.removeAttribute("aria-busy");
+      }
+    }
+  });
+}
+
 export function displayNameError(value) {
   const display = String(value ?? "").trim();
   if (!display) return "display_name_is_missing";

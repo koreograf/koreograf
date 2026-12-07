@@ -74,3 +74,50 @@ test("the account page shows ten sessions per page and keeps every page reachabl
   assert.ok(calls.includes("GET /api/v1/me/sessions?limit=10&offset=10"));
   assert.match(second.innerHTML, /data-end-session="session-11"/);
 });
+
+test("a double submit on the token form creates one token and keeps the button busy", async () => {
+  const state = await load("core/state.js");
+  const profile = {
+    id: "user-1",
+    username: "ada",
+    display_name: "Ada",
+    email: null,
+    auth_source: "local",
+    is_admin: false,
+    teams: [{ id: "team-1", name: "Team", role: "owner" }],
+    memberships: [],
+  };
+  state.setMe(profile);
+  state.setTeamId("team-1");
+  location.hash = "#/account";
+  let posts = 0;
+  const pending = [];
+  globalThis.fetch = async (path, init = {}) => {
+    if ((init.method || "GET") === "POST" && path === "/api/v1/me/tokens") {
+      posts += 1;
+      return new Promise((resolve) => pending.push(() => resolve(reply({ secret: `secret-${posts}` }))));
+    }
+    const url = new URL(path, "http://example.test");
+    if (url.pathname === "/api/v1/me") return reply(profile);
+    if (url.pathname === "/api/v1/me/tokens") return reply([]);
+    if (url.pathname === "/api/v1/me/sessions") return reply({ sessions: [], total: 0 });
+    return reply({});
+  };
+  const router = await load("core/router.js");
+  await load("features/account.js");
+
+  await router.matchRoute("#/account").handler();
+  const form = document.querySelector("#token-form");
+  const button = form.querySelector('button[type="submit"]');
+  form.name.value = "once";
+  form.dispatchEvent({ type: "submit", preventDefault() {} });
+  form.dispatchEvent({ type: "submit", preventDefault() {} });
+  assert.equal(posts, 1, "a double submit posts the token twice");
+  assert.equal(button.disabled, true, "the token submit stays enabled in flight");
+  assert.equal(button.getAttribute("aria-busy"), "true", "the token submit has no busy state");
+  pending.forEach((resolve) => resolve());
+  await new Promise((resolve) => setImmediate(resolve));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(posts, 1, "a double submit creates more than one token");
+  assert.match(document.querySelector(".banner.good").innerHTML, /secret-1/);
+});

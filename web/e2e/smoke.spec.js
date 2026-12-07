@@ -1590,6 +1590,46 @@ test("the account page creates a token with a lifetime and shows its expiry", as
   expect(typeof created.expires_at).toBe("string");
 });
 
+test("a double click on Create token creates one account token", async ({ page }) => {
+  await signInInEnglish(page);
+  await page.goto("/#/account");
+  await expect(page.getByRole("heading", { level: 1, name: "My account" })).toBeVisible();
+
+  const form = page.locator("#token-form");
+  await form.locator('input[name="name"]').fill("Double click account");
+  await form.getByRole("button", { name: "Create token", exact: true }).dblclick();
+
+  await expect(page.getByRole("row", { name: /Double click account/ })).toHaveCount(1);
+  const tokens = await page.evaluate(async () => await (await fetch("/api/v1/me/tokens")).json());
+  expect(tokens.filter((item) => item.name === "Double click account")).toHaveLength(1);
+});
+
+test("a double click on Create token creates one service-account token", async ({ page }) => {
+  await signInInEnglish(page);
+  const headers = await teamHeaders(page);
+  const created = await post(page.request, "/api/v1/service-accounts", {
+    headers,
+    data: {
+      username: `double-click-${Date.now().toString(36)}`,
+      display_name: "Double click bot",
+      teams: [{ team_id: headers["X-Team-Id"], role: "operator" }],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const account = await created.json();
+  await page.goto(`/#/service-accounts?edit=${account.id}&tab=tokens`);
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: "Double click bot" })).toBeVisible();
+  const form = dialog.locator("#service-account-token-form");
+  await form.locator('input[name="name"]').fill("Double click service");
+  await form.getByRole("button", { name: "Create token", exact: true }).dblclick();
+
+  await expect(dialog.getByRole("row", { name: /Double click service/ })).toHaveCount(1);
+  const tokens = await page.evaluate(async (id) => await (await fetch(`/api/v1/service-accounts/${id}/tokens`)).json(), account.id);
+  expect(tokens.filter((item) => item.name === "Double click service")).toHaveLength(1);
+});
+
 test("the target hint follows the tool and a stored secret keeps its remove row", async ({ page }) => {
   const vaultHint = "One credential of each kind. Search a vault credential to attach it here.";
   await page.setViewportSize({ width: 1280, height: 900 });
