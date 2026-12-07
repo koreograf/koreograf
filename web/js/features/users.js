@@ -187,6 +187,16 @@ function openUserDialog(item, teams, initialTab = "") {
   dialog.overlay.querySelectorAll("[data-leave]").forEach((button) => {
     button.addEventListener("click", async () => {
       if (dialog.dirty() && !(await discardDialog())) return;
+      const row = (item.memberships || []).find((entry) => entry.team_id === button.dataset.leave);
+      const team = row
+        ? (row.organization_name ? `${row.organization_name} · ${row.team_name}` : row.team_name)
+        : "";
+      if (!(await confirmDialog({
+        title: t("remove"),
+        body: t("remove_membership_body", { name: item.display_name, team }),
+        confirmLabel: t("remove"),
+        danger: true,
+      }))) return;
       try {
         await api("DELETE", `/api/v1/teams/${encodeURIComponent(button.dataset.leave)}/members/${encodeURIComponent(item.id)}`);
         dialog.clean();

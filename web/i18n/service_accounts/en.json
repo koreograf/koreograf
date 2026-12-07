@@ -2,6 +2,7 @@
   "creator": "Creator",
   "delete_this_service_account": "Delete service account \"{name}\"? Its tokens are removed with it.",
   "disable_service_account": "Disable service account",
+  "disable_service_account_body": "Disable \"{name}\"? Its tokens keep working.",
   "enable_service_account": "Enable service account",
   "new_service_account": "New service account",
   "search_service_accounts": "Search service accounts",

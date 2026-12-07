@@ -187,6 +187,7 @@
   "red_hat_insights": "Red Hat Insights",
   "rejected": "Rejected",
   "remove": "Remove",
+  "remove_membership_body": "Remove {name} from {team}?",
   "remove_tag_name": "Remove tag {name}",
   "request.failed": "The request failed.",
   "reset": "Reset",

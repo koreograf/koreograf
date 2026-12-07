@@ -1630,6 +1630,132 @@ test("a double click on Create token creates one service-account token", async (
   expect(tokens.filter((item) => item.name === "Double click service")).toHaveLength(1);
 });
 
+test("disabling a service account asks first and Escape keeps it enabled", async ({ page }) => {
+  await signInInEnglish(page);
+  const headers = await teamHeaders(page);
+  const created = await post(page.request, "/api/v1/service-accounts", {
+    headers,
+    data: {
+      username: `disable-${Date.now().toString(36)}`,
+      display_name: "Disable bot",
+      teams: [{ team_id: headers["X-Team-Id"], role: "operator" }],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const account = await created.json();
+  await page.goto(`/#/service-accounts?edit=${account.id}`);
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: "Disable bot" })).toBeVisible();
+  await dialog.locator("[data-disable-account]").click();
+  const confirm = page.locator("#confirm-dialog");
+  await expect(confirm.getByRole("heading", { name: "Disable service account", exact: true })).toBeVisible();
+  await expect(confirm).toContainText(account.display_name);
+
+  await page.keyboard.press("Escape");
+  await expect(confirm).toHaveCount(0);
+  const stored = await page.evaluate(async (id) => await (await fetch(`/api/v1/service-accounts/${id}`)).json(), account.id);
+  expect(stored.disabled).toBe(false);
+});
+
+test("removing a user membership asks first and Escape keeps it", async ({ page }) => {
+  await signInInEnglish(page);
+  const headers = await teamHeaders(page);
+  const suffix = Date.now().toString(36);
+  const member = `membership-${suffix}`;
+  const created = await post(page.request, "/api/v1/users", {
+    data: {
+      username: member,
+      display_name: `Membership user ${suffix}`,
+      password: "membership-pass",
+      is_admin: false,
+    },
+  });
+  expect(created.status()).toBe(201);
+  const account = await created.json();
+  const added = await post(page.request, `/api/v1/teams/${headers["X-Team-Id"]}/members`, {
+    headers,
+    data: { username: member, role: "viewer" },
+  });
+  expect(added.status()).toBe(201);
+
+  await page.goto(`/#/users?edit=${account.id}&tab=memberships`);
+  const dialog = page.getByRole("dialog");
+  await dialog.locator("[data-leave]").click();
+  const confirm = page.locator("#confirm-dialog");
+  await expect(confirm.getByRole("heading", { name: "Remove", exact: true })).toBeVisible();
+  await expect(confirm).toContainText(account.display_name);
+  await page.keyboard.press("Escape");
+  await expect(confirm).toHaveCount(0);
+
+  const members = await page.evaluate(async (team) => await (await fetch(`/api/v1/teams/${team}/members`)).json(), headers["X-Team-Id"]);
+  expect(members.some((item) => item.username === member)).toBe(true);
+});
+
+test("a new service-account token is announced and focuses Copy", async ({ page }) => {
+  await signInInEnglish(page);
+  const headers = await teamHeaders(page);
+  const created = await post(page.request, "/api/v1/service-accounts", {
+    headers,
+    data: {
+      username: `token-focus-${Date.now().toString(36)}`,
+      display_name: "Token focus bot",
+      teams: [{ team_id: headers["X-Team-Id"], role: "operator" }],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const account = await created.json();
+  await page.goto(`/#/service-accounts?edit=${account.id}&tab=tokens`);
+
+  const dialog = page.getByRole("dialog");
+  const form = dialog.locator("#service-account-token-form");
+  await form.locator('input[name="name"]').fill("Focus token");
+  await form.getByRole("button", { name: "Create token", exact: true }).click();
+
+  const banner = page.getByRole("dialog").locator('.banner[role="status"]');
+  await expect(banner).toBeVisible();
+  await expect(banner.locator("code")).not.toHaveText("");
+  await expect(page.getByRole("dialog").locator("[data-copy]")).toBeFocused();
+  await expect(page.getByRole("dialog").getByRole("row", { name: /Focus token/ })).toBeVisible();
+});
+
+test("an unreachable NetBox names the host without raw transport text", async ({ page }) => {
+  test.setTimeout(60000);
+  await signInInEnglish(page);
+  const headers = await teamHeaders(page);
+  const credential = await post(page.request, "/api/v1/credentials", {
+    headers,
+    data: {
+      name: `Closed NetBox ${Date.now().toString(36)}`,
+      kind: "netbox",
+      secret: { token: "secret-token", url: "http://192.0.2.1:9" },
+    },
+  });
+  expect(credential.status()).toBe(201);
+  const netbox = await credential.json();
+  const inventory = await post(page.request, "/api/v1/inventories", {
+    headers,
+    data: {
+      name: `NetBox source ${Date.now().toString(36)}`,
+      body: "[all]\nlocalhost ansible_connection=local\n",
+    },
+  });
+  expect(inventory.status()).toBe(201);
+  const row = await inventory.json();
+
+  await page.goto(`/#/inventories/${row.id}`);
+  await page.locator('#add-source-card [data-add-kind="netbox"]').click();
+  const card = page.locator('#source-drafts [data-kind="netbox"]');
+  await expect(card).toBeVisible();
+  await card.locator('select[name="credential_id"]').selectOption(netbox.id);
+  await card.locator("[data-netbox-test]").click();
+
+  const status = card.locator("[data-netbox-test-status]");
+  await expect(status).toContainText("NetBox at http://192.0.2.1:9 is not reachable", { timeout: 20000 });
+  await expect(status).toContainText("Check the address");
+  await expect(status).not.toContainText("error sending request");
+});
+
 test("the target hint follows the tool and a stored secret keeps its remove row", async ({ page }) => {
   const vaultHint = "One credential of each kind. Search a vault credential to attach it here.";
   await page.setViewportSize({ width: 1280, height: 900 });

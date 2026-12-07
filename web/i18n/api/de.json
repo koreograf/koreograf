@@ -129,7 +129,7 @@
   "netbox_endpoint_is_blocked": "Die NetBox-Adresse verweist auf Loopback, eine Link-Local- oder eine Metadaten-Adresse und ist nicht erlaubt.",
   "netbox_endpoint_must_match_credential": "Die NetBox-Adresse muss zur Adresse des gewählten Zugangs passen.",
   "netbox_host_limit_is_out_of_range": "Die NetBox-Host-Grenze muss zwischen 1 und {max} liegen.",
-  "netbox_is_not_reachable_err": "NetBox ist nicht erreichbar: {err}",
+  "netbox_is_not_reachable": "NetBox unter {host} ist nicht erreichbar. Prüfe die Adresse und ob der Server läuft.",
   "netbox_needs_a_token": "NetBox braucht token.",
   "netbox_needs_an_address": "NetBox braucht eine Adresse.",
   "netbox_token_needs_a_credential": "Ein NetBox-Token erzeugt keinen Zugang mehr. Erstelle einen NetBox-Zugang und wähle ihn aus.",
