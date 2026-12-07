@@ -160,21 +160,8 @@ impl Effective {
 }
 
 struct Draft {
-    ldap_url: String,
-    ldap_mode: String,
-    ldap_bind_dn: String,
-    ldap_bind_password: String,
-    ldap_user_base: String,
-    ldap_user_filter: String,
-    ldap_username_attr: String,
-    ldap_group_attr: String,
-    ldap_group_base: String,
-    ldap_starttls: bool,
-    ldap_tls_insecure: bool,
-    proxy_url: String,
-    proxy_username: String,
-    proxy_password: String,
-    proxy_no_proxy: String,
+    ldap: LdapConfig,
+    proxy: ProxySettings,
     runner: RunnerMode,
     job_timeout_secs: u64,
     job_output_lines: u64,
@@ -234,45 +221,76 @@ pub fn view(state: &Shared) -> AppResult<Effective> {
     load(state)
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "operations handler; split in a follow-up (#885)"
-)]
 pub fn save(state: &Shared, input: &SettingsWrite) -> AppResult<Effective> {
     if input.reset {
-        let environments = state.store().global_environments()?;
-        state
-            .store()
-            .replace_settings(&reset_settings_rows(&environments))?;
-        let effective = load(state)?;
-        crate::tls::warn_directory(&effective.ldap);
-        return Ok(effective);
+        return reset_saved(state);
     }
     let current = load(state)?;
-    let draft = validate(input, &current, state.store())?;
-    let mut draft = draft;
+    let mut draft = validate(input, &current, state.store())?;
     if state.cfg.container_image && draft.runner == RunnerMode::Local {
         tracing::warn!("The container image has no local runner; using docker.");
         draft.runner = RunnerMode::Docker;
     }
-    let ldap_secret = encrypt_secret(state, &draft.ldap_bind_password)?;
-    let proxy_secret = encrypt_secret(state, &draft.proxy_password)?;
+    let ldap_secret = encrypt_secret(state, &draft.ldap.bind_password)?;
+    let proxy_secret = encrypt_secret(state, &draft.proxy.password)?;
     let llm_secret = encrypt_secret(state, &draft.llm_api_key)?;
+    state.store().replace_settings(&settings_pairs(
+        &draft,
+        ldap_secret,
+        proxy_secret,
+        llm_secret,
+    ))?;
+    let mut effective = from_env(state);
+    effective.saved = true;
+    effective.unsupported_proxy = false;
+    effective.ldap = draft.ldap;
+    effective.proxy = draft.proxy;
+    effective.runner = draft.runner;
+    effective.job_timeout_secs = draft.job_timeout_secs;
+    effective.job_output_lines = draft.job_output_lines;
+    effective.default_environment_ansible = draft.default_environment_ansible;
+    effective.default_environment_opentofu = draft.default_environment_opentofu;
+    effective.default_environment_shell = draft.default_environment_shell;
+    effective.llm_enabled = draft.llm_enabled;
+    effective.llm_provider = draft.llm_provider;
+    effective.llm_url = draft.llm_url;
+    effective.llm_model = draft.llm_model;
+    effective.llm_api_key = draft.llm_api_key;
+    crate::tls::warn_directory(&effective.ldap);
+    Ok(effective)
+}
+
+fn reset_saved(state: &Shared) -> AppResult<Effective> {
+    let environments = state.store().global_environments()?;
+    state
+        .store()
+        .replace_settings(&reset_settings_rows(&environments))?;
+    let effective = load(state)?;
+    crate::tls::warn_directory(&effective.ldap);
+    Ok(effective)
+}
+
+fn settings_pairs(
+    draft: &Draft,
+    ldap_secret: Option<String>,
+    proxy_secret: Option<String>,
+    llm_secret: Option<String>,
+) -> Vec<(String, String)> {
     let mut pairs = vec![
         (SAVED, "1".to_string()),
-        ("ldap_url", draft.ldap_url.clone()),
-        ("ldap_mode", draft.ldap_mode.clone()),
-        ("ldap_bind_dn", draft.ldap_bind_dn.clone()),
-        ("ldap_user_base", draft.ldap_user_base.clone()),
-        ("ldap_user_filter", draft.ldap_user_filter.clone()),
-        ("ldap_username_attr", draft.ldap_username_attr.clone()),
-        ("ldap_group_attr", draft.ldap_group_attr.clone()),
-        ("ldap_group_base", draft.ldap_group_base.clone()),
-        ("ldap_starttls", flag(draft.ldap_starttls)),
-        ("ldap_tls_insecure", flag(draft.ldap_tls_insecure)),
-        ("proxy_url", draft.proxy_url.clone()),
-        ("proxy_username", draft.proxy_username.clone()),
-        ("proxy_no_proxy", draft.proxy_no_proxy.clone()),
+        ("ldap_url", draft.ldap.url.clone()),
+        ("ldap_mode", draft.ldap.mode.clone()),
+        ("ldap_bind_dn", draft.ldap.bind_dn.clone()),
+        ("ldap_user_base", draft.ldap.user_base.clone()),
+        ("ldap_user_filter", draft.ldap.user_filter.clone()),
+        ("ldap_username_attr", draft.ldap.username_attr.clone()),
+        ("ldap_group_attr", draft.ldap.group_attr.clone()),
+        ("ldap_group_base", draft.ldap.group_base.clone()),
+        ("ldap_starttls", flag(draft.ldap.starttls)),
+        ("ldap_tls_insecure", flag(draft.ldap.tls_insecure)),
+        ("proxy_url", draft.proxy.url.clone()),
+        ("proxy_username", draft.proxy.username.clone()),
+        ("proxy_no_proxy", draft.proxy.no_proxy.clone()),
         ("runner", draft.runner.as_str().to_string()),
         ("job_timeout_secs", draft.job_timeout_secs.to_string()),
         ("job_output_lines", draft.job_output_lines.to_string()),
@@ -302,35 +320,10 @@ pub fn save(state: &Shared, input: &SettingsWrite) -> AppResult<Effective> {
     if let Some(secret) = llm_secret {
         pairs.push((LLM_API_KEY, secret));
     }
-    let pairs: Vec<(String, String)> = pairs
+    pairs
         .into_iter()
         .map(|(key, value)| (key.to_string(), value))
-        .collect();
-    state.store().replace_settings(&pairs)?;
-    let mut effective = from_env(state);
-    effective.saved = true;
-    effective.unsupported_proxy = false;
-    effective.ldap = draft_ldap(&draft);
-    effective.proxy = ProxySettings {
-        url: draft.proxy_url,
-        username: draft.proxy_username,
-        password: draft.proxy_password,
-        no_proxy: draft.proxy_no_proxy,
-        explicit: true,
-    };
-    effective.runner = draft.runner;
-    effective.job_timeout_secs = draft.job_timeout_secs;
-    effective.job_output_lines = draft.job_output_lines;
-    effective.default_environment_ansible = draft.default_environment_ansible;
-    effective.default_environment_opentofu = draft.default_environment_opentofu;
-    effective.default_environment_shell = draft.default_environment_shell;
-    effective.llm_enabled = draft.llm_enabled;
-    effective.llm_provider = draft.llm_provider;
-    effective.llm_url = draft.llm_url;
-    effective.llm_model = draft.llm_model;
-    effective.llm_api_key = draft.llm_api_key;
-    crate::tls::warn_directory(&effective.ldap);
-    Ok(effective)
+        .collect()
 }
 
 fn from_env(state: &Shared) -> Effective {
@@ -362,50 +355,11 @@ fn from_env(state: &Shared) -> Effective {
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "operations handler; split in a follow-up (#885)"
-)]
 fn from_saved(state: &Shared, rows: &HashMap<String, String>) -> AppResult<Effective> {
     let ldap_password = decrypt_secret(state, rows.get(LDAP_PASSWORD))?;
     let proxy_password = decrypt_secret(state, rows.get(PROXY_PASSWORD))?;
     let llm_api_key = decrypt_secret(state, rows.get(LLM_API_KEY))?;
-    let mode = rows.get("ldap_mode").map(String::as_str).unwrap_or("ldap");
-    let ad = mode.eq_ignore_ascii_case("ad");
-    let ldap_mode = if ad { "ad" } else { "ldap" };
-    let url = rows.get("ldap_url").cloned().unwrap_or_default();
-    let ldap = LdapConfig {
-        url,
-        mode: ldap_mode.into(),
-        bind_dn: rows.get("ldap_bind_dn").cloned().unwrap_or_default(),
-        bind_password: ldap_password,
-        user_base: rows.get("ldap_user_base").cloned().unwrap_or_default(),
-        user_filter: filled(
-            rows.get("ldap_user_filter")
-                .map(String::as_str)
-                .unwrap_or(""),
-            filter_default(ad),
-        ),
-        username_attr: filled(
-            rows.get("ldap_username_attr")
-                .map(String::as_str)
-                .unwrap_or(""),
-            attr_default(ad),
-        ),
-        group_attr: filled(
-            rows.get("ldap_group_attr")
-                .map(String::as_str)
-                .unwrap_or(""),
-            "memberOf",
-        ),
-        group_base: rows.get("ldap_group_base").cloned().unwrap_or_default(),
-        starttls: flag_on(rows.get("ldap_starttls").map(String::as_str).unwrap_or("")),
-        tls_insecure: flag_on(
-            rows.get("ldap_tls_insecure")
-                .map(String::as_str)
-                .unwrap_or(""),
-        ),
-    };
+    let ldap = saved_ldap(rows, ldap_password);
     let runner = rows
         .get("runner")
         .map(|value| parse_runner_stored(value, state.cfg.runner))
@@ -458,19 +412,40 @@ fn from_saved(state: &Shared, rows: &HashMap<String, String>) -> AppResult<Effec
     })
 }
 
-fn draft_ldap(draft: &Draft) -> LdapConfig {
+fn saved_ldap(rows: &HashMap<String, String>, password: String) -> LdapConfig {
+    let mode = rows.get("ldap_mode").map(String::as_str).unwrap_or("ldap");
+    let ad = mode.eq_ignore_ascii_case("ad");
     LdapConfig {
-        url: draft.ldap_url.clone(),
-        mode: draft.ldap_mode.clone(),
-        bind_dn: draft.ldap_bind_dn.clone(),
-        bind_password: draft.ldap_bind_password.clone(),
-        user_base: draft.ldap_user_base.clone(),
-        user_filter: draft.ldap_user_filter.clone(),
-        username_attr: draft.ldap_username_attr.clone(),
-        group_attr: draft.ldap_group_attr.clone(),
-        group_base: draft.ldap_group_base.clone(),
-        starttls: draft.ldap_starttls,
-        tls_insecure: draft.ldap_tls_insecure,
+        url: rows.get("ldap_url").cloned().unwrap_or_default(),
+        mode: if ad { "ad" } else { "ldap" }.into(),
+        bind_dn: rows.get("ldap_bind_dn").cloned().unwrap_or_default(),
+        bind_password: password,
+        user_base: rows.get("ldap_user_base").cloned().unwrap_or_default(),
+        user_filter: filled(
+            rows.get("ldap_user_filter")
+                .map(String::as_str)
+                .unwrap_or(""),
+            filter_default(ad),
+        ),
+        username_attr: filled(
+            rows.get("ldap_username_attr")
+                .map(String::as_str)
+                .unwrap_or(""),
+            attr_default(ad),
+        ),
+        group_attr: filled(
+            rows.get("ldap_group_attr")
+                .map(String::as_str)
+                .unwrap_or(""),
+            "memberOf",
+        ),
+        group_base: rows.get("ldap_group_base").cloned().unwrap_or_default(),
+        starttls: flag_on(rows.get("ldap_starttls").map(String::as_str).unwrap_or("")),
+        tls_insecure: flag_on(
+            rows.get("ldap_tls_insecure")
+                .map(String::as_str)
+                .unwrap_or(""),
+        ),
     }
 }
 
@@ -490,80 +465,9 @@ fn empty_ldap() -> LdapConfig {
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "operations handler; split in a follow-up (#885)"
-)]
 fn validate(input: &SettingsWrite, current: &Effective, store: &dyn Backend) -> AppResult<Draft> {
-    let ldap_mode = match input.ldap_mode.trim().to_ascii_lowercase().as_str() {
-        "ldap" => "ldap",
-        "ad" => "ad",
-        "" => "ldap",
-        _ => return Err(ApiError::bad("the_ldap_mode_is_invalid")),
-    };
-    let ad = ldap_mode == "ad";
-    let ldap_url = plain(&input.ldap_url, 400)?;
-    if !valid_ldap_url(&ldap_url) {
-        return Err(ApiError::bad("the_ldap_address_must_be_ldap_or_ldaps"));
-    }
-    let ldap_bind_dn = plain(&input.ldap_bind_dn, 400)?;
-    let ldap_user_base = plain(&input.ldap_user_base, 400)?;
-    let ldap_group_base = plain(&input.ldap_group_base, 400)?;
-    let mut ldap_user_filter = plain(&input.ldap_user_filter, 400)?;
-    if ldap_user_filter.is_empty() {
-        ldap_user_filter = filter_default(ad).to_string();
-    } else if !ldap_user_filter.contains("{username}") {
-        return Err(ApiError::bad("the_ldap_filter_needs_username"));
-    } else if ldap3::parse_filter(&ldap_user_filter).is_err() {
-        return Err(ApiError::bad_vars(
-            "the_ldap_filter_is_invalid",
-            [("field", "ldap_user_filter")],
-        ));
-    }
-    let mut ldap_username_attr = plain(&input.ldap_username_attr, 80)?;
-    if ldap_username_attr.is_empty() {
-        ldap_username_attr = attr_default(ad).to_string();
-    } else if !valid_attr(&ldap_username_attr) {
-        return Err(ApiError::bad("the_value_contains_invalid_characters"));
-    }
-    let mut ldap_group_attr = plain(&input.ldap_group_attr, 80)?;
-    if ldap_group_attr.is_empty() {
-        ldap_group_attr = "memberOf".to_string();
-    } else if !valid_attr(&ldap_group_attr) {
-        return Err(ApiError::bad("the_value_contains_invalid_characters"));
-    }
-    if !ldap_url.is_empty() && (ldap_bind_dn.is_empty() || ldap_user_base.is_empty()) {
-        return Err(ApiError::bad("ldap_is_not_fully_configured"));
-    }
-    let current_ldap_password = current.ldap.bind_password.as_str();
-    let ldap_bind_password = resolve_secret(
-        &input.ldap_bind_password,
-        input.clear_ldap_password,
-        current_ldap_password,
-    )?;
-    if !ldap_url.is_empty() && !ldap_bind_dn.is_empty() && ldap_bind_password.is_empty() {
-        return Err(ApiError::bad("ldap_is_not_fully_configured"));
-    }
-    let proxy_url = plain(&input.proxy_url, 300)?;
-    if proxy_url.contains('@') {
-        return Err(ApiError::bad("put_the_credentials_in_their_own_fields_not"));
-    }
-    if !valid_proxy_url(&proxy_url) {
-        return Err(ApiError::bad("the_proxy_address_must_be_http_or_https"));
-    }
-    let proxy_username = plain(&input.proxy_username, 200)?;
-    let proxy_no_proxy = plain(&input.proxy_no_proxy, 500)?;
-    if !valid_no_proxy(&proxy_no_proxy) {
-        return Err(ApiError::bad("the_proxy_exceptions_are_invalid"));
-    }
-    let proxy_password = resolve_secret(
-        &input.proxy_password,
-        input.clear_proxy_password,
-        &current.proxy.password,
-    )?;
-    if !proxy_url.is_empty() && proxy_username.is_empty() && !proxy_password.is_empty() {
-        return Err(ApiError::bad("the_proxy_user_is_missing"));
-    }
+    let ldap = validate_ldap(input, current)?;
+    let proxy = validate_proxy(input, current)?;
     let runner = match input.runner.trim() {
         "auto" => RunnerMode::Auto,
         "docker" => RunnerMode::Docker,
@@ -591,21 +495,8 @@ fn validate(input: &SettingsWrite, current: &Effective, store: &dyn Backend) -> 
     let (llm_enabled, llm_provider, llm_url, llm_model, llm_api_key) =
         validate_llm(input.llm.as_ref(), current)?;
     Ok(Draft {
-        ldap_url,
-        ldap_mode: ldap_mode.to_string(),
-        ldap_bind_dn,
-        ldap_bind_password,
-        ldap_user_base,
-        ldap_user_filter,
-        ldap_username_attr,
-        ldap_group_attr,
-        ldap_group_base,
-        ldap_starttls: input.ldap_starttls,
-        ldap_tls_insecure: input.ldap_tls_insecure,
-        proxy_url,
-        proxy_username,
-        proxy_password,
-        proxy_no_proxy,
+        ldap,
+        proxy,
         runner,
         job_timeout_secs: input.job_timeout_secs,
         job_output_lines,
@@ -617,6 +508,108 @@ fn validate(input: &SettingsWrite, current: &Effective, store: &dyn Backend) -> 
         llm_url,
         llm_model,
         llm_api_key,
+    })
+}
+
+fn validate_ldap(input: &SettingsWrite, current: &Effective) -> AppResult<LdapConfig> {
+    let mode = match input.ldap_mode.trim().to_ascii_lowercase().as_str() {
+        "ldap" => "ldap",
+        "ad" => "ad",
+        "" => "ldap",
+        _ => return Err(ApiError::bad("the_ldap_mode_is_invalid")),
+    };
+    let ad = mode == "ad";
+    let url = plain(&input.ldap_url, 400)?;
+    if !valid_ldap_url(&url) {
+        return Err(ApiError::bad("the_ldap_address_must_be_ldap_or_ldaps"));
+    }
+    let bind_dn = plain(&input.ldap_bind_dn, 400)?;
+    let user_base = plain(&input.ldap_user_base, 400)?;
+    let group_base = plain(&input.ldap_group_base, 400)?;
+    let user_filter = ldap_filter(&input.ldap_user_filter, ad)?;
+    let username_attr = validated_attr(&input.ldap_username_attr, attr_default(ad))?;
+    let group_attr = validated_attr(&input.ldap_group_attr, "memberOf")?;
+    if !url.is_empty() && (bind_dn.is_empty() || user_base.is_empty()) {
+        return Err(ApiError::bad("ldap_is_not_fully_configured"));
+    }
+    let bind_password = resolve_secret(
+        &input.ldap_bind_password,
+        input.clear_ldap_password,
+        &current.ldap.bind_password,
+    )?;
+    if !url.is_empty() && !bind_dn.is_empty() && bind_password.is_empty() {
+        return Err(ApiError::bad("ldap_is_not_fully_configured"));
+    }
+    Ok(LdapConfig {
+        url,
+        mode: mode.to_string(),
+        bind_dn,
+        bind_password,
+        user_base,
+        user_filter,
+        username_attr,
+        group_attr,
+        group_base,
+        starttls: input.ldap_starttls,
+        tls_insecure: input.ldap_tls_insecure,
+    })
+}
+
+fn ldap_filter(raw: &str, ad: bool) -> AppResult<String> {
+    let filter = plain(raw, 400)?;
+    if filter.is_empty() {
+        return Ok(filter_default(ad).to_string());
+    }
+    if !filter.contains("{username}") {
+        return Err(ApiError::bad("the_ldap_filter_needs_username"));
+    }
+    if ldap3::parse_filter(&filter).is_err() {
+        return Err(ApiError::bad_vars(
+            "the_ldap_filter_is_invalid",
+            [("field", "ldap_user_filter")],
+        ));
+    }
+    Ok(filter)
+}
+
+fn validated_attr(raw: &str, default: &str) -> AppResult<String> {
+    let value = plain(raw, 80)?;
+    if value.is_empty() {
+        return Ok(default.to_string());
+    }
+    if !valid_attr(&value) {
+        return Err(ApiError::bad("the_value_contains_invalid_characters"));
+    }
+    Ok(value)
+}
+
+fn validate_proxy(input: &SettingsWrite, current: &Effective) -> AppResult<ProxySettings> {
+    let url = plain(&input.proxy_url, 300)?;
+    if url.contains('@') {
+        return Err(ApiError::bad("put_the_credentials_in_their_own_fields_not"));
+    }
+    if !valid_proxy_url(&url) {
+        return Err(ApiError::bad("the_proxy_address_must_be_http_or_https"));
+    }
+    let username = plain(&input.proxy_username, 200)?;
+    let no_proxy = plain(&input.proxy_no_proxy, 500)?;
+    if !valid_no_proxy(&no_proxy) {
+        return Err(ApiError::bad("the_proxy_exceptions_are_invalid"));
+    }
+    let password = resolve_secret(
+        &input.proxy_password,
+        input.clear_proxy_password,
+        &current.proxy.password,
+    )?;
+    if !url.is_empty() && username.is_empty() && !password.is_empty() {
+        return Err(ApiError::bad("the_proxy_user_is_missing"));
+    }
+    Ok(ProxySettings {
+        url,
+        username,
+        password,
+        no_proxy,
+        explicit: true,
     })
 }
 
@@ -2816,207 +2809,17 @@ impl Metrics {
         );
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "operations handler; split in a follow-up (#885)"
-    )]
     pub(crate) fn render(&self, caches: &[CacheGauge], pending: u64) -> String {
         let Ok(book) = self.inner.lock() else {
             return String::new();
         };
         let mut out = String::new();
-        family(
-            &mut out,
-            "koreograf_jobs_started_total",
-            "counter",
-            "Jobs that began execution.",
-        );
-        for ((tool, playbook), value) in &book.started {
-            sample(
-                &mut out,
-                "koreograf_jobs_started_total",
-                &[("tool", tool), ("playbook", playbook)],
-                *value,
-            );
-        }
-        family(
-            &mut out,
-            "koreograf_jobs_finished_total",
-            "counter",
-            "Jobs that reached a terminal status.",
-        );
-        for ((tool, playbook, status), value) in &book.finished {
-            sample(
-                &mut out,
-                "koreograf_jobs_finished_total",
-                &[("tool", tool), ("playbook", playbook), ("status", status)],
-                *value,
-            );
-        }
-        family(
-            &mut out,
-            "koreograf_job_duration_seconds",
-            "histogram",
-            "Runtime of jobs that began execution, in seconds.",
-        );
-        for ((tool, playbook, status), histogram) in &book.durations {
-            for (bucket, bound) in histogram.buckets.iter().zip(DURATION_BUCKETS.iter()) {
-                let le = bound.to_string();
-                sample(
-                    &mut out,
-                    "koreograf_job_duration_seconds_bucket",
-                    &[
-                        ("tool", tool),
-                        ("playbook", playbook),
-                        ("status", status),
-                        ("le", &le),
-                    ],
-                    *bucket,
-                );
-            }
-            sample(
-                &mut out,
-                "koreograf_job_duration_seconds_bucket",
-                &[
-                    ("tool", tool),
-                    ("playbook", playbook),
-                    ("status", status),
-                    ("le", "+Inf"),
-                ],
-                histogram.count,
-            );
-            sample_float(
-                &mut out,
-                "koreograf_job_duration_seconds_sum",
-                &[("tool", tool), ("playbook", playbook), ("status", status)],
-                histogram.sum,
-            );
-            sample(
-                &mut out,
-                "koreograf_job_duration_seconds_count",
-                &[("tool", tool), ("playbook", playbook), ("status", status)],
-                histogram.count,
-            );
-        }
-        family(
-            &mut out,
-            "koreograf_jobs_pending",
-            "gauge",
-            "Jobs waiting for a runner.",
-        );
-        sample(&mut out, "koreograf_jobs_pending", &[], pending);
-        family(
-            &mut out,
-            "koreograf_jobs_running",
-            "gauge",
-            "Jobs currently executing.",
-        );
-        sample(
-            &mut out,
-            "koreograf_jobs_running",
-            &[],
-            as_u64(book.open.len()),
-        );
-        family(
-            &mut out,
-            "koreograf_role_results_total",
-            "counter",
-            "Ansible role task results seen in playbook output.",
-        );
-        for ((playbook, role, result), value) in &book.roles {
-            sample(
-                &mut out,
-                "koreograf_role_results_total",
-                &[("playbook", playbook), ("role", role), ("result", result)],
-                *value,
-            );
-        }
-        family(
-            &mut out,
-            "koreograf_host_last_run_timestamp_seconds",
-            "gauge",
-            "Last Ansible run per host and playbook, in Unix seconds.",
-        );
-        for ((host, playbook), last) in &book.host_last {
-            sample(
-                &mut out,
-                "koreograf_host_last_run_timestamp_seconds",
-                &[("host", host), ("playbook", playbook)],
-                u64::try_from(last.at).unwrap_or(0),
-            );
-        }
-        family(
-            &mut out,
-            "koreograf_host_last_run_success",
-            "gauge",
-            "1 when the last Ansible run per host and playbook had no failed or unreachable result.",
-        );
-        for ((host, playbook), last) in &book.host_last {
-            sample(
-                &mut out,
-                "koreograf_host_last_run_success",
-                &[("host", host), ("playbook", playbook)],
-                u64::from(last.success),
-            );
-        }
-        family(
-            &mut out,
-            "koreograf_cache_collections",
-            "gauge",
-            "Ansible collections stored in the team cache.",
-        );
-        for gauge in caches {
-            sample(
-                &mut out,
-                "koreograf_cache_collections",
-                &[("team_id", &gauge.team_id), ("team", &gauge.team)],
-                gauge.collections,
-            );
-        }
-        family(
-            &mut out,
-            "koreograf_cache_roles",
-            "gauge",
-            "Ansible roles stored in the team cache.",
-        );
-        for gauge in caches {
-            sample(
-                &mut out,
-                "koreograf_cache_roles",
-                &[("team_id", &gauge.team_id), ("team", &gauge.team)],
-                gauge.roles,
-            );
-        }
-        family(
-            &mut out,
-            "koreograf_cache_bytes",
-            "gauge",
-            "Cache size in bytes.",
-        );
-        for gauge in caches {
-            let labels = [
-                ("team_id", gauge.team_id.as_str()),
-                ("team", gauge.team.as_str()),
-            ];
-            sample(
-                &mut out,
-                "koreograf_cache_bytes",
-                &[labels[0], labels[1], ("kind", "collections")],
-                gauge.collections_bytes,
-            );
-            sample(
-                &mut out,
-                "koreograf_cache_bytes",
-                &[labels[0], labels[1], ("kind", "roles")],
-                gauge.roles_bytes,
-            );
-            sample(
-                &mut out,
-                "koreograf_cache_bytes",
-                &[labels[0], labels[1], ("kind", "tofu")],
-                gauge.tofu_bytes,
-            );
-        }
+        render_job_counters(&mut out, &book);
+        render_durations(&mut out, &book);
+        render_job_gauges(&mut out, &book, pending);
+        render_roles(&mut out, &book);
+        render_hosts(&mut out, &book);
+        render_cache(&mut out, caches);
         out
     }
 
@@ -3074,10 +2877,6 @@ impl Metrics {
         Some(events)
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "operations handler; split in a follow-up (#885)"
-    )]
     fn record_close(
         &self,
         job_id: &str,
@@ -3090,88 +2889,315 @@ impl Metrics {
             return None;
         }
         let status = terminal_status(status).to_string();
-        let (closed, ran) = if let Some(mut open) = book.open.remove(job_id) {
-            if only_unstarted {
-                book.open.insert(job_id.to_string(), open);
-                return None;
-            }
-            let summary = open.observer.finish();
-            let hosts = open.observer.host_runs(&open.playbook);
-            let duration_ms = u64::try_from(open.started.elapsed().as_millis()).unwrap_or(u64::MAX);
-            (
-                ClosedJob {
-                    tool: open.tool,
-                    playbook: open.playbook,
-                    team_id: open.team_id,
-                    template: open.template,
-                    status,
-                    duration_ms,
-                    summary,
-                    hosts,
-                },
-                true,
-            )
-        } else {
-            let (tool, playbook, team_id, template) = match fallback {
-                Some(meta) => (
-                    sanitize_label(meta.tool, LABEL_TOOL),
-                    sanitize_label(meta.playbook, LABEL_PLAYBOOK),
-                    sanitize_label(meta.team_id, LABEL_TEAM),
-                    sanitize_label(meta.template, LABEL_TEMPLATE),
-                ),
-                None => (
-                    "-".to_string(),
-                    "-".to_string(),
-                    "-".to_string(),
-                    "-".to_string(),
-                ),
-            };
-            (
-                ClosedJob {
-                    tool,
-                    playbook,
-                    team_id,
-                    template,
-                    status,
-                    duration_ms: 0,
-                    summary: None,
-                    hosts: Vec::new(),
-                },
-                false,
-            )
-        };
-        *book
-            .finished
-            .entry((
-                closed.tool.clone(),
-                closed.playbook.clone(),
-                closed.status.clone(),
-            ))
-            .or_default() += 1;
-        if ran {
-            book.durations
-                .entry((
-                    closed.tool.clone(),
-                    closed.playbook.clone(),
-                    closed.status.clone(),
-                ))
-                .or_default()
-                .observe(closed.duration_ms as f64 / 1000.0);
-            let at = jiff::Timestamp::now().as_second();
-            let mut latest: BTreeMap<(String, String), bool> = BTreeMap::new();
-            for run in &closed.hosts {
-                let key = (run.host.clone(), run.playbook.clone());
-                latest
-                    .entry(key)
-                    .and_modify(|success| *success &= run.success())
-                    .or_insert_with(|| run.success());
-            }
-            for (key, success) in latest {
-                remember_host(&mut book, key, HostLast { at, success });
-            }
-        }
+        let (closed, ran) = close_job(&mut book, job_id, status, only_unstarted, fallback)?;
+        record_outcome(&mut book, &closed, ran);
         remember_closed(&mut book, job_id);
         Some(closed)
+    }
+}
+
+fn render_job_counters(out: &mut String, book: &Book) {
+    family(
+        out,
+        "koreograf_jobs_started_total",
+        "counter",
+        "Jobs that began execution.",
+    );
+    for ((tool, playbook), value) in &book.started {
+        sample(
+            out,
+            "koreograf_jobs_started_total",
+            &[("tool", tool), ("playbook", playbook)],
+            *value,
+        );
+    }
+    family(
+        out,
+        "koreograf_jobs_finished_total",
+        "counter",
+        "Jobs that reached a terminal status.",
+    );
+    for ((tool, playbook, status), value) in &book.finished {
+        sample(
+            out,
+            "koreograf_jobs_finished_total",
+            &[("tool", tool), ("playbook", playbook), ("status", status)],
+            *value,
+        );
+    }
+}
+
+fn render_durations(out: &mut String, book: &Book) {
+    family(
+        out,
+        "koreograf_job_duration_seconds",
+        "histogram",
+        "Runtime of jobs that began execution, in seconds.",
+    );
+    for ((tool, playbook, status), histogram) in &book.durations {
+        for (bucket, bound) in histogram.buckets.iter().zip(DURATION_BUCKETS.iter()) {
+            let le = bound.to_string();
+            sample(
+                out,
+                "koreograf_job_duration_seconds_bucket",
+                &[
+                    ("tool", tool),
+                    ("playbook", playbook),
+                    ("status", status),
+                    ("le", &le),
+                ],
+                *bucket,
+            );
+        }
+        sample(
+            out,
+            "koreograf_job_duration_seconds_bucket",
+            &[
+                ("tool", tool),
+                ("playbook", playbook),
+                ("status", status),
+                ("le", "+Inf"),
+            ],
+            histogram.count,
+        );
+        sample_float(
+            out,
+            "koreograf_job_duration_seconds_sum",
+            &[("tool", tool), ("playbook", playbook), ("status", status)],
+            histogram.sum,
+        );
+        sample(
+            out,
+            "koreograf_job_duration_seconds_count",
+            &[("tool", tool), ("playbook", playbook), ("status", status)],
+            histogram.count,
+        );
+    }
+}
+
+fn render_job_gauges(out: &mut String, book: &Book, pending: u64) {
+    family(
+        out,
+        "koreograf_jobs_pending",
+        "gauge",
+        "Jobs waiting for a runner.",
+    );
+    sample(out, "koreograf_jobs_pending", &[], pending);
+    family(
+        out,
+        "koreograf_jobs_running",
+        "gauge",
+        "Jobs currently executing.",
+    );
+    sample(out, "koreograf_jobs_running", &[], as_u64(book.open.len()));
+}
+
+fn render_roles(out: &mut String, book: &Book) {
+    family(
+        out,
+        "koreograf_role_results_total",
+        "counter",
+        "Ansible role task results seen in playbook output.",
+    );
+    for ((playbook, role, result), value) in &book.roles {
+        sample(
+            out,
+            "koreograf_role_results_total",
+            &[("playbook", playbook), ("role", role), ("result", result)],
+            *value,
+        );
+    }
+}
+
+fn render_hosts(out: &mut String, book: &Book) {
+    family(
+        out,
+        "koreograf_host_last_run_timestamp_seconds",
+        "gauge",
+        "Last Ansible run per host and playbook, in Unix seconds.",
+    );
+    for ((host, playbook), last) in &book.host_last {
+        sample(
+            out,
+            "koreograf_host_last_run_timestamp_seconds",
+            &[("host", host), ("playbook", playbook)],
+            u64::try_from(last.at).unwrap_or(0),
+        );
+    }
+    family(
+        out,
+        "koreograf_host_last_run_success",
+        "gauge",
+        "1 when the last Ansible run per host and playbook had no failed or unreachable result.",
+    );
+    for ((host, playbook), last) in &book.host_last {
+        sample(
+            out,
+            "koreograf_host_last_run_success",
+            &[("host", host), ("playbook", playbook)],
+            u64::from(last.success),
+        );
+    }
+}
+
+fn render_cache(out: &mut String, caches: &[CacheGauge]) {
+    render_cache_counts(out, caches);
+    render_cache_bytes(out, caches);
+}
+
+fn render_cache_counts(out: &mut String, caches: &[CacheGauge]) {
+    family(
+        out,
+        "koreograf_cache_collections",
+        "gauge",
+        "Ansible collections stored in the team cache.",
+    );
+    for gauge in caches {
+        sample(
+            out,
+            "koreograf_cache_collections",
+            &[("team_id", &gauge.team_id), ("team", &gauge.team)],
+            gauge.collections,
+        );
+    }
+    family(
+        out,
+        "koreograf_cache_roles",
+        "gauge",
+        "Ansible roles stored in the team cache.",
+    );
+    for gauge in caches {
+        sample(
+            out,
+            "koreograf_cache_roles",
+            &[("team_id", &gauge.team_id), ("team", &gauge.team)],
+            gauge.roles,
+        );
+    }
+}
+
+fn render_cache_bytes(out: &mut String, caches: &[CacheGauge]) {
+    family(
+        out,
+        "koreograf_cache_bytes",
+        "gauge",
+        "Cache size in bytes.",
+    );
+    for gauge in caches {
+        let labels = [
+            ("team_id", gauge.team_id.as_str()),
+            ("team", gauge.team.as_str()),
+        ];
+        sample(
+            out,
+            "koreograf_cache_bytes",
+            &[labels[0], labels[1], ("kind", "collections")],
+            gauge.collections_bytes,
+        );
+        sample(
+            out,
+            "koreograf_cache_bytes",
+            &[labels[0], labels[1], ("kind", "roles")],
+            gauge.roles_bytes,
+        );
+        sample(
+            out,
+            "koreograf_cache_bytes",
+            &[labels[0], labels[1], ("kind", "tofu")],
+            gauge.tofu_bytes,
+        );
+    }
+}
+
+fn close_job(
+    book: &mut Book,
+    job_id: &str,
+    status: String,
+    only_unstarted: bool,
+    fallback: Option<&JobMeta<'_>>,
+) -> Option<(ClosedJob, bool)> {
+    if let Some(mut open) = book.open.remove(job_id) {
+        if only_unstarted {
+            book.open.insert(job_id.to_string(), open);
+            return None;
+        }
+        let summary = open.observer.finish();
+        let hosts = open.observer.host_runs(&open.playbook);
+        let duration_ms = u64::try_from(open.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        return Some((
+            ClosedJob {
+                tool: open.tool,
+                playbook: open.playbook,
+                team_id: open.team_id,
+                template: open.template,
+                status,
+                duration_ms,
+                summary,
+                hosts,
+            },
+            true,
+        ));
+    }
+    let (tool, playbook, team_id, template) = match fallback {
+        Some(meta) => (
+            sanitize_label(meta.tool, LABEL_TOOL),
+            sanitize_label(meta.playbook, LABEL_PLAYBOOK),
+            sanitize_label(meta.team_id, LABEL_TEAM),
+            sanitize_label(meta.template, LABEL_TEMPLATE),
+        ),
+        None => (
+            "-".to_string(),
+            "-".to_string(),
+            "-".to_string(),
+            "-".to_string(),
+        ),
+    };
+    Some((
+        ClosedJob {
+            tool,
+            playbook,
+            team_id,
+            template,
+            status,
+            duration_ms: 0,
+            summary: None,
+            hosts: Vec::new(),
+        },
+        false,
+    ))
+}
+
+fn record_outcome(book: &mut Book, closed: &ClosedJob, ran: bool) {
+    *book
+        .finished
+        .entry((
+            closed.tool.clone(),
+            closed.playbook.clone(),
+            closed.status.clone(),
+        ))
+        .or_default() += 1;
+    if !ran {
+        return;
+    }
+    book.durations
+        .entry((
+            closed.tool.clone(),
+            closed.playbook.clone(),
+            closed.status.clone(),
+        ))
+        .or_default()
+        .observe(closed.duration_ms as f64 / 1000.0);
+    let at = jiff::Timestamp::now().as_second();
+    let mut latest: BTreeMap<(String, String), bool> = BTreeMap::new();
+    for run in &closed.hosts {
+        let key = (run.host.clone(), run.playbook.clone());
+        latest
+            .entry(key)
+            .and_modify(|success| *success &= run.success())
+            .or_insert_with(|| run.success());
+    }
+    for (key, success) in latest {
+        remember_host(book, key, HostLast { at, success });
     }
 }
 
