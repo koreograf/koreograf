@@ -29,6 +29,8 @@ pub(crate) fn routes() -> Router<Shared> {
 #[serde(deny_unknown_fields)]
 pub struct ActionBody {
     id: String,
+    #[serde(default)]
+    without_values: bool,
 }
 
 #[derive(Serialize)]
@@ -158,7 +160,8 @@ pub async fn confirm(
     let Some(credential) = request_credential(&headers) else {
         return failure(StatusCode::UNAUTHORIZED, "sign_in_is_required");
     };
-    let (method, path, payload) = write_request(&action.tool, &action.arguments);
+    let (method, path, payload) =
+        write_request(&action.tool, &action.arguments, !body.without_values);
     match api_text(
         &state,
         &credential,

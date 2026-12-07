@@ -2,6 +2,8 @@
   "assistant_action_canceled": "Aktion abgebrochen. Es wurde nichts geändert.",
   "assistant_action_done": "Aktion ausgeführt.",
   "assistant_answer_forbidden": "Deine Rolle darf diese Aktion nicht ausführen. Bitte wende dich an eine Person mit der Rolle Operator oder Owner.",
+  "assistant_arguments": "Argumente",
+  "assistant_arguments_proposed": "Diese Werte hat der Assistent vorgeschlagen. Prüfe sie vor dem Start.",
   "assistant_close": "Assistenten schließen",
   "assistant_confirm_cancel_job": "Job {name} abbrechen?",
   "assistant_confirm_launch_template": "Vorlage {name} starten?",
@@ -9,6 +11,7 @@
   "assistant_confirm_relaunch_job": "Job {name} erneut starten?",
   "assistant_confirm_sync_inventory": "Inventar {name} synchronisieren?",
   "assistant_confirm_sync_project": "Projekt {name} synchronisieren?",
+  "assistant_confirm_without_values": "Ohne Werte des Assistenten starten",
   "assistant_confirmation": "Diese Aktion bestätigen",
   "assistant_context": "Seitenkontext",
   "assistant_context_environment": "Ausführungsumgebung",
@@ -29,6 +32,7 @@
   "assistant_open": "Assistenten öffnen",
   "assistant_placeholder": "Stelle eine Frage…",
   "assistant_send": "Senden",
+  "assistant_target_team": "Zielteam",
   "assistant_thinking": "Denkt nach…",
   "assistant_you": "Du"
 }

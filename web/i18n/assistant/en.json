@@ -2,6 +2,8 @@
   "assistant_action_canceled": "Action canceled. Nothing changed.",
   "assistant_action_done": "Action executed.",
   "assistant_answer_forbidden": "Your role cannot run that action. Ask someone with the operator or owner role to do it.",
+  "assistant_arguments": "Arguments",
+  "assistant_arguments_proposed": "The assistant proposed these values. Check them before launch.",
   "assistant_close": "Close the assistant",
   "assistant_confirm_cancel_job": "Cancel job {name}?",
   "assistant_confirm_launch_template": "Launch template {name}?",
@@ -9,6 +11,7 @@
   "assistant_confirm_relaunch_job": "Relaunch job {name}?",
   "assistant_confirm_sync_inventory": "Sync inventory {name}?",
   "assistant_confirm_sync_project": "Sync project {name}?",
+  "assistant_confirm_without_values": "Launch without assistant values",
   "assistant_confirmation": "Confirm this action",
   "assistant_context": "Page context",
   "assistant_context_environment": "Execution environment",
@@ -29,6 +32,7 @@
   "assistant_open": "Open the assistant",
   "assistant_placeholder": "Ask a question…",
   "assistant_send": "Send",
+  "assistant_target_team": "Target team",
   "assistant_thinking": "Thinking…",
   "assistant_you": "You"
 }

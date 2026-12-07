@@ -101,10 +101,15 @@ async function teamId(page) {
   });
 }
 
-async function createShellTemplate(page, team, name, script) {
+async function createShellTemplate(page, team, name, script, promptOnLaunch = false) {
   const created = await post(page.request, "/api/v1/templates", {
     headers: { "X-Team-Id": team },
-    data: { name, tool: "shell", spec: { script } },
+    data: {
+      name,
+      tool: "shell",
+      spec: { script },
+      ...(promptOnLaunch ? { prompt_on_launch: true } : {}),
+    },
   });
   expect(created.status()).toBe(201);
   return (await created.json()).id;
@@ -179,9 +184,17 @@ async function assistantPanelScenario(page, fake, { phone = false } = {}) {
   const job = await createFailedJob(page, team, jobName);
   const workflow = await createWorkflow(page, team, workflowName);
   const inventory = await createInventory(page, team, inventoryName);
-  const template = await createShellTemplate(page, team, `Assistant launch ${suffix}`, "#!/bin/sh\necho launched\n");
+  const template = await createShellTemplate(
+    page,
+    team,
+    `Assistant launch ${suffix}`,
+    "#!/bin/sh\necho launched\n",
+    true,
+  );
   await enableAssistant(page, fake.endpoint);
 
+  const originalAnswer = fake.state.answer;
+  fake.state.answer = "**Fett** with `code`\n- one\n- two\n<img src=x onerror=\"window.__xss=1\">";
   await page.goto(`/#/jobs/${job}`);
   const launcher = page.getByRole("button", { name: "Open the assistant" });
   await expect(launcher).toBeVisible();
@@ -196,12 +209,8 @@ async function assistantPanelScenario(page, fake, { phone = false } = {}) {
   await expect(panel.locator("#assistant-context-label")).toContainText(jobName);
   await expect(panel).toContainText(/confirm/i);
   await expect(panel).toContainText("Explain why this job failed.");
-  await expect(panel).toContainText(fake.state.answer);
   await expect(panel.getByLabel("Message")).toBeFocused();
 
-  const originalAnswer = fake.state.answer;
-  fake.state.answer = "**Fett** with `code`\n- one\n- two\n<img src=x onerror=\"window.__xss=1\">";
-  await sendMessage(panel, "show markdown");
   const markdown = panel.locator(".from-assistant").last();
   await expect(markdown.locator("strong")).toHaveText("Fett");
   await expect(markdown.locator("code")).toHaveText("code");
@@ -218,29 +227,38 @@ async function assistantPanelScenario(page, fake, { phone = false } = {}) {
 
   await goHash(page, `#/workflows/${workflow}`);
   await expect(panel.locator("#assistant-context-label")).toContainText("Workflow");
-  await expect(panel).toContainText(fake.state.answer);
+  await expect(panel).toContainText("Fett");
 
   await goHash(page, `#/inventories/${inventory}`);
   await expect(panel.locator("#assistant-context-label")).toContainText("Inventory");
-  await expect(panel).toContainText(fake.state.answer);
+  await expect(panel).toContainText("Fett");
 
   await panel.getByRole("button", { name: "Remove the page context" }).click();
   await expect(panel.locator("#assistant-context-row")).toBeHidden();
-  await sendMessage(panel, "What changed here?");
-  await expect(panel).toContainText(fake.state.answer);
-  expect(fake.state.lastBody.context).toBeUndefined();
 
-  fake.state.tool = { name: "launch_template", arguments: { id: template, team_id: team } };
+  const launchArguments = {
+    id: template,
+    team_id: team,
+    extra_vars: { heal_action: "restart", api_password: "raw-assistant-secret" },
+  };
+  fake.state.tool = { name: "launch_template", arguments: launchArguments };
   await sendMessage(panel, "launch the template");
-  await expect(panel.locator(".assistant-confirm")).toBeVisible();
+  expect(fake.state.lastBody.context).toBeUndefined();
+  const card = panel.locator(".assistant-confirm");
+  await expect(card).toBeVisible();
+  await expect(card).toContainText("extra_vars.heal_action");
+  await expect(card).toContainText("restart");
+  await expect(card).toContainText("Target team");
+  await expect(card).not.toContainText("raw-assistant-secret");
+  await expect(card.getByRole("button", { name: "Launch without assistant values" })).toBeVisible();
   await goHash(page, `#/workflows/${workflow}`);
-  await expect(panel.locator(".assistant-confirm")).toBeVisible();
+  await expect(card).toBeVisible();
   await panel.getByRole("button", { name: "Cancel", exact: true }).click();
   await expect(panel).toContainText("Action canceled. Nothing changed.");
 
-  fake.state.tool = { name: "launch_template", arguments: { id: template, team_id: team } };
+  fake.state.tool = { name: "launch_template", arguments: launchArguments };
   await sendMessage(panel, "launch the template again");
-  await expect(panel.locator(".assistant-confirm")).toBeVisible();
+  await expect(card).toBeVisible();
   await panel.getByRole("button", { name: "Confirm", exact: true }).click();
   await expect(panel).toContainText("Action executed.");
 

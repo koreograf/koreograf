@@ -189,6 +189,8 @@ pub struct PendingActionResponse {
     pub(super) id: String,
     pub(super) tool: String,
     pub(super) target: String,
+    pub(super) team: String,
+    pub(super) arguments: Value,
 }
 
 #[derive(Debug, Clone)]
