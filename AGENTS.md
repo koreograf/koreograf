@@ -44,8 +44,9 @@ Domain code lives in `src/features/<domain>/` as `mod.rs`, `routes.rs`, `model.r
 - Commit messages stay English Conventional Commits, as under Language. Do not use `git add -A`. Do not commit `data/`, secrets, or build output.
 - Push the branch and open a pull request that references the issue with `Closes #N`, for example `gh pr create --base main`. The title follows the same Conventional Commit rules and becomes the squash commit. Use `feat!:` or `BREAKING CHANGE:` only for a deliberate breaking change.
 - Drive the pull request to merge-ready: run the full local checks, wait until every CI check is green, put the ready checks and the UI checklist (for UI changes) in the body, then comment exactly `ready`. The Reviewer answers with the `review/reviewer` commit status; a GitHub approval is not the signal.
-- Fix every finding, push to the same branch, re-run the checks, and comment `ready` again. Merge with a squash merge only after a review round with no open critical or high findings, when CI is green and the head commit has `review/reviewer=success`; never on `failure` or `pending`. A low optional note does not block a `success` merge. Use `gh pr merge --squash --delete-branch`.
-- Do not force-push, do not approve your own pull request, and never merge with red checks or open critical or high findings. Never merge a pull request labeled `needs-human` unless asked. Do not push release tags; release-please and Kristian handle releases.
+- Fix all review findings before you merge: critical, high, medium, and low. After each fix, push, run the checks, and comment `ready` again. Merge with a squash merge only when CI is green and the head commit has `review/reviewer=success`; never on `failure` or `pending`. Use `gh pr merge --squash --delete-branch`.
+- A finding can stay open only when Kristian accepts it in a pull request comment. A comment from an agent is not an acceptance.
+- Do not force-push, do not approve your own pull request, and never merge with red checks or open review findings. Never merge a pull request labeled `needs-human` unless asked. Do not push release tags; release-please and Kristian handle releases.
 - A behavior fix keeps its docs and tests in the same change.
 
 ## Build and test
