@@ -161,10 +161,7 @@ impl Effective {
 
 struct Draft {
     ldap: LdapConfig,
-    proxy_url: String,
-    proxy_username: String,
-    proxy_password: String,
-    proxy_no_proxy: String,
+    proxy: ProxySettings,
     runner: RunnerMode,
     job_timeout_secs: u64,
     job_output_lines: u64,
@@ -235,7 +232,7 @@ pub fn save(state: &Shared, input: &SettingsWrite) -> AppResult<Effective> {
         draft.runner = RunnerMode::Docker;
     }
     let ldap_secret = encrypt_secret(state, &draft.ldap.bind_password)?;
-    let proxy_secret = encrypt_secret(state, &draft.proxy_password)?;
+    let proxy_secret = encrypt_secret(state, &draft.proxy.password)?;
     let llm_secret = encrypt_secret(state, &draft.llm_api_key)?;
     state.store().replace_settings(&settings_pairs(
         &draft,
@@ -247,13 +244,7 @@ pub fn save(state: &Shared, input: &SettingsWrite) -> AppResult<Effective> {
     effective.saved = true;
     effective.unsupported_proxy = false;
     effective.ldap = draft.ldap;
-    effective.proxy = ProxySettings {
-        url: draft.proxy_url,
-        username: draft.proxy_username,
-        password: draft.proxy_password,
-        no_proxy: draft.proxy_no_proxy,
-        explicit: true,
-    };
+    effective.proxy = draft.proxy;
     effective.runner = draft.runner;
     effective.job_timeout_secs = draft.job_timeout_secs;
     effective.job_output_lines = draft.job_output_lines;
@@ -297,9 +288,9 @@ fn settings_pairs(
         ("ldap_group_base", draft.ldap.group_base.clone()),
         ("ldap_starttls", flag(draft.ldap.starttls)),
         ("ldap_tls_insecure", flag(draft.ldap.tls_insecure)),
-        ("proxy_url", draft.proxy_url.clone()),
-        ("proxy_username", draft.proxy_username.clone()),
-        ("proxy_no_proxy", draft.proxy_no_proxy.clone()),
+        ("proxy_url", draft.proxy.url.clone()),
+        ("proxy_username", draft.proxy.username.clone()),
+        ("proxy_no_proxy", draft.proxy.no_proxy.clone()),
         ("runner", draft.runner.as_str().to_string()),
         ("job_timeout_secs", draft.job_timeout_secs.to_string()),
         ("job_output_lines", draft.job_output_lines.to_string()),
@@ -476,8 +467,7 @@ fn empty_ldap() -> LdapConfig {
 
 fn validate(input: &SettingsWrite, current: &Effective, store: &dyn Backend) -> AppResult<Draft> {
     let ldap = validate_ldap(input, current)?;
-    let (proxy_url, proxy_username, proxy_password, proxy_no_proxy) =
-        validate_proxy(input, current)?;
+    let proxy = validate_proxy(input, current)?;
     let runner = match input.runner.trim() {
         "auto" => RunnerMode::Auto,
         "docker" => RunnerMode::Docker,
@@ -506,10 +496,7 @@ fn validate(input: &SettingsWrite, current: &Effective, store: &dyn Backend) -> 
         validate_llm(input.llm.as_ref(), current)?;
     Ok(Draft {
         ldap,
-        proxy_url,
-        proxy_username,
-        proxy_password,
-        proxy_no_proxy,
+        proxy,
         runner,
         job_timeout_secs: input.job_timeout_secs,
         job_output_lines,
@@ -596,10 +583,7 @@ fn validated_attr(raw: &str, default: &str) -> AppResult<String> {
     Ok(value)
 }
 
-fn validate_proxy(
-    input: &SettingsWrite,
-    current: &Effective,
-) -> AppResult<(String, String, String, String)> {
+fn validate_proxy(input: &SettingsWrite, current: &Effective) -> AppResult<ProxySettings> {
     let url = plain(&input.proxy_url, 300)?;
     if url.contains('@') {
         return Err(ApiError::bad("put_the_credentials_in_their_own_fields_not"));
@@ -620,7 +604,13 @@ fn validate_proxy(
     if !url.is_empty() && username.is_empty() && !password.is_empty() {
         return Err(ApiError::bad("the_proxy_user_is_missing"));
     }
-    Ok((url, username, password, no_proxy))
+    Ok(ProxySettings {
+        url,
+        username,
+        password,
+        no_proxy,
+        explicit: true,
+    })
 }
 
 fn validate_llm(
