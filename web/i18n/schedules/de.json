@@ -13,6 +13,8 @@
   "on_a_date": "An einem Datum",
   "once": "Einmal",
   "pause_schedule": "Pausieren",
+  "read_only_schedule": "{name} (schreibgeschützt)",
+  "read_only_schedule_hint": "Dieser Zeitplan ist schreibgeschützt.",
   "repeat": "Wiederholung",
   "resume_schedule": "Fortsetzen",
   "run_missed_now": "Jetzt ausführen",

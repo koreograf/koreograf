@@ -163,6 +163,10 @@ export function mountSchedules(card) {
       return;
     }
     if (request.create === null) return;
+    if (!can("operator")) {
+      clearScheduleHash();
+      return;
+    }
     const chosen = scheduleNewTarget(request);
     let openKind = chosen?.kind || (all ? "" : kind);
     const openTarget = chosen?.target || (all ? "" : target);
@@ -238,6 +242,10 @@ export function mountSchedules(card) {
 }
 
 async function openNewScheduleDialog(redraw) {
+  if (!can("operator")) {
+    clearScheduleHash();
+    return;
+  }
   const [templates, workflows] = await Promise.all([
     api("GET", "/api/v1/templates"),
     api("GET", "/api/v1/workflows"),
@@ -455,6 +463,7 @@ export function schedulePayload(values) {
 export function openScheduleForm(kind, target, existing, redraw, options) {
   options = options || {};
   document.querySelector("#schedule-form")?.remove();
+  const readOnly = !can("operator");
   const outerGuard = appState.leaveGuard;
   const zone = existing?.timezone || browserZone();
   const local = localParts(zone);
@@ -475,14 +484,15 @@ export function openScheduleForm(kind, target, existing, redraw, options) {
   const dialog = openDialog({
     id: "schedule-form",
     formId: "schedule-fields",
-    title: existing ? t("edit_schedule") : t("new_schedule"),
+    title: existing ? (readOnly ? t("read_only_schedule", { name: item.name }) : t("edit_schedule")) : t("new_schedule"),
     wide: true,
+    form: true,
     bodyClass: "schedule-body",
     footer: `<p class="schedule-pin" id="schedule-pin"></p>`,
     body: `
       <div class="schedule-layout">
         <div class="schedule-fields">
-          <p class="small muted">${h("fields_marked_with_a_star_are_required")}</p>
+          <p class="small muted">${h(readOnly ? "read_only_schedule_hint" : "fields_marked_with_a_star_are_required")}</p>
           ${options.targets ? `<div class="form-section">
             <h2>${h("schedule_target")}</h2>
             <label class="field required"><span>${h("template_or_workflow")}</span>
@@ -538,8 +548,8 @@ export function openScheduleForm(kind, target, existing, redraw, options) {
           </div>
         </aside>
       </div>`,
-    submit: t("save"),
-    onSubmit: async ({ form, close }) => {
+    submit: readOnly ? undefined : t("save"),
+    onSubmit: readOnly ? undefined : async ({ form, close }) => {
       if (!form.name.value.trim()) {
         showFieldError(form.name, t(scheduleNameError(form.name.value)));
         form.name.focus();
@@ -568,6 +578,11 @@ export function openScheduleForm(kind, target, existing, redraw, options) {
   });
   appState.setLeaveGuard(() => dialog.dirty());
   const form = dialog.form;
+  if (readOnly) {
+    form.querySelectorAll("input, select, textarea").forEach((control) => {
+      control.disabled = true;
+    });
+  }
   const showParts = () => {
     const weekly = form.frequency.value === "weekly";
     const ends = form.frequency.value !== "once";
@@ -600,6 +615,11 @@ export function openScheduleForm(kind, target, existing, redraw, options) {
       const sentence = scheduleSentence({ ...body, name: form.name.value });
       dialog.overlay.querySelector("#schedule-sentence").textContent = sentence;
       dialog.overlay.querySelector("#schedule-pin").textContent = sentence;
+      if (readOnly) {
+        const line = existing?.next_run_at ? `<li>${esc(formatWhen(existing.next_run_at, body.timezone))}</li>` : "";
+        dialog.overlay.querySelector("#schedule-next").innerHTML = line || `<li>${h("schedule_no_upcoming")}</li>`;
+        return;
+      }
       try {
         const result = await api("POST", "/api/v1/schedules/preview", body);
         const lines = (result.occurrences || []).map((at) => `<li>${esc(formatWhen(at, body.timezone))}</li>`).join("");
