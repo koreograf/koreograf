@@ -171,6 +171,62 @@ test("groups templates into collapsible sections with a group filter", async ({ 
   await noHorizontalScroll(page);
 });
 
+test("a blank group name shows an error and keeps the group and its template", async ({ page }) => {
+  test.setTimeout(60000);
+  const suffix = `${test.info().project.name}-${Date.now()}`.replace(/\s+/g, "-");
+  const groupName = `Blank guard ${suffix}`;
+  const templateName = `Blank guard shell ${suffix}`;
+
+  await signInEnglish(page);
+  const headers = await teamHeaders(page);
+  const groupResponse = await post(page.request, "/api/v1/template-groups", {
+    headers,
+    data: { name: groupName },
+  });
+  expect(groupResponse.status()).toBe(201);
+  const group = await groupResponse.json();
+  const created = await post(page.request, "/api/v1/templates", {
+    headers,
+    data: {
+      name: templateName,
+      tool: "shell",
+      entrypoint: "",
+      spec: { script: "true" },
+      no_environment: true,
+      group_id: group.id,
+    },
+  });
+  expect(created.status()).toBe(201);
+  const template = await created.json();
+
+  await page.goto("/#/templates");
+  await expect(page.getByRole("heading", { level: 1, name: "Templates" })).toBeVisible();
+  await page.getByRole("button", { name: "Groups", exact: true }).click();
+  const groupDialog = page.locator("#template-groups-dialog");
+  await expect(groupDialog).toBeVisible();
+
+  const row = groupDialog.locator(".group-row").filter({
+    has: page.getByRole("button", { name: `Delete group ${groupName}`, exact: true }),
+  });
+  await row.getByRole("button", { name: `Delete group ${groupName}`, exact: true }).click();
+  const confirm = page.locator("#confirm-dialog");
+  await expect(confirm).toContainText("1 template moves to Ungrouped");
+  await confirm.getByRole("button", { name: "Cancel", exact: true }).click();
+  await expect(confirm).toHaveCount(0);
+
+  const nameInput = row.locator('input[name="group_name"]');
+  await nameInput.fill("   ");
+  await groupDialog.getByRole("button", { name: "Save groups", exact: true }).click();
+  await expect(groupDialog).toBeVisible();
+  await expect(nameInput).toHaveAttribute("aria-invalid", "true");
+  await expect(row.locator(".field-error")).toHaveText("Name is missing or too long.");
+
+  const groups = await (await page.request.get("/api/v1/template-groups", { headers })).json();
+  expect(groups.some((item) => item.id === group.id)).toBe(true);
+  const templates = await (await page.request.get("/api/v1/templates", { headers })).json();
+  expect(templates.find((item) => item.id === template.id).group_id).toBe(group.id);
+});
+
 test("keeps a long unspaced group name inside the phone header and form", async ({ page }) => {
   test.setTimeout(60000);
   const suffix = `${test.info().project.name}-${Date.now()}`.replace(/\s+/g, "-");

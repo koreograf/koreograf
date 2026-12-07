@@ -762,6 +762,107 @@ async fn a_template_group_save_swaps_names_and_rolls_back_a_duplicate() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_template_group_save_rejects_a_blank_name_and_keeps_the_rows() {
+    let harness = TestApp::boot("template-group-blank", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().unwrap().to_string();
+
+    let (status, group, _) = call(
+        &app,
+        "POST",
+        "/api/v1/template-groups",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"name": "Keep", "position": 0})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{group}");
+    let group_id = group["id"].as_str().unwrap().to_string();
+
+    let (status, created, _) = call(
+        &app,
+        "POST",
+        "/api/v1/templates",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Affected shell",
+            "tool": "shell",
+            "entrypoint": "",
+            "spec": {"script": "true"},
+            "group_id": group_id,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let template_id = created["id"].as_str().unwrap().to_string();
+
+    for (name, error) in [
+        ("   ", "name_is_missing_or_too_long"),
+        ("Keep\u{200b}", "the_name_has_invalid_characters"),
+    ] {
+        let (status, rejected, _) = call(
+            &app,
+            "PUT",
+            "/api/v1/template-groups",
+            Some(&cookie),
+            Some(&team),
+            Some(json!({"groups": [{"id": group_id, "name": name}]})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+        assert_eq!(rejected["error"], error);
+
+        let (status, listed, _) = call(
+            &app,
+            "GET",
+            "/api/v1/template-groups",
+            Some(&cookie),
+            Some(&team),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{listed}");
+        let groups = listed.as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["id"], json!(group_id));
+        assert_eq!(groups[0]["name"], "Keep");
+
+        let (status, templates, _) = call(
+            &app,
+            "GET",
+            "/api/v1/templates",
+            Some(&cookie),
+            Some(&team),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{templates}");
+        let stored = templates
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == template_id)
+            .unwrap();
+        assert_eq!(stored["group_id"], json!(group_id));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_template_group_save_replaces_a_deleted_name() {
     let harness = TestApp::boot("template-group-readd", Options::default());
     let app = harness.app.clone();
