@@ -174,6 +174,46 @@ test("an invalid field in a hidden settings tab reveals and marks the tab", asyn
   expect(puts).toEqual([]);
 });
 
+test("leaving settings with unsaved changes asks for confirmation", async ({ page }) => {
+  await signInEnglish(page);
+  await page.goto("/#/settings");
+  const address = page.locator('[name="ldap_url"]');
+  await address.fill("ldap://changed.example.com");
+
+  await page.getByRole("navigation").getByRole("link", { name: "Jobs", exact: true }).click();
+  const discard = page.getByRole("dialog").filter({ has: page.getByRole("heading", { name: "Discard unsaved changes?" }) });
+  await expect(discard).toBeVisible();
+  await discard.getByRole("button", { name: "Keep editing", exact: true }).click();
+  await expect(discard).toHaveCount(0);
+  expect(new URL(page.url()).hash).toBe("#/settings");
+  await expect(address).toHaveValue("ldap://changed.example.com");
+
+  await page.getByRole("navigation").getByRole("link", { name: "Jobs", exact: true }).click();
+  await expect(discard).toBeVisible();
+  await discard.getByRole("button", { name: "Discard", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Jobs" })).toBeVisible();
+});
+
+test("enter in a database migration field does not save the settings", async ({ page }) => {
+  await signInEnglish(page);
+  await page.goto("/#/settings?tab=database");
+  const host = page.locator('[name="db_host"]');
+  await expect(host).toBeVisible();
+  const puts = [];
+  page.on("request", (request) => {
+    if (request.method() === "PUT" && new URL(request.url()).pathname === "/api/v1/settings") puts.push(request.url());
+  });
+  await host.fill("db.example.com");
+  await host.press("Enter");
+  await page.waitForTimeout(500);
+  expect(puts).toEqual([]);
+  await expect(page.locator("#settings-form .banner.good")).toHaveCount(0);
+
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator("#settings-form .banner.good")).toContainText("Settings saved");
+  expect(puts.length).toBe(1);
+});
+
 test("an unknown hash route names the page and links to the overview", async ({ page }) => {
   await signInEnglish(page);
   await page.goto("/#/does-not-exist");

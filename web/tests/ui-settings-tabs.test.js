@@ -114,3 +114,56 @@ test("a rejected directory filter marks the user filter field", async () => {
   assert.ok(note, "the rejected filter has no error text");
   assert.match(note.textContent, /the_ldap_filter_is_invalid/);
 });
+
+test("editing any settings tab registers the leave guard", async () => {
+  await admin();
+  const state = await load("core/state.js");
+  const router = await load("core/router.js");
+  state.setLeaveGuard(null);
+  location.hash = "#/settings";
+  await router.matchRoute("#/settings").handler();
+  assert.equal(state.leaveGuard(), false, "an untouched settings page reports unsaved changes");
+
+  const form = document.querySelector("#settings-form");
+  const directory = document.querySelector('[name="ldap_url"]');
+  directory.value = "ldap://changed.example.com";
+  form.dispatchEvent({ type: "input", target: directory });
+  assert.equal(state.leaveGuard(), true, "editing the directory tab does not register the leave guard");
+
+  document.querySelector('[data-settings-tab="assistant"]').dispatchEvent({ type: "click" });
+  const assistant = document.querySelector('[name="llm_model"]');
+  assistant.value = "changed-model";
+  form.dispatchEvent({ type: "input", target: assistant });
+  assert.equal(state.leaveGuard(), true, "editing the assistant tab does not keep the leave guard");
+
+  document.querySelector("#settings-form").dispatchEvent({ type: "submit", preventDefault() {} });
+  for (let index = 0; index < 5; index += 1) await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(state.leaveGuard(), false, "saving the settings keeps the leave guard");
+});
+
+test("enter in a database migration field does not submit the settings", async () => {
+  await admin();
+  const state = await load("core/state.js");
+  const router = await load("core/router.js");
+  state.setLeaveGuard(null);
+  location.hash = "#/settings?tab=database";
+  await router.matchRoute("#/settings").handler();
+  const form = document.querySelector("#settings-form");
+  let prevented = false;
+  form.dispatchEvent({
+    type: "keydown",
+    key: "Enter",
+    target: document.querySelector('[name="db_host"]'),
+    preventDefault() { prevented = true; },
+  });
+  assert.equal(prevented, true, "Enter in the database host still submits the settings form");
+
+  prevented = false;
+  form.dispatchEvent({
+    type: "keydown",
+    key: "Enter",
+    target: document.querySelector('[name="ldap_url"]'),
+    preventDefault() { prevented = true; },
+  });
+  assert.equal(prevented, false, "Enter in a settings field no longer works");
+});

@@ -213,6 +213,17 @@ async function pageSettings(notice) {
   </form>`);
   const form = document.querySelector("#settings-form");
   bindStoredMasks(form);
+  const snapshot = () => [...form.querySelectorAll("input, select, textarea")]
+    .map((field) => `${field.name}:${field.type === "checkbox" ? (field.checked ? "1" : "0") : field.value}`)
+    .join("\n");
+  const initial = snapshot();
+  let dirty = false;
+  const syncDirty = () => {
+    dirty = snapshot() !== initial;
+  };
+  form.addEventListener("input", syncDirty);
+  form.addEventListener("change", syncDirty);
+  appState.setLeaveGuard(() => dirty);
   const tabButtons = [...document.querySelectorAll("[data-settings-tab]")];
   const tabPanels = {
     directory: document.querySelector("#settings-panel-directory"),
@@ -308,10 +319,18 @@ async function pageSettings(notice) {
       form.ldap_username_attr.value = next.attr;
     }
   });
+  form.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    const control = event.target;
+    if (!control || !control.matches || !control.matches("input, select")) return;
+    if (!control.closest || !control.closest("#settings-panel-database")) return;
+    event.preventDefault();
+  });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     try {
       await api("PUT", "/api/v1/settings", settingsBody(form));
+      dirty = false;
       await pageSettings("settings_saved");
     } catch (error) {
       handle(error);
@@ -333,6 +352,7 @@ async function pageSettings(notice) {
     if (!(await confirmSettingsReset())) return;
     try {
       await api("PUT", "/api/v1/settings", { reset: true });
+      dirty = false;
       await pageSettings();
     } catch (error) {
       handle(error);
