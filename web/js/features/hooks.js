@@ -60,7 +60,7 @@ async function pageHooks() {
   );
   shell(t("webhooks"), `
     <section class="card" style="margin-bottom:14px">
-      <input class="search" id="hook-search" placeholder="${h("search_webhooks")}" autocomplete="off">
+      <input class="search" id="hook-search" placeholder="${h("search_webhooks")}" aria-label="${h("search_webhooks")}" autocomplete="off">
       <div id="hook-table"></div>
     </section>
     <section class="card" id="delivery-table"><h2>${h("deliveries")}</h2><p class="small muted">${h("delivery_retention_note")}</p>${table([t("hook"), t("status"), t("summary"), t("time")], incoming)}</section>`,

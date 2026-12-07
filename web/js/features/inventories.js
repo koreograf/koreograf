@@ -90,18 +90,29 @@ function netboxFilters(data) {
   return [];
 }
 
-function netboxFilterRow(filter = {}) {
+function netboxFilterRow(filter = {}, index = 0) {
   const key = String(filter.key || "status");
   const value = String(filter.value || "");
   const custom = !NETBOX_FILTER_KEYS.includes(key);
+  const n = index + 1;
   const options = NETBOX_FILTER_KEYS.map((name) => `<option value="${esc(name)}"${name === key ? " selected" : ""}>${h(name)}</option>`).join("");
   const extra = custom ? `<option value="${esc(key)}" selected>${esc(key)}</option>` : "";
   return `<div class="filter-row" data-filter-row>
-    <select data-filter-key>${options}${extra}<option value="__custom">${h("custom_key")}</option></select>
-    <input data-filter-key-custom${custom ? "" : " hidden"} value="${custom ? esc(key) : ""}" placeholder="${h("key")}" autocomplete="off">
-    <input data-filter-value value="${esc(value)}" placeholder="${h("value")}" autocomplete="off">
-    <button class="btn ghost" type="button" data-remove-filter>${h("remove")}</button>
+    <select data-filter-key aria-label="${h("filter_field_key", { n })}">${options}${extra}<option value="__custom">${h("custom_key")}</option></select>
+    <input data-filter-key-custom${custom ? "" : " hidden"} value="${custom ? esc(key) : ""}" placeholder="${h("key")}" aria-label="${h("filter_field_custom_key", { n })}" autocomplete="off">
+    <input data-filter-value value="${esc(value)}" placeholder="${h("value")}" aria-label="${h("filter_field_value", { n })}" autocomplete="off">
+    <button class="btn ghost" type="button" data-remove-filter aria-label="${h("remove_filter_field", { n })}">${h("remove")}</button>
   </div>`;
+}
+
+function numberFilterRows(rows) {
+  rows.querySelectorAll("[data-filter-row]").forEach((row, index) => {
+    const n = index + 1;
+    row.querySelector("[data-filter-key]")?.setAttribute("aria-label", h("filter_field_key", { n }));
+    row.querySelector("[data-filter-key-custom]")?.setAttribute("aria-label", h("filter_field_custom_key", { n }));
+    row.querySelector("[data-filter-value]")?.setAttribute("aria-label", h("filter_field_value", { n }));
+    row.querySelector("[data-remove-filter]")?.setAttribute("aria-label", h("remove_filter_field", { n }));
+  });
 }
 
 function filterRowKey(row) {
@@ -237,7 +248,9 @@ export function mountSourceDraft(container, projects, kind, preset, options = {}
     refreshCredential();
     const rows = card.querySelector("[data-filter-rows]");
     card.querySelector("[data-add-filter]").addEventListener("click", () => {
-      rows.insertAdjacentHTML("beforeend", netboxFilterRow({ key: "status", value: "" }));
+      const index = rows.querySelectorAll("[data-filter-row]").length;
+      rows.insertAdjacentHTML("beforeend", netboxFilterRow({ key: "status", value: "" }, index));
+      numberFilterRows(rows);
       card.dataset.dirty = "1";
     });
     rows.addEventListener("input", (event) => {
@@ -255,6 +268,7 @@ export function mountSourceDraft(container, projects, kind, preset, options = {}
       const button = event.target.closest("[data-remove-filter]");
       if (!button) return;
       button.closest("[data-filter-row]").remove();
+      numberFilterRows(rows);
       markEmptyFilters(card);
       card.dataset.dirty = "1";
     });

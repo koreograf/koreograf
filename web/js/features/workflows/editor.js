@@ -1357,7 +1357,7 @@ export function mountEditor(workflow, templates, readonly, phases, catalogs, hoo
         if (event.key === "Enter" || event.key === " ") {
           event.preventDefault();
           if (readonly) {
-            if (onNode) onNode(node, phases[node.id] || null);
+            if (onNode) onNode(node, phases[node.id] || null, element);
             return;
           }
           if (connecting) {

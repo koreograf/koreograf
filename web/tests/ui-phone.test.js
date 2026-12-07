@@ -321,6 +321,21 @@ test("the jobs filter and backup file input shrink to the narrow width", () => {
   assert.match(file[1], /max-width:\s*100%/, "the file input may exceed its field");
 });
 
+test("form checkboxes meet the 24 px target size", () => {
+  const css = stylesheet();
+  for (const selector of [
+    ".field.check input",
+    ".check-row input",
+    '.weekday-row input[type="checkbox"]',
+    '.row > input[type="checkbox"]',
+  ]) {
+    const found = rule(css, selector);
+    assert.ok(found, `${selector} is not styled`);
+    assert.match(found[1], /width:\s*1\.5rem/, `${selector} is narrower than 24 px`);
+    assert.match(found[1], /height:\s*1\.5rem/, `${selector} is shorter than 24 px`);
+  }
+});
+
 test("the host list keeps a compact sort control on phones", () => {
   const source = readFileSync(join(__dirname, "..", "js", "features", "inventories.js"), "utf8");
   assert.match(source, /id="host-sort"/);

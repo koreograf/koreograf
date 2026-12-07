@@ -1061,7 +1061,9 @@ test("a finished workflow run shows its path, closes output on Escape and is rea
   await expect(node.locator(".wf-node-status-text")).toHaveText(/Successful|Failed/);
   await expect(page.getByRole("link", { name: "Back to the workflow", exact: true })).toHaveCount(1);
 
-  await node.click();
+  await node.focus();
+  await expect(node).toBeFocused();
+  await page.keyboard.press("Enter");
   const overlay = page.locator("#node-output");
   await expect(overlay).toBeVisible();
   await page.keyboard.press("Escape");
@@ -1776,7 +1778,7 @@ test("the target hint follows the tool and a stored secret keeps its remove row"
   await page.getByRole("navigation").getByRole("link", { name: "Settings", exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
   await page.getByRole("tab", { name: "Assistant", exact: true }).click();
-  const remove = page.getByRole("checkbox", { name: "Remove", exact: true });
+  const remove = page.getByRole("checkbox", { name: "Remove API key", exact: true });
   await expect(remove).toBeVisible();
   const layout = await remove.evaluate((input) => {
     const label = input.closest("label.field.check");

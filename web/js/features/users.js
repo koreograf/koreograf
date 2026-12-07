@@ -85,7 +85,7 @@ function openUserDialog(item, teams, initialTab = "") {
   const rows = (item.memberships || []).map((row) => {
     const org = row.organization_name ? `${row.organization_name} · ` : "";
     const roleCell = row.source === "manual"
-      ? `<select data-role="${esc(row.team_id)}" data-current="${esc(row.role)}">${roleOptions(row.role)}</select>`
+      ? `<select data-role="${esc(row.team_id)}" data-current="${esc(row.role)}" aria-label="${h("role_of", { name: org + row.team_name })}">${roleOptions(row.role)}</select>`
       : `${esc(roleLabel(row.role))} <span class="small muted">${h("comes_from_the_directory")}</span>`;
     const remove = row.source === "manual"
       ? `<button class="btn danger" type="button" data-leave="${esc(row.team_id)}">${h("remove")}</button>`

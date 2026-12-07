@@ -92,6 +92,7 @@ export function openEditDialog({
       if (panel) {
         mark(panel.dataset.dialogPanel);
         choose(panel.dataset.dialogPanel, false);
+        if (control && control.focus) control.focus();
       }
     },
   });

@@ -162,7 +162,18 @@ export async function pageRun(id) {
     if (live !== appState.generation) return;
     const token = ++outputToken;
     openNodeId = node.id;
-    openNodeElement = opener || openNodeElement;
+    const openerNode = opener || openNodeElement;
+    openNodeElement = openerNode;
+    const returnFocus = () => {
+      if (openerNode && document.contains(openerNode)) return openerNode;
+      const card = [...document.querySelectorAll(".wf-node")]
+        .find((element) => element.dataset.id === node.id);
+      if (card) return card;
+      const row = [...document.querySelectorAll("[data-run-node]")]
+        .find((element) => element.dataset.runNode === node.id);
+      if (row) return row;
+      return document.getElementById("main");
+    };
     const jobId = phase && phase.job_id ? phase.job_id : "";
     shownJob = jobId;
     if (appState.source) {
@@ -178,7 +189,7 @@ export async function pageRun(id) {
         form: false,
         actions: false,
         wide: true,
-        opener: openNodeElement,
+        opener: returnFocus,
         onClose: closeOutput,
       }).overlay;
     }

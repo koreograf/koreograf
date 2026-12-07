@@ -22,6 +22,29 @@ async function teamId(page) {
   });
 }
 
+async function teamHeaders(page) {
+  return { "X-Team-Id": await teamId(page) };
+}
+
+async function expectFormRules(page, label, selector = ".overlay") {
+  const result = await new AxeBuilder({ page })
+    .include(selector)
+    .withRules(["select-name", "label", "target-size"])
+    .analyze();
+  expect(result.violations, `${label}\n${JSON.stringify(result.violations, null, 2)}`).toEqual([]);
+}
+
+async function closeOverlay(page) {
+  const overlay = page.locator(".overlay").first();
+  if (!(await overlay.count())) return;
+  await overlay.locator(".dialog-close").click();
+  const discard = page.locator("#confirm-dialog");
+  if (await discard.count()) {
+    await discard.getByRole("button", { name: "Discard", exact: true }).click();
+  }
+  await expect(page.locator(".overlay")).toHaveCount(0);
+}
+
 function relativeLuminance(colour) {
   const match = /rgba?\(([^)]+)\)/.exec(colour);
   if (!match) throw new Error(`unexpected colour ${colour}`);
@@ -157,4 +180,141 @@ test("template field borders meet the non-text contrast rule in both themes", as
       expect(contrastRatio(field.border, field.background), `${theme} ${field.name}`).toBeGreaterThanOrEqual(3);
     }
   }
+});
+
+test("the inventory, credential, schedule, webhook and user overlays name and size their controls", async ({ page }) => {
+  test.setTimeout(180000);
+  await signIn(page);
+  const headers = await teamHeaders(page);
+
+  await page.goto("/#/inventories?new=1");
+  const inventory = page.locator("#inventory-dialog");
+  await expect(inventory.getByRole("heading", { name: "New inventory" })).toBeVisible();
+  await inventory.getByRole("button", { name: "+ NetBox" }).click();
+  const filters = inventory.locator('[data-kind="netbox"]');
+  await expect(filters.locator("[data-filter-key]")).toBeVisible();
+  await expectFormRules(page, "inventory source");
+  const names = await filters.locator("[data-filter-row] [aria-label]").evaluateAll((nodes) =>
+    nodes.map((node) => node.getAttribute("aria-label")),
+  );
+  expect(names.length).toBeGreaterThan(0);
+  expect(new Set(names).size, "the filter controls share an accessible name").toBe(names.length);
+  await closeOverlay(page);
+
+  const credential = await post(page.request, "/api/v1/credentials", {
+    headers,
+    data: {
+      name: `A11y vault ${Date.now().toString(36)}`,
+      kind: "vault",
+      secret: { password: "a11y-vault-pass", vault_id: "a11y" },
+    },
+  });
+  expect(credential.status()).toBe(201);
+  const vault = await credential.json();
+  await page.goto(`/#/credentials?edit=${vault.id}`);
+  await expect(page.locator("#credential-dialog")).toBeVisible();
+  await expectFormRules(page, "credential");
+  await closeOverlay(page);
+
+  await page.goto("/#/schedules?new=1");
+  const schedule = page.locator("#schedule-form");
+  await expect(schedule.getByRole("heading", { name: "New schedule" })).toBeVisible();
+  await schedule.locator('select[name="frequency"]').selectOption("weekly");
+  await expect(schedule.locator('input[name="weekday"]').first()).toBeVisible();
+  await expectFormRules(page, "schedule");
+  await closeOverlay(page);
+
+  await page.goto("/#/hooks?new=1");
+  await expect(page.locator("#hook-dialog")).toBeVisible();
+  await expectFormRules(page, "webhook");
+  await expectFormRules(page, "hooks search", "#hook-search");
+  await closeOverlay(page);
+
+  const suffix = Date.now().toString(36);
+  const member = await post(page.request, "/api/v1/users", {
+    data: {
+      username: `a11y-user-${suffix}`,
+      display_name: `A11y User ${suffix}`,
+      password: "a11y-user-pass",
+      is_admin: false,
+    },
+  });
+  expect(member.status()).toBe(201);
+  const user = await member.json();
+  const added = await post(page.request, `/api/v1/teams/${headers["X-Team-Id"]}/members`, {
+    headers,
+    data: { username: user.username, role: "viewer" },
+  });
+  expect(added.status()).toBe(201);
+
+  await page.goto(`/#/users?edit=${user.id}`);
+  await expect(page.locator("#user-dialog")).toBeVisible();
+  await expectFormRules(page, "user account");
+  await closeOverlay(page);
+  await page.goto(`/#/users?edit=${user.id}&tab=memberships`);
+  await expect(page.locator("#user-dialog [data-role]")).toBeVisible();
+  await expectFormRules(page, "user memberships");
+  await closeOverlay(page);
+});
+
+test("a new account token is announced and moves focus to Copy", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/#/account");
+  const form = page.locator("#token-form");
+  await form.locator('input[name="name"]').fill(`Focus token ${Date.now().toString(36)}`);
+  await form.getByRole("button", { name: "Create token", exact: true }).click();
+
+  const banner = page.locator('.banner[role="status"]');
+  await expect(banner).toBeVisible();
+  await expect(banner.locator("code")).not.toHaveText("");
+  await expect(banner.locator("[data-copy]")).toBeFocused();
+});
+
+test("a failed template save focuses the first invalid field", async ({ page }) => {
+  await signIn(page);
+  const headers = await teamHeaders(page);
+  const created = await post(page.request, "/api/v1/templates", {
+    headers,
+    data: {
+      name: `A11y template ${Date.now().toString(36)}`,
+      tool: "shell",
+      spec: { script: "#!/bin/sh\ntrue\n" },
+    },
+  });
+  expect(created.status()).toBe(201);
+  const template = await created.json();
+
+  await page.goto(`/#/templates?edit=${template.id}&tab=variables`);
+  const dialog = page.locator("#template-dialog");
+  const variables = dialog.locator('textarea[name="extra_vars"]');
+  await expect(variables).toBeVisible();
+  await variables.fill("{");
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(dialog.getByRole("tab", { name: /Variables/ })).toHaveAttribute("aria-selected", "true");
+  await expect(variables).toBeFocused();
+});
+
+test("the backup page and a service-account dialog fit a 320 px viewport", async ({ page }) => {
+  test.setTimeout(90000);
+  await signIn(page);
+  const headers = await teamHeaders(page);
+  const created = await post(page.request, "/api/v1/service-accounts", {
+    headers,
+    data: {
+      username: `viewport-bot-${Date.now().toString(36)}`,
+      display_name: "Viewport bot",
+      teams: [{ team_id: headers["X-Team-Id"], role: "operator" }],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const account = await created.json();
+
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/#/backup");
+  await expect(page.getByRole("heading", { level: 1, name: "Backup" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth), "backup overflows").toBeLessThanOrEqual(320);
+
+  await page.goto(`/#/service-accounts?edit=${account.id}&tab=tokens`);
+  await expect(page.getByRole("dialog").getByRole("heading", { name: "Viewport bot" })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth), "service account overflows").toBeLessThanOrEqual(320);
 });
