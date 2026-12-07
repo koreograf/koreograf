@@ -71,10 +71,6 @@ impl Capture {
     /// One accepted line, or `None` when it is not a bounded JSON UI object.
     /// A recognised line always keeps its human text, even after the
     /// structured budget is spent, so the raw log stays complete.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "event parser; split in a follow-up (#885)"
-    )]
     pub(crate) fn accept(&mut self, raw: &str) -> Option<Parsed> {
         if raw.len() > MAX_LINE_BYTES {
             return None;
@@ -88,114 +84,21 @@ impl Capture {
         let mut human = Vec::new();
         match kind {
             "planned_change" => {
-                let change = input.get("change")?.as_object()?;
-                let action = action_field(change)?;
-                let resource = change.get("resource")?.as_object()?;
-                let addr = text_field(resource, "addr", &self.scrub)?;
-                out.insert("action".into(), Value::String(action.into()));
-                out.insert("addr".into(), Value::String(addr.clone()));
-                push_human(
-                    &mut human,
-                    message.unwrap_or_else(|| format!("Plan: {action} {addr}")),
-                );
+                accept_planned_change(input, &self.scrub, message, &mut out, &mut human)?;
             }
             "change_summary" => {
-                let changes = input.get("changes")?.as_object()?;
-                let operation = match changes.get("operation").and_then(Value::as_str) {
-                    Some("apply") => "apply",
-                    _ => "plan",
-                };
-                let add = count_field(changes, "add");
-                let change = count_field(changes, "change");
-                let remove = count_field(changes, "remove");
-                let import = count_field(changes, "import");
-                out.insert("operation".into(), Value::String(operation.into()));
-                out.insert("add".into(), Value::Number(add.into()));
-                out.insert("change".into(), Value::Number(change.into()));
-                out.insert("remove".into(), Value::Number(remove.into()));
-                out.insert("import".into(), Value::Number(import.into()));
-                push_human(
-                    &mut human,
-                    message.unwrap_or_else(|| {
-                        format!(
-                            "{}: {add} to add, {change} to change, {remove} to destroy.",
-                            title_case(operation)
-                        )
-                    }),
-                );
+                accept_change_summary(input, message, &mut out, &mut human)?;
             }
             "apply_start" | "apply_progress" | "apply_complete" | "apply_errored" => {
-                let hook = input.get("hook")?.as_object()?;
-                let action = action_field(hook)?;
-                let resource = hook.get("resource")?.as_object()?;
-                let addr = text_field(resource, "addr", &self.scrub)?;
-                out.insert("action".into(), Value::String(action.into()));
-                out.insert("addr".into(), Value::String(addr.clone()));
-                if let Some(elapsed) = input.get("elapsed_seconds").and_then(Value::as_f64) {
-                    if let Some(number) = serde_json::Number::from_f64(elapsed) {
-                        if elapsed >= 0.0 {
-                            out.insert("elapsed_seconds".into(), Value::Number(number));
-                        }
-                    }
-                }
-                let fallback = match kind {
-                    "apply_start" => format!("Apply: {action} {addr}"),
-                    "apply_progress" => format!("Applying: {action} {addr}"),
-                    "apply_complete" => format!("Applied: {action} {addr}"),
-                    _ => format!("Apply failed: {action} {addr}"),
-                };
-                push_human(&mut human, message.unwrap_or(fallback));
+                accept_apply(kind, input, &self.scrub, message, &mut out, &mut human)?;
             }
             "diagnostic" => {
-                let diagnostic = input.get("diagnostic")?.as_object()?;
-                let severity = match diagnostic.get("severity").and_then(Value::as_str) {
-                    Some("warning") => "warning",
-                    _ => "error",
-                };
-                let summary = text_field(diagnostic, "summary", &self.scrub)?;
-                out.insert("severity".into(), Value::String(severity.into()));
-                out.insert("summary".into(), Value::String(summary.clone()));
-                if let Some(detail) = text_field(diagnostic, "detail", &self.scrub) {
-                    out.insert("detail".into(), Value::String(detail));
-                }
-                push_human(
-                    &mut human,
-                    message.unwrap_or_else(|| format!("{}: {summary}", title_case(severity))),
-                );
+                accept_diagnostic(input, &self.scrub, message, &mut out, &mut human)?;
             }
             "outputs" => {
-                let outputs = input.get("outputs")?.as_object()?;
-                let mut clean = Map::new();
-                for (name, output) in outputs {
-                    let Some(output) = output.as_object() else {
-                        continue;
-                    };
-                    let name = single_line(name);
-                    if name.is_empty() {
-                        continue;
-                    }
-                    let sensitive = output.get("sensitive").and_then(Value::as_bool) == Some(true);
-                    let mut entry = Map::new();
-                    entry.insert("sensitive".into(), Value::Bool(sensitive));
-                    if sensitive {
-                        push_human(&mut human, format!("Output {name}: (sensitive value)"));
-                    } else {
-                        let value = output
-                            .get("value")
-                            .map(|value| scrub_text(&value_text(value), &self.scrub))
-                            .unwrap_or_default();
-                        let value = single_line(&value);
-                        entry.insert("value".into(), Value::String(value.clone()));
-                        push_human(&mut human, format!("Output {name}: {value}"));
-                    }
-                    clean.insert(name, Value::Object(entry));
-                }
-                out.insert("outputs".into(), Value::Object(clean));
+                accept_outputs(input, &self.scrub, &mut out, &mut human)?;
             }
             _ => {
-                // A UI event without a structured model still has useful
-                // human text. Keeping only `@message` keeps the log free of
-                // raw JSON objects.
                 if let Some(message) = message {
                     push_human(&mut human, message);
                 }
@@ -245,6 +148,150 @@ impl Capture {
         self.summary_bytes = self.summary_bytes.saturating_add(line.len());
         Some(line)
     }
+}
+
+fn accept_planned_change(
+    input: &Map<String, Value>,
+    scrub: &[String],
+    message: Option<String>,
+    out: &mut Map<String, Value>,
+    human: &mut Vec<String>,
+) -> Option<()> {
+    let change = input.get("change")?.as_object()?;
+    let action = action_field(change)?;
+    let resource = change.get("resource")?.as_object()?;
+    let addr = text_field(resource, "addr", scrub)?;
+    out.insert("action".into(), Value::String(action.into()));
+    out.insert("addr".into(), Value::String(addr.clone()));
+    push_human(
+        human,
+        message.unwrap_or_else(|| format!("Plan: {action} {addr}")),
+    );
+    Some(())
+}
+
+fn accept_change_summary(
+    input: &Map<String, Value>,
+    message: Option<String>,
+    out: &mut Map<String, Value>,
+    human: &mut Vec<String>,
+) -> Option<()> {
+    let changes = input.get("changes")?.as_object()?;
+    let operation = match changes.get("operation").and_then(Value::as_str) {
+        Some("apply") => "apply",
+        _ => "plan",
+    };
+    let add = count_field(changes, "add");
+    let change = count_field(changes, "change");
+    let remove = count_field(changes, "remove");
+    let import = count_field(changes, "import");
+    out.insert("operation".into(), Value::String(operation.into()));
+    out.insert("add".into(), Value::Number(add.into()));
+    out.insert("change".into(), Value::Number(change.into()));
+    out.insert("remove".into(), Value::Number(remove.into()));
+    out.insert("import".into(), Value::Number(import.into()));
+    push_human(
+        human,
+        message.unwrap_or_else(|| {
+            format!(
+                "{}: {add} to add, {change} to change, {remove} to destroy.",
+                title_case(operation)
+            )
+        }),
+    );
+    Some(())
+}
+
+fn accept_apply(
+    kind: &str,
+    input: &Map<String, Value>,
+    scrub: &[String],
+    message: Option<String>,
+    out: &mut Map<String, Value>,
+    human: &mut Vec<String>,
+) -> Option<()> {
+    let hook = input.get("hook")?.as_object()?;
+    let action = action_field(hook)?;
+    let resource = hook.get("resource")?.as_object()?;
+    let addr = text_field(resource, "addr", scrub)?;
+    out.insert("action".into(), Value::String(action.into()));
+    out.insert("addr".into(), Value::String(addr.clone()));
+    if let Some(elapsed) = input.get("elapsed_seconds").and_then(Value::as_f64) {
+        if let Some(number) = serde_json::Number::from_f64(elapsed) {
+            if elapsed >= 0.0 {
+                out.insert("elapsed_seconds".into(), Value::Number(number));
+            }
+        }
+    }
+    let fallback = match kind {
+        "apply_start" => format!("Apply: {action} {addr}"),
+        "apply_progress" => format!("Applying: {action} {addr}"),
+        "apply_complete" => format!("Applied: {action} {addr}"),
+        _ => format!("Apply failed: {action} {addr}"),
+    };
+    push_human(human, message.unwrap_or(fallback));
+    Some(())
+}
+
+fn accept_diagnostic(
+    input: &Map<String, Value>,
+    scrub: &[String],
+    message: Option<String>,
+    out: &mut Map<String, Value>,
+    human: &mut Vec<String>,
+) -> Option<()> {
+    let diagnostic = input.get("diagnostic")?.as_object()?;
+    let severity = match diagnostic.get("severity").and_then(Value::as_str) {
+        Some("warning") => "warning",
+        _ => "error",
+    };
+    let summary = text_field(diagnostic, "summary", scrub)?;
+    out.insert("severity".into(), Value::String(severity.into()));
+    out.insert("summary".into(), Value::String(summary.clone()));
+    if let Some(detail) = text_field(diagnostic, "detail", scrub) {
+        out.insert("detail".into(), Value::String(detail));
+    }
+    push_human(
+        human,
+        message.unwrap_or_else(|| format!("{}: {summary}", title_case(severity))),
+    );
+    Some(())
+}
+
+fn accept_outputs(
+    input: &Map<String, Value>,
+    scrub: &[String],
+    out: &mut Map<String, Value>,
+    human: &mut Vec<String>,
+) -> Option<()> {
+    let outputs = input.get("outputs")?.as_object()?;
+    let mut clean = Map::new();
+    for (name, output) in outputs {
+        let Some(output) = output.as_object() else {
+            continue;
+        };
+        let name = single_line(name);
+        if name.is_empty() {
+            continue;
+        }
+        let sensitive = output.get("sensitive").and_then(Value::as_bool) == Some(true);
+        let mut entry = Map::new();
+        entry.insert("sensitive".into(), Value::Bool(sensitive));
+        if sensitive {
+            push_human(human, format!("Output {name}: (sensitive value)"));
+        } else {
+            let value = output
+                .get("value")
+                .map(|value| scrub_text(&value_text(value), scrub))
+                .unwrap_or_default();
+            let value = single_line(&value);
+            entry.insert("value".into(), Value::String(value.clone()));
+            push_human(human, format!("Output {name}: {value}"));
+        }
+        clean.insert(name, Value::Object(entry));
+    }
+    out.insert("outputs".into(), Value::Object(clean));
+    Some(())
 }
 
 fn action_field(input: &Map<String, Value>) -> Option<&'static str> {

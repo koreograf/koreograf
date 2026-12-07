@@ -13,7 +13,7 @@ use crate::cacheinfo::dir_size;
 use crate::config::{LocalJobs, RunnerMode};
 use crate::db::{self, Environment, Project, Template};
 use crate::features::jobs::output::OutputQueue;
-use crate::features::operations::{job_labels, log_cache, JobMeta, ProxySettings};
+use crate::features::operations::{job_labels, log_cache, Effective, JobMeta, ProxySettings};
 use crate::tofu_events;
 use crate::Shared;
 
@@ -1064,331 +1064,476 @@ pub async fn execute(state: Shared, job_id: String) {
     forget_run(&state, &job_id);
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "runner step; split in a follow-up (#885)"
-)]
 async fn prepare_and_run(state: &Shared, job_id: &str) -> Result<(), RunnerError> {
-    let (job, template) = job_and_template(state, job_id)?;
-    let original = template.clone();
-    let mut template = with_saved_parameters(template, &job);
-    if !known_tool(&template.tool) {
-        return Err(RunnerError::spec(format!(
-            "Unknown tool {}.",
-            template.tool
-        )));
-    }
-    check_relative(&template.entrypoint)?;
+    let mut run = JobRun::new(state, job_id).await?;
+    let _scrub = SecretScrub {
+        work: run.work.clone(),
+    };
+    run.prepare_inputs().await?;
+    run.build_env().await?;
+    let exit = run.execute().await?;
+    run.report(exit)
+}
 
-    let settings = crate::features::operations::load(state)
-        .map_err(|err| RunnerError::internal(err.to_string()))?;
-    if settings.runner == RunnerMode::Auto {
-        let preflight = crate::preflight::check(settings.runner, state.cfg.container_image).await;
-        if state.cfg.container_image && !preflight.runtime.responding {
-            return Err(RunnerError::runtime(CONTAINER_SOCKET_MISSING));
+struct JobRun<'a> {
+    state: &'a Shared,
+    job_id: &'a str,
+    job: db::Job,
+    template: Template,
+    original: Template,
+    settings: Effective,
+    work: PathBuf,
+    stage: PathBuf,
+    cache: PathBuf,
+    project: Option<Project>,
+    project_credential: Option<Value>,
+    spec: Value,
+    entrypoint: String,
+    inventory_rel: String,
+    structured: bool,
+    tofu_scrub: Option<Vec<String>>,
+    extra: Value,
+    container_mode: Option<(String, Environment)>,
+    env: Vec<(String, String)>,
+    fact_cache: Option<(PathBuf, String)>,
+    tofu_state: Option<PathBuf>,
+    cache_before: u64,
+}
+
+impl<'a> JobRun<'a> {
+    async fn new(state: &'a Shared, job_id: &'a str) -> Result<Self, RunnerError> {
+        let (job, template) = job_and_template(state, job_id)?;
+        let original = template.clone();
+        let mut template = with_saved_parameters(template, &job);
+        if !known_tool(&template.tool) {
+            return Err(RunnerError::spec(format!(
+                "Unknown tool {}.",
+                template.tool
+            )));
         }
-        if let Some(problem) = preflight.job_problem(&template.tool) {
-            return Err(RunnerError::runtime(problem));
+        check_relative(&template.entrypoint)?;
+        let settings = crate::features::operations::load(state)
+            .map_err(|err| RunnerError::internal(err.to_string()))?;
+        if settings.runner == RunnerMode::Auto {
+            let preflight =
+                crate::preflight::check(settings.runner, state.cfg.container_image).await;
+            if state.cfg.container_image && !preflight.runtime.responding {
+                return Err(RunnerError::runtime(CONTAINER_SOCKET_MISSING));
+            }
+            if let Some(problem) = preflight.job_problem(&template.tool) {
+                return Err(RunnerError::runtime(problem));
+            }
         }
-    }
-    let local_tool = local_tool_available(state, &template.tool);
-    let can_run = controller_can_run(settings.runner, state.cfg.container_image, local_tool);
-    let default = settings.default_environment(&template.tool);
-    ensure_default_environment(&mut template, can_run, default)?;
-
-    let (work, stage, cache) = prepare_workspace(state, job_id, &job.team_id)?;
-    let _scrub = SecretScrub { work: work.clone() };
-
-    if settings.proxy.explicit && settings.proxy.is_set() {
-        log(
+        let local_tool = local_tool_available(state, &template.tool);
+        let can_run = controller_can_run(settings.runner, state.cfg.container_image, local_tool);
+        let default = settings.default_environment(&template.tool);
+        ensure_default_environment(&mut template, can_run, default)?;
+        let (work, stage, cache) = prepare_workspace(state, job_id, &job.team_id)?;
+        Ok(Self {
             state,
             job_id,
-            "system",
-            &format!("HTTP proxy {}.", settings.proxy.url),
-        );
-    } else if !settings.proxy.explicit && !settings.proxy.job_pairs().is_empty() {
-        log(state, job_id, "system", "HTTP proxy from the environment.");
+            job,
+            template,
+            original,
+            settings,
+            work,
+            stage,
+            cache,
+            project: None,
+            project_credential: None,
+            spec: Value::Null,
+            entrypoint: String::new(),
+            inventory_rel: String::new(),
+            structured: false,
+            tofu_scrub: None,
+            extra: Value::Null,
+            container_mode: None,
+            env: Vec::new(),
+            fact_cache: None,
+            tofu_state: None,
+            cache_before: 0,
+        })
     }
-    let (project, project_credential) =
-        materialize_job_project(state, job_id, &template, &settings.proxy, &stage).await?;
 
-    let spec: Value = serde_json::from_str(&template.spec).unwrap_or(Value::Null);
-    let entrypoint = prepare_entrypoint(&template, &spec, &stage)?;
-
-    let inventory_rel = write_job_inventory(state, &template, &work)?;
-    fs::write(work.join("wrapper.sh"), WRAPPER)
-        .map_err(|e| RunnerError::filesystem(e.to_string()))?;
-    let structured = ansible_events::captures(&template.tool);
-    if structured {
-        ansible_events::install(&work).map_err(|e| RunnerError::filesystem(e.to_string()))?;
-        let _ = fs::remove_file(work.join(ansible_events::FILE));
-    }
-    let tofu_scrub = tofu_events::captures(&template.tool)
-        .then(|| tofu_events::scrub_paths(&work, &state.cfg.data_dir));
-
-    let saved = db::json_object(&job.parameters)
-        .get("tool")
-        .and_then(Value::as_str)
-        .is_some();
-    let mut extra = if saved {
-        db::json_object(&template.extra_vars)
-    } else {
-        merge_vars(
-            &db::json_object(&template.extra_vars),
-            &db::json_object(&job.extra_vars),
+    async fn prepare_inputs(&mut self) -> Result<(), RunnerError> {
+        if self.settings.proxy.explicit && self.settings.proxy.is_set() {
+            log(
+                self.state,
+                self.job_id,
+                "system",
+                &format!("HTTP proxy {}.", self.settings.proxy.url),
+            );
+        } else if !self.settings.proxy.explicit && !self.settings.proxy.job_pairs().is_empty() {
+            log(
+                self.state,
+                self.job_id,
+                "system",
+                "HTTP proxy from the environment.",
+            );
+        }
+        let (project, project_credential) = materialize_job_project(
+            self.state,
+            self.job_id,
+            &self.template,
+            &self.settings.proxy,
+            &self.stage,
         )
-    };
-    let container_mode =
-        resolve_container_mode(state, job_id, settings.runner, &template, &job.launched_by).await?;
+        .await?;
+        self.project = project;
+        self.project_credential = project_credential;
+        self.spec = serde_json::from_str(&self.template.spec).unwrap_or(Value::Null);
+        self.entrypoint = prepare_entrypoint(&self.template, &self.spec, &self.stage)?;
+        self.inventory_rel = write_job_inventory(self.state, &self.template, &self.work)?;
+        fs::write(self.work.join("wrapper.sh"), WRAPPER)
+            .map_err(|e| RunnerError::filesystem(e.to_string()))?;
+        self.structured = ansible_events::captures(&self.template.tool);
+        if self.structured {
+            ansible_events::install(&self.work)
+                .map_err(|e| RunnerError::filesystem(e.to_string()))?;
+            let _ = fs::remove_file(self.work.join(ansible_events::FILE));
+        }
+        if tofu_events::captures(&self.template.tool) {
+            self.tofu_scrub = Some(tofu_events::scrub_paths(
+                &self.work,
+                &self.state.cfg.data_dir,
+            ));
+        }
+        Ok(())
+    }
 
-    let view_work = if container_mode.is_some() {
-        "/runner/work".to_string()
-    } else {
-        work.display().to_string()
-    };
-    if let Value::Object(map) = &mut extra {
-        map.insert("koreograf_work".into(), Value::String(view_work.clone()));
+    async fn build_env(&mut self) -> Result<(), RunnerError> {
+        self.extra = saved_extra_vars(&self.job, &self.template);
+        self.container_mode = resolve_container_mode(
+            self.state,
+            self.job_id,
+            self.settings.runner,
+            &self.template,
+            &self.job.launched_by,
+        )
+        .await?;
+        let container = self.container_mode.is_some();
+        let view_work = if container {
+            "/runner/work".to_string()
+        } else {
+            self.work.display().to_string()
+        };
+        if let Value::Object(map) = &mut self.extra {
+            map.insert("koreograf_work".into(), Value::String(view_work));
+        }
+        let extra_file = write_extra_file(&self.work, &self.template.tool, &self.extra)?;
+        let mut env = Vec::new();
+        export_plain_vars(&self.extra, &mut env);
+        env.extend(base_env(container, &self.work));
+        self.append_tool_env(&mut env, &extra_file)?;
+        self.append_cache_env(&mut env, container)?;
+        let credential_ids = saved_credential_ids(&self.job, &self.template);
+        apply_credentials(
+            self.state,
+            &self.template,
+            &credential_ids,
+            &self.work,
+            container,
+            &mut env,
+        )?;
+        self.append_secret_env(&mut env, container)?;
+        self.env = env;
+        Ok(())
     }
-    let extra_file = write_extra_file(&work, &template.tool, &extra)?;
 
-    let mut env = Vec::new();
-    export_plain_vars(&extra, &mut env);
-    env.extend(base_env(container_mode.is_some(), &work));
-    env.push(("KOREOGRAF_TOOL".into(), template.tool.clone()));
-    env.push(("KOREOGRAF_ENTRYPOINT".into(), entrypoint.clone()));
-    if template.tool == "ansible" {
-        let flags = if spec.is_object() {
-            ansible_env(&spec)?
-        } else {
-            Vec::new()
-        };
-        env.extend(flags);
-    }
-    env.push((
-        "KOREOGRAF_ACTION".into(),
-        spec.get("action")
-            .and_then(Value::as_str)
-            .unwrap_or("plan")
-            .to_string(),
-    ));
-    push_paths(
-        &mut env,
-        container_mode.is_some(),
-        &work,
-        &stage,
-        &cache,
-        &inventory_rel,
-        &extra_file,
-    );
-    let fact_cache = fact_cache_target(&template, &cache, container_mode.is_some())?;
-    if let Some((dir, visible)) = &fact_cache {
-        fs::create_dir_all(dir).map_err(|e| RunnerError::filesystem(e.to_string()))?;
-        if let Some(parent) = dir.parent() {
-            set_private(parent)?;
+    fn append_tool_env(
+        &self,
+        env: &mut Vec<(String, String)>,
+        extra_file: &str,
+    ) -> Result<(), RunnerError> {
+        env.push(("KOREOGRAF_TOOL".into(), self.template.tool.clone()));
+        env.push(("KOREOGRAF_ENTRYPOINT".into(), self.entrypoint.clone()));
+        if self.template.tool == "ansible" {
+            let flags = if self.spec.is_object() {
+                ansible_env(&self.spec)?
+            } else {
+                Vec::new()
+            };
+            env.extend(flags);
         }
-        set_private(dir)?;
-        env.push(("KOREOGRAF_FACT_CACHE".into(), visible.clone()));
+        env.push((
+            "KOREOGRAF_ACTION".into(),
+            self.spec
+                .get("action")
+                .and_then(Value::as_str)
+                .unwrap_or("plan")
+                .to_string(),
+        ));
+        push_paths(
+            env,
+            self.container_mode.is_some(),
+            &self.work,
+            &self.stage,
+            &self.cache,
+            &self.inventory_rel,
+            extra_file,
+        );
+        Ok(())
     }
-    let tofu_state = if template.tool == "opentofu" {
-        let state = tofu_state_dir(&cache, &template.id)?;
-        fs::create_dir_all(&state).map_err(|e| RunnerError::filesystem(e.to_string()))?;
-        if let Some(parent) = state.parent() {
-            set_private(parent)?;
+
+    fn append_cache_env(
+        &mut self,
+        env: &mut Vec<(String, String)>,
+        container: bool,
+    ) -> Result<(), RunnerError> {
+        self.fact_cache = fact_cache_target(&self.template, &self.cache, container)?;
+        if let Some((dir, visible)) = &self.fact_cache {
+            fs::create_dir_all(dir).map_err(|e| RunnerError::filesystem(e.to_string()))?;
+            if let Some(parent) = dir.parent() {
+                set_private(parent)?;
+            }
+            set_private(dir)?;
+            env.push(("KOREOGRAF_FACT_CACHE".into(), visible.clone()));
         }
-        set_private(&state)?;
-        let visible = if container_mode.is_some() {
-            format!("/cache/tofu-state/{}", template.id)
-        } else {
-            state.display().to_string()
-        };
-        env.push(("KOREOGRAF_TOFU_STATE".into(), visible));
-        Some(state)
-    } else {
-        None
-    };
-    let credential_ids = saved_credential_ids(&job, &template);
-    apply_credentials(
-        state,
-        &template,
-        &credential_ids,
-        &work,
-        container_mode.is_some(),
-        &mut env,
-    )?;
-    if template.tool == "ansible" {
-        if let (Some(project), Some(secret)) = (&project, project_credential.as_ref()) {
-            galaxy_credential_env(
-                secret,
-                &project.source,
-                container_mode.is_some(),
-                &work,
-                &mut env,
-            )?;
+        if self.template.tool == "opentofu" {
+            let state = tofu_state_dir(&self.cache, &self.template.id)?;
+            fs::create_dir_all(&state).map_err(|e| RunnerError::filesystem(e.to_string()))?;
+            if let Some(parent) = state.parent() {
+                set_private(parent)?;
+            }
+            set_private(&state)?;
+            let visible = if container {
+                format!("/cache/tofu-state/{}", self.template.id)
+            } else {
+                state.display().to_string()
+            };
+            env.push(("KOREOGRAF_TOFU_STATE".into(), visible));
+            self.tofu_state = Some(state);
         }
+        Ok(())
     }
-    apply_proxy_env(&mut env, &settings.proxy);
-    if container_mode.is_some() {
+
+    fn append_secret_env(
+        &self,
+        env: &mut Vec<(String, String)>,
+        container: bool,
+    ) -> Result<(), RunnerError> {
+        if self.template.tool == "ansible" {
+            if let (Some(project), Some(secret)) = (&self.project, self.project_credential.as_ref())
+            {
+                galaxy_credential_env(secret, &project.source, container, &self.work, env)?;
+            }
+        }
+        apply_proxy_env(env, &self.settings.proxy);
+        if container {
+            self.append_ca_env(env);
+        }
+        Ok(())
+    }
+
+    fn append_ca_env(&self, env: &mut Vec<(String, String)>) {
         match crate::tls::controller_trust_pem() {
-            Ok(Some(pem)) => match write_job_ca_bundle(&work, &pem) {
+            Ok(Some(pem)) => match write_job_ca_bundle(&self.work, &pem) {
                 Ok(()) => {
                     env.extend(job_ca_env("/runner/work/ca-bundle.pem"));
                     log(
-                        state,
-                        job_id,
+                        self.state,
+                        self.job_id,
                         "system",
                         "The job container uses the controller CA bundle.",
                     );
                 }
                 Err(err) => log(
-                    state,
-                    job_id,
+                    self.state,
+                    self.job_id,
                     "system",
                     &format!("The controller CA bundle was not given to the job ({err})."),
                 ),
             },
             Ok(None) => {}
             Err(err) => log(
-                state,
-                job_id,
+                self.state,
+                self.job_id,
                 "system",
                 &format!("The controller CA bundle was not given to the job ({err})."),
             ),
         }
     }
 
-    if canceled(state, job_id) {
-        return Err(RunnerError::Cancelled);
-    }
-
-    state.metrics.begin(&JobMeta {
-        job_id,
-        team_id: &job.team_id,
-        tool: &template.tool,
-        playbook: &entrypoint,
-        template: &template.name,
-    });
-    log_cache(&state.cfg.data_dir, job_id, &job.team_id);
-
-    let cache_before = dir_size(&cache);
-    log(
-        state,
-        job_id,
-        "system",
-        &format!(
-            "Tool {} · cache before {} bytes",
-            template.tool, cache_before
-        ),
-    );
-
-    let tail = structured.then(|| {
-        ansible_events::Tailer::start(
-            (*state).clone(),
-            job_id.to_string(),
-            work.clone(),
-            state.cfg.data_dir.clone(),
-        )
-    });
-    let outcome: Result<i32, RunnerError> = async {
-        if let Some((bin, environment)) = container_mode {
-            run_container(
-                state,
-                job_id,
-                ContainerRun {
-                    bin: &bin,
-                    environment: &environment,
-                    work: &work,
-                    stage: &stage,
-                    cache: &cache,
-                    env: &env,
-                    timeout_secs: settings.job_timeout_secs,
-                    output_lines: settings.job_output_lines,
-                    tofu_state: tofu_state.as_deref(),
-                    fact_cache: fact_cache
-                        .as_ref()
-                        .map(|(dir, guest)| (dir.as_path(), guest.as_str())),
-                    template_id: &template.id,
-                    tofu_scrub: tofu_scrub.clone(),
-                },
-            )
-            .await
-        } else {
-            if !local_run_allowed(state, &job, &template, &original)? {
-                return Err(RunnerError::spec(
-                    "Local runs are limited to administrators.",
-                ));
-            }
-            log(state, job_id, "system", "Local run on the controller.");
-            let mut cmd = Command::new("sh");
-            cmd.env_clear()
-                .arg(work.join("wrapper.sh"))
-                .current_dir(&work)
-                .envs(env)
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .kill_on_drop(true);
-            cmd.process_group(0);
-            let child = cmd
-                .spawn()
-                .map_err(|e| RunnerError::runtime(format!("Start failed: {e}")))?;
-            let pid = child.id().unwrap_or(0);
-            let proc = RunningProc {
-                pid,
-                container: None,
-                bin: None,
-            };
-            remember(state, job_id, proc.clone());
-            // The job log keeps this pid. The cancel test reads the group from it.
-            log(state, job_id, "system", &format!("Process group {pid}."));
-            if canceled(state, job_id) {
-                signal_stop(state, job_id, proc);
-            }
-            wait_child(
-                state,
-                job_id,
-                child,
-                settings.job_timeout_secs,
-                settings.job_output_lines,
-                tofu_scrub.clone(),
-            )
-            .await
+    async fn execute(&mut self) -> Result<i32, RunnerError> {
+        if canceled(self.state, self.job_id) {
+            return Err(RunnerError::Cancelled);
         }
-    }
-    .await;
-    if let Some(tail) = tail {
-        tail.finish().await;
-    }
-    let exit = outcome?;
-
-    if canceled(state, job_id) {
-        return Err(RunnerError::Cancelled);
-    }
-    log(state, job_id, "system", &format!("Exit code: {exit}"));
-    let cache_after = dir_size(&cache);
-    log(
-        state,
-        job_id,
-        "system",
-        &format!("Cache afterwards {cache_after} bytes (before {cache_before})."),
-    );
-    if cache_after == cache_before && cache_before > 0 {
-        log(state, job_id, "system", "Cache reused, no new growth.");
-    } else if cache_after > cache_before {
+        self.state.metrics.begin(&JobMeta {
+            job_id: self.job_id,
+            team_id: &self.job.team_id,
+            tool: &self.template.tool,
+            playbook: &self.entrypoint,
+            template: &self.template.name,
+        });
+        log_cache(&self.state.cfg.data_dir, self.job_id, &self.job.team_id);
+        self.cache_before = dir_size(&self.cache);
         log(
-            state,
-            job_id,
+            self.state,
+            self.job_id,
             "system",
-            "Cache grew. The next run uses these artifacts.",
+            &format!(
+                "Tool {} · cache before {} bytes",
+                self.template.tool, self.cache_before
+            ),
         );
+        let tail = self.structured.then(|| {
+            ansible_events::Tailer::start(
+                (*self.state).clone(),
+                self.job_id.to_string(),
+                self.work.clone(),
+                self.state.cfg.data_dir.clone(),
+            )
+        });
+        let outcome = match &self.container_mode {
+            Some((bin, environment)) => self.run_container(bin, environment).await,
+            None => self.run_local().await,
+        };
+        if let Some(tail) = tail {
+            tail.finish().await;
+        }
+        outcome
     }
-    if exit == 0
-        && template.tool == "ansible"
-        && tag_filter_is_set(&spec)
-        && state.metrics.tag_filter_matched_nothing(job_id)
-    {
-        log(state, job_id, "system", TAG_FILTER_WARNING);
+
+    async fn run_container(
+        &self,
+        bin: &str,
+        environment: &Environment,
+    ) -> Result<i32, RunnerError> {
+        run_container(
+            self.state,
+            self.job_id,
+            ContainerRun {
+                bin,
+                environment,
+                work: &self.work,
+                stage: &self.stage,
+                cache: &self.cache,
+                env: &self.env,
+                timeout_secs: self.settings.job_timeout_secs,
+                output_lines: self.settings.job_output_lines,
+                tofu_state: self.tofu_state.as_deref(),
+                fact_cache: self
+                    .fact_cache
+                    .as_ref()
+                    .map(|(dir, guest)| (dir.as_path(), guest.as_str())),
+                template_id: &self.template.id,
+                tofu_scrub: self.tofu_scrub.clone(),
+            },
+        )
+        .await
     }
-    finish(state, job_id, exit == 0);
-    Ok(())
+
+    async fn run_local(&self) -> Result<i32, RunnerError> {
+        if !local_run_allowed(self.state, &self.job, &self.template, &self.original)? {
+            return Err(RunnerError::spec(
+                "Local runs are limited to administrators.",
+            ));
+        }
+        log(
+            self.state,
+            self.job_id,
+            "system",
+            "Local run on the controller.",
+        );
+        let mut cmd = Command::new("sh");
+        cmd.env_clear()
+            .arg(self.work.join("wrapper.sh"))
+            .current_dir(&self.work)
+            .envs(self.env.iter().cloned())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        cmd.process_group(0);
+        let child = cmd
+            .spawn()
+            .map_err(|e| RunnerError::runtime(format!("Start failed: {e}")))?;
+        let pid = child.id().unwrap_or(0);
+        let proc = RunningProc {
+            pid,
+            container: None,
+            bin: None,
+        };
+        remember(self.state, self.job_id, proc.clone());
+        log(
+            self.state,
+            self.job_id,
+            "system",
+            &format!("Process group {pid}."),
+        );
+        if canceled(self.state, self.job_id) {
+            signal_stop(self.state, self.job_id, proc);
+        }
+        wait_child(
+            self.state,
+            self.job_id,
+            child,
+            self.settings.job_timeout_secs,
+            self.settings.job_output_lines,
+            self.tofu_scrub.clone(),
+        )
+        .await
+    }
+
+    fn report(&self, exit: i32) -> Result<(), RunnerError> {
+        if canceled(self.state, self.job_id) {
+            return Err(RunnerError::Cancelled);
+        }
+        log(
+            self.state,
+            self.job_id,
+            "system",
+            &format!("Exit code: {exit}"),
+        );
+        let cache_after = dir_size(&self.cache);
+        log(
+            self.state,
+            self.job_id,
+            "system",
+            &format!(
+                "Cache afterwards {cache_after} bytes (before {}).",
+                self.cache_before
+            ),
+        );
+        if cache_after == self.cache_before && self.cache_before > 0 {
+            log(
+                self.state,
+                self.job_id,
+                "system",
+                "Cache reused, no new growth.",
+            );
+        } else if cache_after > self.cache_before {
+            log(
+                self.state,
+                self.job_id,
+                "system",
+                "Cache grew. The next run uses these artifacts.",
+            );
+        }
+        if exit == 0
+            && self.template.tool == "ansible"
+            && tag_filter_is_set(&self.spec)
+            && self.state.metrics.tag_filter_matched_nothing(self.job_id)
+        {
+            log(self.state, self.job_id, "system", TAG_FILTER_WARNING);
+        }
+        finish(self.state, self.job_id, exit == 0);
+        Ok(())
+    }
+}
+
+fn saved_extra_vars(job: &db::Job, template: &Template) -> Value {
+    let saved = db::json_object(&job.parameters)
+        .get("tool")
+        .and_then(Value::as_str)
+        .is_some();
+    if saved {
+        db::json_object(&template.extra_vars)
+    } else {
+        merge_vars(
+            &db::json_object(&template.extra_vars),
+            &db::json_object(&job.extra_vars),
+        )
+    }
 }
 
 fn ensure_default_environment(
@@ -3833,80 +3978,144 @@ async fn probe_daemon_dirs(
     Err(RunnerError::runtime(mount_check_error(&stderr)))
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "runner step; split in a follow-up (#885)"
-)]
 async fn run_container(
     state: &Shared,
     job_id: &str,
     run: ContainerRun<'_>,
 ) -> Result<i32, RunnerError> {
-    let ContainerRun {
-        bin,
-        environment,
-        work,
-        stage,
-        cache,
-        env,
-        timeout_secs,
-        output_lines,
-        tofu_state,
-        fact_cache,
-        template_id,
-        tofu_scrub,
-    } = run;
-    ensure_image(bin, &environment.image, &environment.pull_policy).await?;
-    write_env_file(&work.join("container.env"), env)?;
-    let name = format!("koreograf-{}", &job_id[..8]);
-    // `--env-file` is read by the client in this process.
-    // Mount sources are paths the daemon can see.
-    let mut mounts = container_mounts(stage, work, cache, tofu_state, fact_cache, template_id);
-    let owner = directory_user(work)?;
-    let rootless = runtime_is_rootless(bin).await?;
-    let user = container_run_user(&owner, rootless);
-    let passwd = prepare_container_passwd(bin, &environment.image, work, &user).await?;
-    if matches!(passwd, PasswdPrep::Mounted) {
-        mounts.push((
-            work.join("container.passwd").display().to_string(),
-            "/etc/passwd".into(),
-            true,
-        ));
-    }
-    for (host, _, _) in &mounts {
-        if covers_data_dir(Path::new(host), &state.cfg.data_dir) {
-            return Err(RunnerError::runtime(
-                "The job container cannot mount the data directory.",
-            ));
-        }
-    }
-    require_visible_sources(&mounts)?;
-    let layout =
-        resolve_daemon_layout(bin, &state.cfg.data_dir, state.cfg.data_host.as_deref()).await?;
-    if let Some(host_data) = &layout.host_data {
-        tracing::info!(
-            job_id = %job_id,
-            host_data = %host_data.display(),
-            "The container daemon can see the data directory"
-        );
-        log(
-            state,
-            job_id,
-            "system",
-            "The container daemon can see the data directory.",
-        );
-        mounts = translate_mounts(&mounts, &state.cfg.data_dir, host_data)?;
-    }
-    if layout.probe {
-        probe_daemon_dirs(bin, &environment.image, job_id, &mounts).await?;
-    }
+    ensure_image(
+        run.bin,
+        &run.environment.image,
+        &run.environment.pull_policy,
+    )
+    .await?;
+    write_env_file(&run.work.join("container.env"), run.env)?;
+    let spec = run.spec(state, job_id).await?;
     log(
         state,
         job_id,
         "system",
-        &format!("The job container runs as {user}."),
+        &format!(
+            "Execution Environment {} ({bin}), Pull-Policy {}.",
+            run.environment.image,
+            run.environment.pull_policy,
+            bin = run.bin
+        ),
     );
-    match &passwd {
+    let argv = container_argv(&spec);
+    let mut cmd = Command::new(run.bin);
+    cmd.args(&argv)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    cmd.process_group(0);
+    let child = cmd
+        .spawn()
+        .map_err(|e| RunnerError::runtime(format!("{} run failed: {e}", run.bin)))?;
+    let pid = child.id().unwrap_or(0);
+    let proc = RunningProc {
+        pid,
+        container: Some(spec.name.clone()),
+        bin: Some(run.bin.to_string()),
+    };
+    remember(state, job_id, proc.clone());
+    if canceled(state, job_id) {
+        signal_stop(state, job_id, proc);
+    }
+    wait_child(
+        state,
+        job_id,
+        child,
+        run.timeout_secs,
+        run.output_lines,
+        run.tofu_scrub,
+    )
+    .await
+}
+
+impl ContainerRun<'_> {
+    async fn mounts(
+        &self,
+        state: &Shared,
+    ) -> Result<(Vec<(String, String, bool)>, String, PasswdPrep), RunnerError> {
+        let mut mounts = container_mounts(
+            self.stage,
+            self.work,
+            self.cache,
+            self.tofu_state,
+            self.fact_cache,
+            self.template_id,
+        );
+        let owner = directory_user(self.work)?;
+        let rootless = runtime_is_rootless(self.bin).await?;
+        let user = container_run_user(&owner, rootless);
+        let passwd =
+            prepare_container_passwd(self.bin, &self.environment.image, self.work, &user).await?;
+        if matches!(passwd, PasswdPrep::Mounted) {
+            mounts.push((
+                self.work.join("container.passwd").display().to_string(),
+                "/etc/passwd".into(),
+                true,
+            ));
+        }
+        for (host, _, _) in &mounts {
+            if covers_data_dir(Path::new(host), &state.cfg.data_dir) {
+                return Err(RunnerError::runtime(
+                    "The job container cannot mount the data directory.",
+                ));
+            }
+        }
+        require_visible_sources(&mounts)?;
+        Ok((mounts, user, passwd))
+    }
+
+    async fn spec(&self, state: &Shared, job_id: &str) -> Result<ContainerSpec, RunnerError> {
+        let name = format!("koreograf-{}", &job_id[..8]);
+        let (mut mounts, user, passwd) = self.mounts(state).await?;
+        let layout = resolve_daemon_layout(
+            self.bin,
+            &state.cfg.data_dir,
+            state.cfg.data_host.as_deref(),
+        )
+        .await?;
+        if let Some(host_data) = &layout.host_data {
+            tracing::info!(
+                job_id = %job_id,
+                host_data = %host_data.display(),
+                "The container daemon can see the data directory"
+            );
+            log(
+                state,
+                job_id,
+                "system",
+                "The container daemon can see the data directory.",
+            );
+            mounts = translate_mounts(&mounts, &state.cfg.data_dir, host_data)?;
+        }
+        if layout.probe {
+            probe_daemon_dirs(self.bin, &self.environment.image, job_id, &mounts).await?;
+        }
+        log(
+            state,
+            job_id,
+            "system",
+            &format!("The job container runs as {user}."),
+        );
+        log_passwd_prep(state, job_id, &passwd);
+        Ok(ContainerSpec {
+            image: self.environment.image.clone(),
+            name,
+            mounts,
+            env_file: self.work.join("container.env").display().to_string(),
+            user,
+            network: self.environment.network.clone(),
+            command: vec!["/runner/work/wrapper.sh".into()],
+        })
+    }
+}
+
+fn log_passwd_prep(state: &Shared, job_id: &str, passwd: &PasswdPrep) {
+    match passwd {
         PasswdPrep::Mounted => log(
             state,
             job_id,
@@ -3923,45 +4132,6 @@ async fn run_container(
         ),
         PasswdPrep::Skip => {}
     }
-    let spec = ContainerSpec {
-        image: environment.image.clone(),
-        name: name.clone(),
-        mounts,
-        env_file: work.join("container.env").display().to_string(),
-        user,
-        network: environment.network.clone(),
-        command: vec!["/runner/work/wrapper.sh".into()],
-    };
-    log(
-        state,
-        job_id,
-        "system",
-        &format!(
-            "Execution Environment {} ({bin}), Pull-Policy {}.",
-            environment.image, environment.pull_policy
-        ),
-    );
-    let argv = container_argv(&spec);
-    let mut cmd = Command::new(bin);
-    cmd.args(&argv)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    cmd.process_group(0);
-    let child = cmd
-        .spawn()
-        .map_err(|e| RunnerError::runtime(format!("{bin} run failed: {e}")))?;
-    let pid = child.id().unwrap_or(0);
-    let proc = RunningProc {
-        pid,
-        container: Some(name),
-        bin: Some(bin.to_string()),
-    };
-    remember(state, job_id, proc.clone());
-    if canceled(state, job_id) {
-        signal_stop(state, job_id, proc);
-    }
-    wait_child(state, job_id, child, timeout_secs, output_lines, tofu_scrub).await
 }
 
 fn write_env_file(path: &Path, env: &[(String, String)]) -> Result<(), RunnerError> {
@@ -4429,10 +4599,6 @@ impl OutputTail {
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "runner step; split in a follow-up (#885)"
-)]
 async fn pump<R>(
     state: Shared,
     job_id: String,
@@ -4462,13 +4628,7 @@ async fn pump<R>(
         match read {
             Ok(0) => break,
             Ok(_) => {
-                let mut line = std::mem::take(&mut buf);
-                if line.last() == Some(&b'\n') {
-                    line.pop();
-                }
-                if line.last() == Some(&b'\r') {
-                    line.pop();
-                }
+                let line = std::mem::take(&mut buf);
                 if canceled(&state, &job_id) {
                     discard_after_cancel(
                         &state,
@@ -4480,8 +4640,7 @@ async fn pump<R>(
                     );
                     continue;
                 }
-                let line = String::from_utf8_lossy(&line).to_string();
-                accept_output_line(
+                pump_line(
                     &state,
                     &job_id,
                     &stream,
@@ -4490,9 +4649,6 @@ async fn pump<R>(
                     tofu.as_mut(),
                     line,
                 );
-                if queue.due() {
-                    queue.flush(state.store(), &job_id);
-                }
             }
             Err(_) => break,
         }
@@ -4502,6 +4658,28 @@ async fn pump<R>(
     }
     queue.flush(state.store(), &job_id);
     state.flush_pending_job_output(&job_id);
+}
+
+fn pump_line(
+    state: &Shared,
+    job_id: &str,
+    stream: &str,
+    kept: &mut OutputTail,
+    queue: &mut OutputQueue,
+    tofu: Option<&mut tofu_events::Capture>,
+    mut line: Vec<u8>,
+) {
+    if line.last() == Some(&b'\n') {
+        line.pop();
+    }
+    if line.last() == Some(&b'\r') {
+        line.pop();
+    }
+    let line = String::from_utf8_lossy(&line).to_string();
+    accept_output_line(state, job_id, stream, kept, queue, tofu, line);
+    if queue.due() {
+        queue.flush(state.store(), job_id);
+    }
 }
 
 fn accept_output_line(

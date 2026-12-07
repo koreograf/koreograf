@@ -447,14 +447,22 @@ fn write_password_file(path: &Path, password: &str) -> AppResult<()> {
     Ok(())
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "demo seed; split in a follow-up (#885)"
-)]
 fn seed_demo<S: SeedStore + ?Sized>(store: &S, cfg: &Config) -> AppResult<()> {
     let admin = store.user_by_username(&cfg.admin_user)?.ok_or_else(|| {
         crate::error::ApiError::Internal("Admin user is missing after creation.".into())
     })?;
+    let (organization_id, team_id) = seed_demo_team(store, &admin.id)?;
+    let project_id = seed_demo_project(store, cfg, &team_id, &organization_id)?;
+    let inventory_id = seed_demo_inventory(store, &team_id)?;
+    seed_demo_environment(store, &team_id)?;
+    let (health_id, heal_id, escalate_id) =
+        seed_demo_templates(store, &team_id, &project_id, &inventory_id)?;
+    seed_demo_plan_template(store, &team_id, &project_id)?;
+    let workflow_id = seed_demo_workflow(store, &team_id, &health_id, &heal_id, &escalate_id)?;
+    seed_demo_hook(store, &team_id, &workflow_id)
+}
+
+fn seed_demo_team<S: SeedStore + ?Sized>(store: &S, admin_id: &str) -> AppResult<(String, String)> {
     let organization_id = Uuid::new_v4().to_string();
     store.insert_organization(
         &organization_id,
@@ -469,14 +477,22 @@ fn seed_demo<S: SeedStore + ?Sized>(store: &S, cfg: &Config) -> AppResult<()> {
         "Sample team. An LDAP group can later use this group name.",
         None,
     )?;
-    store.upsert_membership(&team_id, &admin.id, "owner", "manual")?;
+    store.upsert_membership(&team_id, admin_id, "owner", "manual")?;
+    Ok((organization_id, team_id))
+}
 
+fn seed_demo_project<S: SeedStore + ?Sized>(
+    store: &S,
+    cfg: &Config,
+    team_id: &str,
+    organization_id: &str,
+) -> AppResult<String> {
     let project_id = Uuid::new_v4().to_string();
     let source = cfg.examples_dir.join("demo");
     store.insert_project(&Project {
         id: project_id.clone(),
-        team_id: team_id.clone(),
-        organization_id,
+        team_id: team_id.to_string(),
+        organization_id: organization_id.to_string(),
         organization_name: "Plattform".into(),
         name: "Demo".into(),
         source_type: "path".into(),
@@ -491,7 +507,10 @@ fn seed_demo<S: SeedStore + ?Sized>(store: &S, cfg: &Config) -> AppResult<()> {
         last_sync_by: String::new(),
         admin_saved: true,
     })?;
+    Ok(project_id)
+}
 
+fn seed_demo_inventory<S: SeedStore + ?Sized>(store: &S, team_id: &str) -> AppResult<String> {
     let inventory_id = Uuid::new_v4().to_string();
     let inventory_source = InventorySource {
         id: Uuid::new_v4().to_string(),
@@ -508,7 +527,7 @@ fn seed_demo<S: SeedStore + ?Sized>(store: &S, cfg: &Config) -> AppResult<()> {
     store.insert_inventory(
         &Inventory {
             id: inventory_id.clone(),
-            team_id: team_id.clone(),
+            team_id: team_id.to_string(),
             name: "local".into(),
             body: "[all]\nlocalhost ansible_connection=local\n".into(),
             created_at: db::now(),
@@ -523,10 +542,13 @@ fn seed_demo<S: SeedStore + ?Sized>(store: &S, cfg: &Config) -> AppResult<()> {
         },
         std::slice::from_ref(&inventory_source),
     )?;
+    Ok(inventory_id)
+}
 
+fn seed_demo_environment<S: SeedStore + ?Sized>(store: &S, team_id: &str) -> AppResult<()> {
     store.insert_environment(&Environment {
         id: Uuid::new_v4().to_string(),
-        team_id: Some(team_id.clone()),
+        team_id: Some(team_id.to_string()),
         organization_id: None,
         name: "AWX-EE".into(),
         tool: "any".into(),
@@ -538,20 +560,26 @@ fn seed_demo<S: SeedStore + ?Sized>(store: &S, cfg: &Config) -> AppResult<()> {
         scope: "team".into(),
         organization_name: String::new(),
         team_name: String::new(),
-    })?;
+    })
+}
 
+fn seed_demo_templates<S: SeedStore + ?Sized>(
+    store: &S,
+    team_id: &str,
+    project_id: &str,
+    inventory_id: &str,
+) -> AppResult<(String, String, String)> {
     let heal_vars = json!({
         "alertname": "manual",
         "instance": "localhost",
         "heal_action": "noop"
     })
     .to_string();
-    let plan_spec = json!({"action": "plan"}).to_string();
     let health_id = insert_template(
         store,
         DemoTemplate {
-            team_id: &team_id,
-            project_id: &project_id,
+            team_id,
+            project_id,
             inventory_id: None,
             name: "Healthcheck",
             description: "A short shell check that runs without Ansible.",
@@ -564,9 +592,9 @@ fn seed_demo<S: SeedStore + ?Sized>(store: &S, cfg: &Config) -> AppResult<()> {
     let heal_id = insert_template(
         store,
         DemoTemplate {
-            team_id: &team_id,
-            project_id: &project_id,
-            inventory_id: Some(&inventory_id),
+            team_id,
+            project_id,
+            inventory_id: Some(inventory_id),
             name: "Self-Heal",
             description: "The playbook writes a report and deletes only file names that are named explicitly in the job directory.",
             tool: "ansible",
@@ -578,8 +606,8 @@ fn seed_demo<S: SeedStore + ?Sized>(store: &S, cfg: &Config) -> AppResult<()> {
     let escalate_id = insert_template(
         store,
         DemoTemplate {
-            team_id: &team_id,
-            project_id: &project_id,
+            team_id,
+            project_id,
             inventory_id: None,
             name: "Eskalation",
             description: "Runs when the health check fails.",
@@ -589,11 +617,20 @@ fn seed_demo<S: SeedStore + ?Sized>(store: &S, cfg: &Config) -> AppResult<()> {
             spec: "{}",
         },
     )?;
+    Ok((health_id, heal_id, escalate_id))
+}
+
+fn seed_demo_plan_template<S: SeedStore + ?Sized>(
+    store: &S,
+    team_id: &str,
+    project_id: &str,
+) -> AppResult<()> {
+    let plan_spec = json!({"action": "plan"}).to_string();
     insert_template(
         store,
         DemoTemplate {
-            team_id: &team_id,
-            project_id: &project_id,
+            team_id,
+            project_id,
             inventory_id: None,
             name: "Infrastruktur-Plan",
             description: "OpenTofu plan with a persistent plugin cache.",
@@ -603,7 +640,16 @@ fn seed_demo<S: SeedStore + ?Sized>(store: &S, cfg: &Config) -> AppResult<()> {
             spec: &plan_spec,
         },
     )?;
+    Ok(())
+}
 
+fn seed_demo_workflow<S: SeedStore + ?Sized>(
+    store: &S,
+    team_id: &str,
+    health_id: &str,
+    heal_id: &str,
+    escalate_id: &str,
+) -> AppResult<String> {
     let graph = json!({
         "nodes": [
             {"id": "check", "template_id": health_id, "name": "Healthcheck", "x": 48, "y": 168, "convergence": "any"},
@@ -618,7 +664,7 @@ fn seed_demo<S: SeedStore + ?Sized>(store: &S, cfg: &Config) -> AppResult<()> {
     let workflow_id = Uuid::new_v4().to_string();
     store.insert_workflow(&Workflow {
         id: workflow_id.clone(),
-        team_id: team_id.clone(),
+        team_id: team_id.to_string(),
         name: "Self-Heal Ablauf".into(),
         description: "Health check, then the playbook, or the escalation when it fails.".into(),
         graph: graph.to_string(),
@@ -626,16 +672,23 @@ fn seed_demo<S: SeedStore + ?Sized>(store: &S, cfg: &Config) -> AppResult<()> {
         admin_saved: true,
         version: 1,
     })?;
+    Ok(workflow_id)
+}
 
+fn seed_demo_hook<S: SeedStore + ?Sized>(
+    store: &S,
+    team_id: &str,
+    workflow_id: &str,
+) -> AppResult<()> {
     store.insert_hook(&Hook {
         id: Uuid::new_v4().to_string(),
-        team_id,
+        team_id: team_id.to_string(),
         name: "DiskSpaceLow".into(),
         token: crypto::random_token(),
         match_alertname: "DiskSpaceLow".into(),
         match_status: "firing".into(),
         template_id: None,
-        workflow_id: Some(workflow_id),
+        workflow_id: Some(workflow_id.to_string()),
         extra_vars: json!({
             "heal_action": "cleanup-tmp",
             "incident_report_cleanup_files": ["stale.tmp"]
@@ -643,8 +696,7 @@ fn seed_demo<S: SeedStore + ?Sized>(store: &S, cfg: &Config) -> AppResult<()> {
         .to_string(),
         enabled: true,
         created_at: db::now(),
-    })?;
-    Ok(())
+    })
 }
 
 struct DemoTemplate<'a> {

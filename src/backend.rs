@@ -4088,10 +4088,6 @@ impl Backend for PostgresBackend {
         })
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "database adapter; split in a follow-up (#885)"
-    )]
     fn update_template_group(&self, item: &TemplateGroup) -> AppResult<()> {
         self.with_client(|mut client| async move {
             let position = projects::template_group_position(item.position)?;
@@ -4111,39 +4107,7 @@ impl Backend for PostgresBackend {
                 return Err(ApiError::NotFound);
             }
             if existing.position != i64::from(position) {
-                transaction
-                    .execute(
-                        &store::sql::postgres(projects::store::UPDATE_TEMPLATE_GROUP_POSITION),
-                        &[&item.id, &item.team_id, &-1i32],
-                    )
-                    .await?;
-                let rows = transaction
-                    .query(
-                        &store::sql::postgres(projects::store::LIST_TEMPLATE_GROUPS),
-                        &[&item.team_id],
-                    )
-                    .await?;
-                let groups: Vec<TemplateGroup> = rows
-                    .iter()
-                    .map(projects::store::row_template_group)
-                    .collect::<AppResult<_>>()?;
-                if let Some(group) = groups
-                    .iter()
-                    .find(|group| group.position == i64::from(position))
-                {
-                    let used: HashSet<i64> = groups.iter().map(|group| group.position).collect();
-                    let mut candidate = 0i64;
-                    while used.contains(&candidate) {
-                        candidate = candidate.saturating_add(1);
-                    }
-                    let free = projects::template_group_position(candidate)?;
-                    transaction
-                        .execute(
-                            &store::sql::postgres(projects::store::UPDATE_TEMPLATE_GROUP_POSITION),
-                            &[&group.id, &group.team_id, &free],
-                        )
-                        .await?;
-                }
+                shift_template_group(&transaction, item, position).await?;
             }
             let changed = transaction
                 .execute(
@@ -4174,10 +4138,6 @@ impl Backend for PostgresBackend {
         })
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "database adapter; split in a follow-up (#885)"
-    )]
     fn replace_template_groups(
         &self,
         team_id: &str,
@@ -4185,88 +4145,14 @@ impl Backend for PostgresBackend {
     ) -> AppResult<Vec<TemplateGroup>> {
         self.with_client(|mut client| async move {
             let transaction = client.transaction().await?;
-            let rows = transaction
-                .query(
-                    &store::sql::postgres(projects::store::LIST_TEMPLATE_GROUPS),
-                    &[&team_id],
-                )
-                .await?;
-            let existing: Vec<TemplateGroup> = rows
-                .iter()
-                .map(projects::store::row_template_group)
-                .collect::<AppResult<_>>()?;
+            let existing = list_template_groups(&transaction, team_id).await?;
             let existing_ids: HashSet<&str> =
                 existing.iter().map(|group| group.id.as_str()).collect();
-            let mut names = HashSet::new();
-            for item in items {
-                if !names.insert(require_name(&item.name)?) {
-                    return Err(ApiError::bad("that_name_is_already_used_in_this_team"));
-                }
-            }
-            let keep: HashSet<&str> = items
-                .iter()
-                .filter_map(|item| item.id.as_deref())
-                .filter(|id| existing_ids.contains(*id))
-                .collect();
-            for group in &existing {
-                if !keep.contains(group.id.as_str()) {
-                    transaction
-                        .execute(
-                            &store::sql::postgres(projects::store::DELETE_TEMPLATE_GROUP),
-                            &[&group.id, &team_id],
-                        )
-                        .await?;
-                }
-            }
-            for (index, item) in items.iter().enumerate() {
-                if let Some(id) = item.id.as_deref() {
-                    if existing_ids.contains(id) {
-                        let temp = format!("__koreograf_tmp_{index}_{}", Uuid::new_v4());
-                        let temp_position = -i32::try_from(index).unwrap_or(i32::MAX) - 1;
-                        transaction
-                            .execute(
-                                &store::sql::postgres(projects::store::UPDATE_TEMPLATE_GROUP),
-                                &[&id, &team_id, &temp, &temp_position],
-                            )
-                            .await?;
-                    }
-                }
-            }
-            let mut position = 0i32;
-            for item in items {
-                let name = require_name(&item.name)?;
-                match item.id.as_deref() {
-                    Some(id) if existing_ids.contains(id) => {
-                        transaction
-                            .execute(
-                                &store::sql::postgres(projects::store::UPDATE_TEMPLATE_GROUP),
-                                &[&id, &team_id, &name, &position],
-                            )
-                            .await?;
-                    }
-                    Some(_) => continue,
-                    None => {
-                        let id = Uuid::new_v4().to_string();
-                        transaction
-                            .execute(
-                                &store::sql::postgres(projects::store::INSERT_TEMPLATE_GROUP),
-                                &[&id, &team_id, &name, &position],
-                            )
-                            .await?;
-                    }
-                }
-                position += 1;
-            }
-            let rows = transaction
-                .query(
-                    &store::sql::postgres(projects::store::LIST_TEMPLATE_GROUPS),
-                    &[&team_id],
-                )
-                .await?;
-            let groups = rows
-                .iter()
-                .map(projects::store::row_template_group)
-                .collect::<AppResult<Vec<_>>>()?;
+            let keep = kept_template_groups(items, &existing_ids)?;
+            delete_missing_template_groups(&transaction, team_id, &existing, &keep).await?;
+            park_template_groups(&transaction, team_id, items, &existing_ids).await?;
+            write_template_groups(&transaction, team_id, items, &existing_ids).await?;
+            let groups = list_template_groups(&transaction, team_id).await?;
             debug_assert!(groups.iter().enumerate().all(|(index, group)| {
                 i64::try_from(index).is_ok_and(|position| position == group.position)
             }));
@@ -4569,10 +4455,6 @@ impl Backend for PostgresBackend {
         })
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "database adapter; split in a follow-up (#885)"
-    )]
     fn glance_jobs(
         &self,
         team_id: &str,
@@ -4581,42 +4463,7 @@ impl Backend for PostgresBackend {
     ) -> AppResult<jobs::store::GlanceJobs> {
         let limit = limit.clamp(1, 100);
         self.with_client(|client| async move {
-            let counts = client
-                .query(
-                    &store::sql::postgres(jobs::store::BUSY_JOB_COUNTS),
-                    &[&team_id],
-                )
-                .await?;
-            let mut running = 0;
-            let mut pending = 0;
-            for row in &counts {
-                let status: String = row.get(0);
-                let count: i64 = row.get(1);
-                match status.as_str() {
-                    "running" => running = count,
-                    "pending" => pending = count,
-                    _ => {}
-                }
-            }
-            let finished = client
-                .query(
-                    &store::sql::postgres(jobs::store::FINISHED_JOB_COUNTS),
-                    &[&team_id, &cutoff],
-                )
-                .await?;
-            let mut failed_24h = 0;
-            let mut successful_24h = 0;
-            let mut finished_24h = 0;
-            for row in &finished {
-                let status: String = row.get(0);
-                let count: i64 = row.get(1);
-                finished_24h += count;
-                match status.as_str() {
-                    "failed" => failed_24h = count,
-                    "successful" => successful_24h = count,
-                    _ => {}
-                }
-            }
+            let counts = glance_counts(&client, team_id, cutoff).await?;
             let oldest_pending_at: Option<String> = client
                 .query_opt(
                     &store::sql::postgres(jobs::store::OLDEST_PENDING_JOB),
@@ -4649,13 +4496,13 @@ impl Backend for PostgresBackend {
                 .map(jobs::store::row_job)
                 .collect::<AppResult<Vec<_>>>()?;
             Ok(jobs::store::GlanceJobs {
-                running,
-                pending,
+                running: counts.running,
+                pending: counts.pending,
                 global_running,
                 oldest_pending_at,
-                failed_24h,
-                successful_24h,
-                finished_24h,
+                failed_24h: counts.failed_24h,
+                successful_24h: counts.successful_24h,
+                finished_24h: counts.finished_24h,
                 items,
                 failed_items,
             })
@@ -5720,6 +5567,204 @@ impl Backend for PostgresBackend {
             Ok(())
         })
     }
+}
+
+async fn list_template_groups(
+    transaction: &PgTransaction<'_>,
+    team_id: &str,
+) -> AppResult<Vec<TemplateGroup>> {
+    let rows = transaction
+        .query(
+            &store::sql::postgres(projects::store::LIST_TEMPLATE_GROUPS),
+            &[&team_id],
+        )
+        .await?;
+    rows.iter()
+        .map(projects::store::row_template_group)
+        .collect()
+}
+
+async fn shift_template_group(
+    transaction: &PgTransaction<'_>,
+    item: &TemplateGroup,
+    position: i32,
+) -> AppResult<()> {
+    transaction
+        .execute(
+            &store::sql::postgres(projects::store::UPDATE_TEMPLATE_GROUP_POSITION),
+            &[&item.id, &item.team_id, &-1i32],
+        )
+        .await?;
+    let groups = list_template_groups(transaction, &item.team_id).await?;
+    let Some(group) = groups
+        .iter()
+        .find(|group| group.position == i64::from(position))
+    else {
+        return Ok(());
+    };
+    let used: HashSet<i64> = groups.iter().map(|group| group.position).collect();
+    let mut candidate = 0i64;
+    while used.contains(&candidate) {
+        candidate = candidate.saturating_add(1);
+    }
+    let free = projects::template_group_position(candidate)?;
+    transaction
+        .execute(
+            &store::sql::postgres(projects::store::UPDATE_TEMPLATE_GROUP_POSITION),
+            &[&group.id, &group.team_id, &free],
+        )
+        .await?;
+    Ok(())
+}
+
+fn kept_template_groups<'a>(
+    items: &'a [TemplateGroupDraft],
+    existing_ids: &HashSet<&str>,
+) -> AppResult<HashSet<&'a str>> {
+    let mut names = HashSet::new();
+    for item in items {
+        if !names.insert(require_name(&item.name)?) {
+            return Err(ApiError::bad("that_name_is_already_used_in_this_team"));
+        }
+    }
+    Ok(items
+        .iter()
+        .filter_map(|item| item.id.as_deref())
+        .filter(|id| existing_ids.contains(*id))
+        .collect())
+}
+
+async fn delete_missing_template_groups(
+    transaction: &PgTransaction<'_>,
+    team_id: &str,
+    existing: &[TemplateGroup],
+    keep: &HashSet<&str>,
+) -> AppResult<()> {
+    for group in existing {
+        if keep.contains(group.id.as_str()) {
+            continue;
+        }
+        transaction
+            .execute(
+                &store::sql::postgres(projects::store::DELETE_TEMPLATE_GROUP),
+                &[&group.id, &team_id],
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+async fn park_template_groups(
+    transaction: &PgTransaction<'_>,
+    team_id: &str,
+    items: &[TemplateGroupDraft],
+    existing_ids: &HashSet<&str>,
+) -> AppResult<()> {
+    for (index, item) in items.iter().enumerate() {
+        let Some(id) = item.id.as_deref() else {
+            continue;
+        };
+        if !existing_ids.contains(id) {
+            continue;
+        }
+        let temp = format!("__koreograf_tmp_{index}_{}", Uuid::new_v4());
+        let temp_position = -i32::try_from(index).unwrap_or(i32::MAX) - 1;
+        transaction
+            .execute(
+                &store::sql::postgres(projects::store::UPDATE_TEMPLATE_GROUP),
+                &[&id, &team_id, &temp, &temp_position],
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+async fn write_template_groups(
+    transaction: &PgTransaction<'_>,
+    team_id: &str,
+    items: &[TemplateGroupDraft],
+    existing_ids: &HashSet<&str>,
+) -> AppResult<()> {
+    let mut position = 0i32;
+    for item in items {
+        let name = require_name(&item.name)?;
+        match item.id.as_deref() {
+            Some(id) if existing_ids.contains(id) => {
+                transaction
+                    .execute(
+                        &store::sql::postgres(projects::store::UPDATE_TEMPLATE_GROUP),
+                        &[&id, &team_id, &name, &position],
+                    )
+                    .await?;
+            }
+            Some(_) => continue,
+            None => {
+                let id = Uuid::new_v4().to_string();
+                transaction
+                    .execute(
+                        &store::sql::postgres(projects::store::INSERT_TEMPLATE_GROUP),
+                        &[&id, &team_id, &name, &position],
+                    )
+                    .await?;
+            }
+        }
+        position += 1;
+    }
+    Ok(())
+}
+
+struct GlanceCounts {
+    running: i64,
+    pending: i64,
+    failed_24h: i64,
+    successful_24h: i64,
+    finished_24h: i64,
+}
+
+async fn glance_counts(client: &PgClient, team_id: &str, cutoff: &str) -> AppResult<GlanceCounts> {
+    let counts = client
+        .query(
+            &store::sql::postgres(jobs::store::BUSY_JOB_COUNTS),
+            &[&team_id],
+        )
+        .await?;
+    let mut running = 0;
+    let mut pending = 0;
+    for row in &counts {
+        let status: String = row.get(0);
+        let count: i64 = row.get(1);
+        match status.as_str() {
+            "running" => running = count,
+            "pending" => pending = count,
+            _ => {}
+        }
+    }
+    let finished = client
+        .query(
+            &store::sql::postgres(jobs::store::FINISHED_JOB_COUNTS),
+            &[&team_id, &cutoff],
+        )
+        .await?;
+    let mut failed_24h = 0;
+    let mut successful_24h = 0;
+    let mut finished_24h = 0;
+    for row in &finished {
+        let status: String = row.get(0);
+        let count: i64 = row.get(1);
+        finished_24h += count;
+        match status.as_str() {
+            "failed" => failed_24h = count,
+            "successful" => successful_24h = count,
+            _ => {}
+        }
+    }
+    Ok(GlanceCounts {
+        running,
+        pending,
+        failed_24h,
+        successful_24h,
+        finished_24h,
+    })
 }
 
 #[cfg(test)]

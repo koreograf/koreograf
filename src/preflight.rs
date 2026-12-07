@@ -296,10 +296,6 @@ pub async fn check(mode: RunnerMode, container_image: bool) -> Report {
     check_with_paths(mode, container_image, &paths, PROBE_TIMEOUT).await
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "preflight check; split in a follow-up (#885)"
-)]
 async fn check_with_paths(
     mode: RunnerMode,
     container_image: bool,
@@ -340,6 +336,21 @@ async fn check_with_paths(
             tools_required
         };
     }
+    let missing = missing_entries(&tools, &runtime, runtime_required);
+    Report {
+        mode: mode.as_str(),
+        container_image,
+        tools,
+        runtime,
+        missing,
+    }
+}
+
+fn missing_entries(
+    tools: &[ToolStatus],
+    runtime: &RuntimeStatus,
+    runtime_required: bool,
+) -> Vec<Missing> {
     let mut missing = Vec::new();
     if runtime_required && !runtime.responding {
         missing.push(Missing {
@@ -355,7 +366,7 @@ async fn check_with_paths(
             minimum: "",
         });
     }
-    for tool in &tools {
+    for tool in tools {
         if !tool.required || tool.ready() {
             continue;
         }
@@ -370,13 +381,7 @@ async fn check_with_paths(
             minimum: tool.minimum,
         });
     }
-    Report {
-        mode: mode.as_str(),
-        container_image,
-        tools,
-        runtime,
-        missing,
-    }
+    missing
 }
 
 async fn probe_tool(spec: &ToolSpec, paths: &[PathBuf], timeout: Duration) -> ToolStatus {

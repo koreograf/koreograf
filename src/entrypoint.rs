@@ -160,10 +160,6 @@ fn open_dir(path: &Path) -> Result<nix::dir::Dir, String> {
     nix::dir::Dir::from_fd(fd).map_err(|err| format!("Could not read {} ({err}).", path.display()))
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "entrypoint helper; split in a follow-up (#885)"
-)]
 fn walk_tree<F>(
     dir: &mut nix::dir::Dir,
     device: Option<u64>,
@@ -174,69 +170,110 @@ fn walk_tree<F>(
 where
     F: FnMut(&nix::dir::Dir, &std::ffi::CStr),
 {
-    use nix::errno::Errno;
-    use nix::fcntl::{openat, AtFlags, OFlag};
-    use nix::sys::stat::{fstat, fstatat, Mode, SFlag};
-
     let names = list_names(dir)?;
     for name in names {
         let name = name.as_c_str();
-        let metadata = match fstatat(dir.as_fd(), name, AtFlags::AT_SYMLINK_NOFOLLOW) {
-            Ok(metadata) => metadata,
-            Err(Errno::ENOENT) => continue,
-            Err(err) => {
-                return Err(format!(
-                    "Could not read {} ({err}).",
-                    name.to_string_lossy()
-                ))
-            }
+        let Some(entry) = entry_at(dir, name)? else {
+            continue;
         };
-        if device.is_some_and(|device| metadata.st_dev != device) {
+        if device.is_some_and(|device| entry.device != device) {
             continue;
         }
-        if metadata.st_uid != uid || metadata.st_gid != gid {
-            if let Err(err) = chown_at(dir, name, uid, gid) {
-                if err == Errno::ENOENT {
-                    continue;
-                }
-                return Err(format!(
-                    "Could not change the owner of {} ({err}).",
-                    name.to_string_lossy()
-                ));
-            }
+        if (entry.uid != uid || entry.gid != gid) && !chown_entry(dir, name, uid, gid)? {
+            continue;
         }
-        if SFlag::from_bits_truncate(metadata.st_mode) != SFlag::S_IFDIR {
+        if !entry.directory {
             continue;
         }
         before_descend(dir, name);
-        let child = match openat(
-            dir.as_fd(),
-            name,
-            OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
-            Mode::empty(),
-        ) {
-            Ok(child) => child,
-            Err(err) if err == Errno::ELOOP || err == Errno::ENOTDIR || err == Errno::ENOENT => {
-                continue;
-            }
-            Err(err) => {
-                return Err(format!(
-                    "Could not open {} ({err}).",
-                    name.to_string_lossy()
-                ))
-            }
-        };
-        let child_device = fstat(&child)
-            .map_err(|err| format!("Could not read {} ({err}).", name.to_string_lossy()))?
-            .st_dev;
-        if device.is_some_and(|device| child_device != device) {
+        let Some(mut child) = open_child(dir, name, device)? else {
             continue;
-        }
-        let mut child_dir = nix::dir::Dir::from_fd(child)
-            .map_err(|err| format!("Could not read {} ({err}).", name.to_string_lossy()))?;
-        walk_tree(&mut child_dir, device, uid, gid, before_descend)?;
+        };
+        walk_tree(&mut child, device, uid, gid, before_descend)?;
     }
     Ok(())
+}
+
+struct TreeEntry {
+    device: u64,
+    uid: u32,
+    gid: u32,
+    directory: bool,
+}
+
+fn entry_at(dir: &nix::dir::Dir, name: &std::ffi::CStr) -> Result<Option<TreeEntry>, String> {
+    use nix::errno::Errno;
+    use nix::fcntl::AtFlags;
+    use nix::sys::stat::{fstatat, SFlag};
+
+    match fstatat(dir.as_fd(), name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+        Ok(metadata) => Ok(Some(TreeEntry {
+            device: metadata.st_dev,
+            uid: metadata.st_uid,
+            gid: metadata.st_gid,
+            directory: SFlag::from_bits_truncate(metadata.st_mode) == SFlag::S_IFDIR,
+        })),
+        Err(Errno::ENOENT) => Ok(None),
+        Err(err) => Err(format!(
+            "Could not read {} ({err}).",
+            name.to_string_lossy()
+        )),
+    }
+}
+
+fn chown_entry(
+    dir: &nix::dir::Dir,
+    name: &std::ffi::CStr,
+    uid: u32,
+    gid: u32,
+) -> Result<bool, String> {
+    use nix::errno::Errno;
+
+    match chown_at(dir, name, uid, gid) {
+        Ok(()) => Ok(true),
+        Err(Errno::ENOENT) => Ok(false),
+        Err(err) => Err(format!(
+            "Could not change the owner of {} ({err}).",
+            name.to_string_lossy()
+        )),
+    }
+}
+
+fn open_child(
+    dir: &nix::dir::Dir,
+    name: &std::ffi::CStr,
+    device: Option<u64>,
+) -> Result<Option<nix::dir::Dir>, String> {
+    use nix::errno::Errno;
+    use nix::fcntl::{openat, OFlag};
+    use nix::sys::stat::{fstat, Mode};
+
+    let child = match openat(
+        dir.as_fd(),
+        name,
+        OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(child) => child,
+        Err(err) if err == Errno::ELOOP || err == Errno::ENOTDIR || err == Errno::ENOENT => {
+            return Ok(None);
+        }
+        Err(err) => {
+            return Err(format!(
+                "Could not open {} ({err}).",
+                name.to_string_lossy()
+            ))
+        }
+    };
+    let child_device = fstat(&child)
+        .map_err(|err| format!("Could not read {} ({err}).", name.to_string_lossy()))?
+        .st_dev;
+    if device.is_some_and(|device| child_device != device) {
+        return Ok(None);
+    }
+    nix::dir::Dir::from_fd(child)
+        .map(Some)
+        .map_err(|err| format!("Could not read {} ({err}).", name.to_string_lossy()))
 }
 
 fn list_names(dir: &mut nix::dir::Dir) -> Result<Vec<std::ffi::CString>, String> {

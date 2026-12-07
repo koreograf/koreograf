@@ -30,24 +30,12 @@ impl Catalogs {
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "catalog loader; split in a follow-up (#885)"
-)]
 pub fn load(web_dir: &Path) -> anyhow::Result<Catalogs> {
     let root = web_dir.join("i18n");
     if !root.is_dir() {
         return Ok(Catalogs::default());
     }
-    let mut directories = Vec::new();
-    for entry in std::fs::read_dir(&root).with_context(|| format!("read {}", root.display()))? {
-        let entry = entry.with_context(|| format!("read {}", root.display()))?;
-        let path = entry.path();
-        if path.is_dir() {
-            directories.push(path);
-        }
-    }
-    directories.sort();
+    let directories = catalog_directories(&root)?;
     let mut merged: BTreeMap<&str, BTreeMap<String, String>> = LANGUAGES
         .iter()
         .map(|language| (*language, BTreeMap::new()))
@@ -58,37 +46,7 @@ pub fn load(web_dir: &Path) -> anyhow::Result<Catalogs> {
         .collect();
     for directory in directories {
         for language in LANGUAGES {
-            let path = directory.join(format!("{language}.json"));
-            if !path.is_file() {
-                continue;
-            }
-            let text = std::fs::read_to_string(&path)
-                .with_context(|| format!("read {}", path.display()))?;
-            let value: Value =
-                serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
-            let Some(object) = value.as_object() else {
-                bail!("{} is not a JSON object", path.display());
-            };
-            let Some(table) = merged.get_mut(language) else {
-                bail!("unsupported catalog language {language}");
-            };
-            let Some(seen) = sources.get_mut(language) else {
-                bail!("unsupported catalog language {language}");
-            };
-            for (key, item) in object {
-                let Some(text) = item.as_str() else {
-                    bail!("{} in {} is not a string", key, path.display());
-                };
-                if let Some(first) = seen.get(key) {
-                    bail!(
-                        "duplicate catalog key {key} in {} and {}",
-                        first.display(),
-                        path.display()
-                    );
-                }
-                table.insert(key.clone(), text.to_string());
-                seen.insert(key.clone(), path.clone());
-            }
+            merge_catalog(&directory, language, &mut merged, &mut sources)?;
         }
     }
     let mut catalogs = Catalogs::default();
@@ -100,6 +58,59 @@ pub fn load(web_dir: &Path) -> anyhow::Result<Catalogs> {
         }
     }
     Ok(catalogs)
+}
+
+fn catalog_directories(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let mut directories = Vec::new();
+    for entry in std::fs::read_dir(root).with_context(|| format!("read {}", root.display()))? {
+        let entry = entry.with_context(|| format!("read {}", root.display()))?;
+        let path = entry.path();
+        if path.is_dir() {
+            directories.push(path);
+        }
+    }
+    directories.sort();
+    Ok(directories)
+}
+
+fn merge_catalog(
+    directory: &Path,
+    language: &str,
+    merged: &mut BTreeMap<&str, BTreeMap<String, String>>,
+    sources: &mut BTreeMap<&str, BTreeMap<String, PathBuf>>,
+) -> anyhow::Result<()> {
+    let path = directory.join(format!("{language}.json"));
+    if !path.is_file() {
+        return Ok(());
+    }
+    let text =
+        std::fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
+    let value: Value =
+        serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?;
+    let Some(object) = value.as_object() else {
+        bail!("{} is not a JSON object", path.display());
+    };
+    let Some(table) = merged.get_mut(language) else {
+        bail!("unsupported catalog language {language}");
+    };
+    let Some(seen) = sources.get_mut(language) else {
+        bail!("unsupported catalog language {language}");
+    };
+    for (key, item) in object {
+        let Some(text) = item.as_str() else {
+            bail!("{} in {} is not a string", key, path.display());
+        };
+        if let Some(first) = seen.get(key) {
+            bail!(
+                "duplicate catalog key {key} in {} and {}",
+                first.display(),
+                path.display()
+            );
+        }
+        table.insert(key.clone(), text.to_string());
+        seen.insert(key.clone(), path.clone());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

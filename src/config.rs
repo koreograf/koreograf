@@ -264,10 +264,6 @@ fn postgres_pool_size() -> usize {
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "configuration parser; split in a follow-up (#885)"
-)]
 pub fn parse_database_config(
     url: &str,
     password_file: Option<PathBuf>,
@@ -286,13 +282,47 @@ pub fn parse_database_config(
     }
     let parsed = url::Url::parse(url)
         .map_err(|_| "KOREOGRAF_DATABASE_URL is not a valid database URL.".to_string())?;
+    let settings = postgres_settings(&parsed, ca_file)?;
+    let password = match password_file {
+        Some(path) => read_password_file(&path)?,
+        None => parsed
+            .password()
+            .map(|value| percent_decode_str(value).decode_utf8_lossy().to_string())
+            .unwrap_or_default(),
+    };
+    Ok(DatabaseConfig::Postgres(PostgresConfig {
+        host: settings.host,
+        port: settings.port,
+        database: settings.database,
+        user: settings.user,
+        sslmode: settings.sslmode,
+        ca_file: settings.ca_file,
+        connect_timeout_secs: settings.connect_timeout_secs,
+        pool_size: 8,
+        password,
+    }))
+}
+
+struct PostgresSettings {
+    host: String,
+    port: u16,
+    user: String,
+    database: String,
+    sslmode: SslMode,
+    ca_file: Option<PathBuf>,
+    connect_timeout_secs: u64,
+}
+
+fn postgres_settings(
+    parsed: &url::Url,
+    ca_file: Option<PathBuf>,
+) -> Result<PostgresSettings, String> {
     let host = parsed
         .host_str()
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "KOREOGRAF_DATABASE_URL must name a database host.".to_string())?
         .to_string();
-    let port = parsed.port().unwrap_or(5432);
     let user = percent_decode_str(parsed.username())
         .decode_utf8()
         .map_err(|_| "KOREOGRAF_DATABASE_URL has an invalid database user.".to_string())?
@@ -306,27 +336,39 @@ pub fn parse_database_config(
         .map_err(|_| "KOREOGRAF_DATABASE_URL has an invalid database name.".to_string())?
         .trim()
         .to_string();
-    let database = if database.is_empty() {
-        user.clone()
-    } else {
-        database
+    let mut settings = PostgresSettings {
+        host,
+        port: parsed.port().unwrap_or(5432),
+        user,
+        database,
+        sslmode: SslMode::Require,
+        ca_file,
+        connect_timeout_secs: 10,
     };
-    let mut sslmode = SslMode::Require;
-    let mut connect_timeout_secs = 10;
-    let mut root_cert = ca_file;
+    if settings.database.is_empty() {
+        settings.database = settings.user.clone();
+    }
+    apply_postgres_options(&mut settings, parsed)?;
+    Ok(settings)
+}
+
+fn apply_postgres_options(
+    settings: &mut PostgresSettings,
+    parsed: &url::Url,
+) -> Result<(), String> {
     for (key, value) in parsed.query_pairs() {
         match key.as_ref() {
             "sslmode" => {
-                sslmode = SslMode::parse(&value)
+                settings.sslmode = SslMode::parse(&value)
                     .ok_or_else(|| "KOREOGRAF_DATABASE_URL has an unknown sslmode.".to_string())?;
             }
             "sslrootcert" => {
                 if !value.trim().is_empty() {
-                    root_cert = Some(PathBuf::from(value.trim()));
+                    settings.ca_file = Some(PathBuf::from(value.trim()));
                 }
             }
             "connect_timeout" => {
-                connect_timeout_secs = value
+                settings.connect_timeout_secs = value
                     .parse::<u64>()
                     .ok()
                     .filter(|value| *value > 0)
@@ -337,24 +379,7 @@ pub fn parse_database_config(
             _ => {}
         }
     }
-    let password = match password_file {
-        Some(path) => read_password_file(&path)?,
-        None => parsed
-            .password()
-            .map(|value| percent_decode_str(value).decode_utf8_lossy().to_string())
-            .unwrap_or_default(),
-    };
-    Ok(DatabaseConfig::Postgres(PostgresConfig {
-        host,
-        port,
-        database,
-        user,
-        sslmode,
-        ca_file: root_cert,
-        connect_timeout_secs,
-        pool_size: 8,
-        password,
-    }))
+    Ok(())
 }
 
 fn non_empty_path(value: &str) -> Option<PathBuf> {
@@ -603,43 +628,8 @@ pub struct Config {
 }
 
 impl Config {
-    #[allow(
-        clippy::too_many_lines,
-        reason = "configuration parser; split in a follow-up (#885)"
-    )]
     pub fn from_env() -> Self {
-        let ldap_url = env_string("KOREOGRAF_LDAP_URL");
-        let mode = env_string("KOREOGRAF_LDAP_MODE");
-        let mode = if mode.is_empty() { "ldap".into() } else { mode };
-        let ad = mode.eq_ignore_ascii_case("ad");
-        let ldap = if ldap_url.is_empty() {
-            None
-        } else {
-            Some(LdapConfig {
-                url: ldap_url,
-                mode: if ad { "ad".into() } else { "ldap".into() },
-                bind_dn: env_string("KOREOGRAF_LDAP_BIND_DN"),
-                bind_password: env_string("KOREOGRAF_LDAP_BIND_PASSWORD"),
-                user_base: env_string("KOREOGRAF_LDAP_USER_BASE"),
-                user_filter: env_or(
-                    "KOREOGRAF_LDAP_USER_FILTER",
-                    if ad {
-                        "(sAMAccountName={username})"
-                    } else {
-                        "(uid={username})"
-                    },
-                ),
-                username_attr: env_or(
-                    "KOREOGRAF_LDAP_USERNAME_ATTR",
-                    if ad { "sAMAccountName" } else { "uid" },
-                ),
-                group_attr: env_or("KOREOGRAF_LDAP_GROUP_ATTR", "memberOf"),
-                group_base: env_string("KOREOGRAF_LDAP_GROUP_BASE"),
-                starttls: env_flag("KOREOGRAF_LDAP_STARTTLS"),
-                tls_insecure: env_flag("KOREOGRAF_LDAP_TLS_INSECURE"),
-            })
-        };
-
+        let ldap = ldap_config_from_env();
         let password = env_string("KOREOGRAF_ADMIN_PASSWORD");
         let examples_dir = PathBuf::from(env_or("KOREOGRAF_EXAMPLES", "./examples"));
         let project_roots =
@@ -696,6 +686,39 @@ impl Config {
             public_url: env_list("KOREOGRAF_PUBLIC_URL"),
         }
     }
+}
+
+fn ldap_config_from_env() -> Option<LdapConfig> {
+    let url = env_string("KOREOGRAF_LDAP_URL");
+    if url.is_empty() {
+        return None;
+    }
+    let mode = env_string("KOREOGRAF_LDAP_MODE");
+    let mode = if mode.is_empty() { "ldap".into() } else { mode };
+    let ad = mode.eq_ignore_ascii_case("ad");
+    Some(LdapConfig {
+        url,
+        mode: if ad { "ad".into() } else { "ldap".into() },
+        bind_dn: env_string("KOREOGRAF_LDAP_BIND_DN"),
+        bind_password: env_string("KOREOGRAF_LDAP_BIND_PASSWORD"),
+        user_base: env_string("KOREOGRAF_LDAP_USER_BASE"),
+        user_filter: env_or(
+            "KOREOGRAF_LDAP_USER_FILTER",
+            if ad {
+                "(sAMAccountName={username})"
+            } else {
+                "(uid={username})"
+            },
+        ),
+        username_attr: env_or(
+            "KOREOGRAF_LDAP_USERNAME_ATTR",
+            if ad { "sAMAccountName" } else { "uid" },
+        ),
+        group_attr: env_or("KOREOGRAF_LDAP_GROUP_ATTR", "memberOf"),
+        group_base: env_string("KOREOGRAF_LDAP_GROUP_BASE"),
+        starttls: env_flag("KOREOGRAF_LDAP_STARTTLS"),
+        tls_insecure: env_flag("KOREOGRAF_LDAP_TLS_INSECURE"),
+    })
 }
 
 pub(crate) fn effective_project_roots(
