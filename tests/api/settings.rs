@@ -5831,3 +5831,71 @@ async fn mcp_http_routes_can_be_turned_off() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_ldap_user_filter_is_rejected_and_keeps_the_saved_one() {
+    let harness = TestApp::boot("settings-filter", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+
+    let body = |filter: &str| {
+        json!({
+            "ldap": {
+                "url": "ldap://ldap.example.com",
+                "mode": "ldap",
+                "bind_dn": "cn=svc,dc=example,dc=com",
+                "bind_password": "bind-secret",
+                "user_base": "ou=users,dc=example,dc=com",
+                "user_filter": filter
+            },
+            "proxy": {"url": ""},
+            "runner": "local",
+            "job_timeout_secs": 60
+        })
+    };
+
+    let valid = "(&(objectClass=person)(uid={username}))";
+    let (status, saved, _) = call(
+        &app,
+        "PUT",
+        "/api/v1/settings",
+        Some(&cookie),
+        None,
+        Some(body(valid)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["ldap"]["user_filter"], valid);
+
+    let (status, rejected, _) = call(
+        &app,
+        "PUT",
+        "/api/v1/settings",
+        Some(&cookie),
+        None,
+        Some(body("(uid={username}")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    assert_eq!(rejected["error"], "the_ldap_filter_is_invalid");
+    assert_eq!(rejected["vars"]["field"], "ldap_user_filter");
+
+    let (status, current, _) =
+        call(&app, "GET", "/api/v1/settings", Some(&cookie), None, None).await;
+    assert_eq!(status, StatusCode::OK, "{current}");
+    assert_eq!(current["ldap"]["user_filter"], valid);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

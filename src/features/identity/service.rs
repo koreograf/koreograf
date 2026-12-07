@@ -807,6 +807,12 @@ pub async fn authenticate(
     if cfg.bind_dn.is_empty() || cfg.user_base.is_empty() || cfg.bind_password.is_empty() {
         return Err("ldap_is_not_fully_configured".into());
     }
+    let filter = cfg
+        .user_filter
+        .replace("{username}", &escape_filter(username));
+    if ldap3::parse_filter(&filter).is_err() {
+        return Err("the_ldap_filter_is_invalid".into());
+    }
     let settings = match connection_settings(cfg) {
         Ok(settings) => settings,
         Err(error) => {
@@ -825,9 +831,6 @@ pub async fn authenticate(
         .success()
         .map_err(|e| format!("service bind rejected: {e}"))?;
 
-    let filter = cfg
-        .user_filter
-        .replace("{username}", &escape_filter(username));
     let attrs = vec![
         "cn",
         "displayName",
@@ -1215,6 +1218,9 @@ pub(super) fn normalize_email(value: &str) -> AppResult<Option<String>> {
 
 pub(super) fn directory_unreachable(error: &str) -> bool {
     let lower = error.to_ascii_lowercase();
+    if lower.contains("filter parse") {
+        return false;
+    }
     [
         "ldap connection:",
         "ldap tls setup:",

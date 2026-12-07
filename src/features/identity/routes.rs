@@ -124,6 +124,9 @@ pub async fn login(
                     hint = ldap_failure_hint(&err),
                     "LDAP sign-in failed"
                 );
+                if err == "the_ldap_filter_is_invalid" {
+                    return Err(ApiError::unavailable("the_ldap_filter_is_invalid"));
+                }
                 if directory_unreachable(&err) {
                     return Err(ApiError::DirectoryUnavailable);
                 }

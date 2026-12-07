@@ -623,6 +623,7 @@ mod routes_tests {
         assert!(!directory_unreachable(
             "user search rejected: insufficient access rights"
         ));
+        assert!(!directory_unreachable("user search: filter parse error"));
         assert!(!directory_unreachable("ldap_rejected_the_password"));
         assert!(!directory_unreachable("the_user_was_not_found_uniquely"));
         assert!(!directory_unreachable("empty_password"));
@@ -791,7 +792,7 @@ mod routes_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    fn boot_with_directory(url: String) -> (crate::Shared, std::path::PathBuf) {
+    fn boot_with_directory(url: String, filter: &str) -> (crate::Shared, std::path::PathBuf) {
         use crate::config::{Config, CookieSecure, LdapConfig, LocalJobs, RunnerMode};
         use std::path::PathBuf;
 
@@ -830,7 +831,7 @@ mod routes_tests {
                 bind_dn: "cn=reader,dc=example,dc=com".into(),
                 bind_password: "secret".into(),
                 user_base: "ou=people,dc=example,dc=com".into(),
-                user_filter: "(uid={username})".into(),
+                user_filter: filter.into(),
                 username_attr: "uid".into(),
                 group_attr: "memberOf".into(),
                 group_base: String::new(),
@@ -856,7 +857,7 @@ mod routes_tests {
         use axum::response::IntoResponse;
         use http_body_util::BodyExt;
 
-        let (state, dir) = boot_with_directory(closed_directory_url().await);
+        let (state, dir) = boot_with_directory(closed_directory_url().await, "(uid={username})");
         let error = login(
             State(state),
             HeaderMap::new(),
@@ -877,11 +878,39 @@ mod routes_tests {
     }
 
     #[tokio::test]
+    async fn a_broken_user_filter_is_a_configuration_error() {
+        use axum::extract::State;
+        use axum::http::{HeaderMap, StatusCode};
+        use axum::response::IntoResponse;
+        use http_body_util::BodyExt;
+
+        let (state, dir) = boot_with_directory(closed_directory_url().await, "(uid={username}");
+        let error = login(
+            State(state),
+            HeaderMap::new(),
+            ClientPeer(None),
+            ApiJson(LoginBody {
+                username: "ada".into(),
+                password: "secret".into(),
+            }),
+        )
+        .await
+        .expect_err("a broken filter must not sign in");
+        let response = error.into_response();
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("the_ldap_filter_is_invalid"), "{text}");
+        assert!(!text.contains("directory_is_unreachable"), "{text}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn local_sign_in_still_works_while_the_directory_is_down() {
         use axum::extract::State;
         use axum::http::{HeaderMap, StatusCode};
 
-        let (state, dir) = boot_with_directory(closed_directory_url().await);
+        let (state, dir) = boot_with_directory(closed_directory_url().await, "(uid={username})");
         let response = login(
             State(state),
             HeaderMap::new(),

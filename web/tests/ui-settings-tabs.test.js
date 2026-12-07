@@ -76,3 +76,21 @@ test("settings tab labels and panel styles are present", () => {
   }
   assert.ok(stylesheet().includes(".settings-panel[hidden]"), "hidden settings panels still show");
 });
+
+test("a rejected directory filter marks the user filter field", async () => {
+  await admin();
+  const app = await load("core/app.js");
+  const router = await load("core/router.js");
+  location.hash = "#/settings";
+  await router.matchRoute("#/settings").handler();
+  const control = document.querySelector('[name="ldap_user_filter"]');
+  assert.ok(control, "the user filter field is missing");
+  app.handle(Object.assign(new Error("the_ldap_filter_is_invalid"), {
+    status: 400,
+    vars: { field: "ldap_user_filter" },
+  }));
+  assert.equal(control.getAttribute("aria-invalid"), "true", "the rejected filter is not marked invalid");
+  const note = control.closest(".field").querySelector(".field-error");
+  assert.ok(note, "the rejected filter has no error text");
+  assert.match(note.textContent, /the_ldap_filter_is_invalid/);
+});
