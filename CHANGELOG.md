@@ -1,5 +1,66 @@
 # Changelog
 
+## [0.1.0-alpha.19](https://github.com/koreograf/koreograf/compare/v0.1.0-alpha.18...v0.1.0-alpha.19) (2026-12-07)
+
+
+### Features
+
+* add an optional ansible fact cache ([#779](https://github.com/koreograf/koreograf/issues/779)) ([15e43f0](https://github.com/koreograf/koreograf/commit/15e43f061c5939087e24970c8a78192df8cc17f4))
+* show session devices and end all others ([#808](https://github.com/koreograf/koreograf/issues/808)) ([bc3012c](https://github.com/koreograf/koreograf/commit/bc3012cd5679da49de51b1ff712cf40e9c61c5c0))
+
+
+### Bug Fixes
+
+* announce sign-in errors as alerts ([#814](https://github.com/koreograf/koreograf/issues/814)) ([de22db7](https://github.com/koreograf/koreograf/commit/de22db7f6eb37e5231aa12e6619874d38a67e4a1))
+* ask for the current password on change ([#803](https://github.com/koreograf/koreograf/issues/803)) ([95435fd](https://github.com/koreograf/koreograf/commit/95435fd371b438dca1b4097be240ba1dbd916d9b))
+* close the small accessibility gaps ([#802](https://github.com/koreograf/koreograf/issues/802)) ([9beb4e1](https://github.com/koreograf/koreograf/commit/9beb4e10d253e0be7266a70c2c037f13636c7645))
+* confirm account actions and clarify errors ([#873](https://github.com/koreograf/koreograf/issues/873)) ([3ab4e8d](https://github.com/koreograf/koreograf/commit/3ab4e8dca2fb819cfafca8a4d64208b9913cf494))
+* confirm before a webhook test starts a job ([#857](https://github.com/koreograf/koreograf/issues/857)) ([f48596b](https://github.com/koreograf/koreograf/commit/f48596bae45dd879882f154514c3599530a72e98))
+* confirm before canceling a running job ([#810](https://github.com/koreograf/koreograf/issues/810)) ([d2ad197](https://github.com/koreograf/koreograf/commit/d2ad197d05e408981259f3d39941f4d951ff03cd))
+* confirm team member removal ([#863](https://github.com/koreograf/koreograf/issues/863)) ([d59ca54](https://github.com/koreograf/koreograf/commit/d59ca548163f7807c935afcef0840afc095ab398))
+* correct copy, errors and launch controls ([#845](https://github.com/koreograf/koreograf/issues/845)) ([4fcffba](https://github.com/koreograf/koreograf/commit/4fcffba7899f6bfc8b1588a937fd27a8c1febce4))
+* **deps:** update cargo non-major ([#846](https://github.com/koreograf/koreograf/issues/846)) ([45093f5](https://github.com/koreograf/koreograf/commit/45093f570b86b4dee1df8f5047af843115dfc7e9))
+* **deps:** update debian:bookworm-slim docker digest to e67eeea ([#771](https://github.com/koreograf/koreograf/issues/771)) ([c0fb6ba](https://github.com/koreograf/koreograf/commit/c0fb6ba29ea494b9d2128b14f867c1c681b49c95))
+* **deps:** update execution environment images ([#847](https://github.com/koreograf/koreograf/issues/847)) ([525eaff](https://github.com/koreograf/koreograf/commit/525eaffae279257c398bf4d49f8117357ef13dde))
+* **deps:** update rustls-webpki (RUSTSEC-2026-0382) and serde_json (RUSTSEC-2026-0649, RUSTSEC-2026-0650) ([cf6d97d](https://github.com/koreograf/koreograf/commit/cf6d97d2b9c7e118a380bc8806beee1346b3dddd))
+* **deps:** update rustls-webpki (RUSTSEC-2026-0382) and serde_json (RUSTSEC-2026-0649, RUSTSEC-2026-0650) ([61b4f3f](https://github.com/koreograf/koreograf/commit/61b4f3fd3a6e932cc88a8b881804aa81365c44ff))
+* explain backup restore failures ([#868](https://github.com/koreograf/koreograf/issues/868)) ([1c7b798](https://github.com/koreograf/koreograf/commit/1c7b798a20f3bb1bdb17030f8cc412537971997f))
+* focus cancel in danger dialogs ([#818](https://github.com/koreograf/koreograf/issues/818)) ([cf301c2](https://github.com/koreograf/koreograf/commit/cf301c209caef3c31adc2208716d48835f056318))
+* focus cancel in the remaining danger dialogs ([#870](https://github.com/koreograf/koreograf/issues/870)) ([b7eb07f](https://github.com/koreograf/koreograf/commit/b7eb07f72cf939888548935e29ec78e143997208))
+* guard unsaved settings and stop enter saves ([#862](https://github.com/koreograf/koreograf/issues/862)) ([ebf7f5b](https://github.com/koreograf/koreograf/commit/ebf7f5b141b8b1d8552715ccda49578482901639))
+* honor the per-field prompt selection ([#809](https://github.com/koreograf/koreograf/issues/809)) ([1d94ee4](https://github.com/koreograf/koreograf/commit/1d94ee4b508f743058bf51d54e1fb6ba1279a7e8))
+* keep focus when reordering groups ([#874](https://github.com/koreograf/koreograf/issues/874)) ([0cea261](https://github.com/koreograf/koreograf/commit/0cea261fd23c270c9e09e63918a4ffc0646fcc5f))
+* keep overview status columns visible ([#807](https://github.com/koreograf/koreograf/issues/807)) ([551e020](https://github.com/koreograf/koreograf/commit/551e02020996a940eb76465b4c3a8d17d50f813d))
+* keep schedule dialogs read-only for viewers ([#858](https://github.com/koreograf/koreograf/issues/858)) ([986407e](https://github.com/koreograf/koreograf/commit/986407e766447dfed2d56cf48e8dd75b89d09928))
+* keep the deep link after sign-in ([#811](https://github.com/koreograf/koreograf/issues/811)) ([0b69f13](https://github.com/koreograf/koreograf/commit/0b69f1342169af998e7a30c58b65d528ee63ad36))
+* limit user display names and show password rules ([#856](https://github.com/koreograf/koreograf/issues/856)) ([2d7bbd3](https://github.com/koreograf/koreograf/commit/2d7bbd35dcebafb52ba604456e9106030eb1c2e3))
+* link form errors to their fields ([#878](https://github.com/koreograf/koreograf/issues/878)) ([5d36fd6](https://github.com/koreograf/koreograf/commit/5d36fd6387d3c6a271a0f934b4e63e9602461630))
+* link netbox virtual machines to their page ([#778](https://github.com/koreograf/koreograf/issues/778)) ([dad2c2e](https://github.com/koreograf/koreograf/commit/dad2c2ec8a663c03b9d16c98b110862a21ed30c8))
+* mark required credential fields ([#866](https://github.com/koreograf/koreograf/issues/866)) ([87b91ab](https://github.com/koreograf/koreograf/commit/87b91abb1ac9319298bd8d4a66d22c4d808f3b60))
+* mask secret extra vars for viewers ([#801](https://github.com/koreograf/koreograf/issues/801)) ([1813d95](https://github.com/koreograf/koreograf/commit/1813d95f5d11dc91d2a9d4f6df50be8f34c08f02))
+* name form controls and restore focus ([#875](https://github.com/koreograf/koreograf/issues/875)) ([5eefefe](https://github.com/koreograf/koreograf/commit/5eefefe5c9aae501c22a73771ac01b613764a9e0))
+* paginate the account session list ([#865](https://github.com/koreograf/koreograf/issues/865)) ([8198124](https://github.com/koreograf/koreograf/commit/8198124cfe4502ac60d9a67d15a3d400952eb5fa))
+* polish the assistant panel ([#806](https://github.com/koreograf/koreograf/issues/806)) ([9d9fbf2](https://github.com/koreograf/koreograf/commit/9d9fbf27eeaa6d0e94baed7135206f1497c6cf86))
+* prevent horizontal scroll at 320px ([#817](https://github.com/koreograf/koreograf/issues/817)) ([8b9c447](https://github.com/koreograf/koreograf/commit/8b9c4475dba1cf18ff77de9d3e4a110c14d16436))
+* raise the field border contrast ([#812](https://github.com/koreograf/koreograf/issues/812)) ([159dcde](https://github.com/koreograf/koreograf/commit/159dcde34b49b50886d1118fb76b16f9fd0471ce))
+* redact secret extra vars on every viewer response ([#851](https://github.com/koreograf/koreograf/issues/851)) ([89a5087](https://github.com/koreograf/koreograf/commit/89a50878a717add5a644e1582688d203dfffd42f))
+* reject ambiguous assistant actions ([#800](https://github.com/koreograf/koreograf/issues/800)) ([6b084eb](https://github.com/koreograf/koreograf/commit/6b084eb6e7392005fae9548a24c3a46004fea09f))
+* reject blank template group names ([#871](https://github.com/koreograf/koreograf/issues/871)) ([fe6a664](https://github.com/koreograf/koreograf/commit/fe6a664626d854fad2c8b0097de5fd2b9210b2a6))
+* remove the setup password after sign-in ([#867](https://github.com/koreograf/koreograf/issues/867)) ([a113246](https://github.com/koreograf/koreograf/commit/a113246821e20922fd4415f8941207025676becb))
+* require a weekday for weekly schedules ([#864](https://github.com/koreograf/koreograf/issues/864)) ([a347abb](https://github.com/koreograf/koreograf/commit/a347abb78b2d208987e31b034a00949ed0928311))
+* reveal the settings tab with the error ([#855](https://github.com/koreograf/koreograf/issues/855)) ([cca9a08](https://github.com/koreograf/koreograf/commit/cca9a081b7635b90696e4eb7bfb1e4063a73a17d))
+* show assistant action arguments ([#854](https://github.com/koreograf/koreograf/issues/854)) ([f911359](https://github.com/koreograf/koreograf/commit/f911359568f5d62db1796a52119462217412ab13))
+* show deliveries for every webhook ([#861](https://github.com/koreograf/koreograf/issues/861)) ([99aee9c](https://github.com/koreograf/koreograf/commit/99aee9ca19645a02e34147f7e88c43c041575b0d))
+* simplify the prompt-on-launch dialog ([#813](https://github.com/koreograf/koreograf/issues/813)) ([5b9ce08](https://github.com/koreograf/koreograf/commit/5b9ce087a03b65af6c9da8ff83ead64edc2d1f37))
+* stop dialog click-through and name launches ([#844](https://github.com/koreograf/koreograf/issues/844)) ([e42452d](https://github.com/koreograf/koreograf/commit/e42452d6d50563aa5f1213fec74f7df5c14181ac))
+* stop double clicks creating two tokens ([#869](https://github.com/koreograf/koreograf/issues/869)) ([8e0913b](https://github.com/koreograf/koreograf/commit/8e0913bf05e5f2cb6c86974a5c733aa9fc947398))
+* trap focus in the mobile navigation ([#816](https://github.com/koreograf/koreograf/issues/816)) ([8696bed](https://github.com/koreograf/koreograf/commit/8696bed7a5b8fd7156165e095b98d94d5ca0e748))
+* treat the settings reset as destructive ([#819](https://github.com/koreograf/koreograf/issues/819)) ([2765e98](https://github.com/koreograf/koreograf/commit/2765e98ee0af8c4ef2dc0d9bca594c820e5125a0))
+* use one host search and status filter ([#815](https://github.com/koreograf/koreograf/issues/815)) ([dbc5ae2](https://github.com/koreograf/koreograf/commit/dbc5ae2371d3fbb30bdd4e3b910c332f729c3416))
+* validate environment image references ([#853](https://github.com/koreograf/koreograf/issues/853)) ([abb1428](https://github.com/koreograf/koreograf/commit/abb1428317432365ecf4d27d3ec96d8361d063cd))
+* validate the directory user filter ([#852](https://github.com/koreograf/koreograf/issues/852)) ([8fd38e9](https://github.com/koreograf/koreograf/commit/8fd38e95765d335a85850cb900b985bc0744c1f1))
+* validate yaml inventory sources ([#872](https://github.com/koreograf/koreograf/issues/872)) ([ce0c523](https://github.com/koreograf/koreograf/commit/ce0c5237bc05f92ac8cb85f8719e69f94bf7b827))
+
 ## [0.1.0-alpha.18](https://github.com/koreograf/koreograf/compare/v0.1.0-alpha.17...v0.1.0-alpha.18) (2026-11-29)
 
 

@@ -8,7 +8,7 @@ AWX development has stalled. We wanted a replacement, so we wrote Koreograf.
 
 ## Status
 
-Release [0.1.0-alpha.18](CHANGELOG.md). <!-- x-release-please-version -->
+Release [0.1.0-alpha.19](CHANGELOG.md). <!-- x-release-please-version -->
 `Cargo.toml` uses the same pre-release version. The [beta contract](docs/beta.md) states what the beta keeps stable and what stays out of scope.
 
 ## Quick start
