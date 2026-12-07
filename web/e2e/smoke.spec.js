@@ -1791,3 +1791,35 @@ test("a template can prompt for one field and keeps the other values", async ({ 
   expect(final.prompt_on_launch).toBe(true);
   expect(final.prompt_fields).toEqual([]);
 });
+
+test("a weekly schedule needs a weekday and a positive end count", async ({ page }) => {
+  await signInEnglish(page);
+  await page.goto("/#/schedules?new=1");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("heading", { name: "New schedule" })).toBeVisible();
+  await dialog.locator('[name="target_ref"]').selectOption({ index: 1 });
+  await dialog.locator('[name="name"]').fill("Weekday guard");
+  await dialog.locator('[name="frequency"]').selectOption("weekly");
+
+  const weekdays = dialog.locator("#schedule-weekdays");
+  const boxes = weekdays.locator('input[name="weekday"]');
+  for (const box of await boxes.all()) await box.uncheck();
+  await expect(weekdays).toHaveAttribute("aria-invalid", "true");
+  await expect(weekdays.locator(".field-error")).toHaveText("Pick at least one weekday.");
+
+  await boxes.first().check();
+  await expect(weekdays).not.toHaveAttribute("aria-invalid", "true");
+  await dialog.locator('[name="end_kind"]').selectOption("after");
+  const count = dialog.locator('[name="end_count"]');
+  await count.fill("-3");
+  await expect(count).toHaveAttribute("aria-invalid", "true");
+  await expect(dialog.locator("#schedule-count .field-error")).toHaveText("The count is invalid.");
+
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(dialog).toBeVisible();
+  await count.fill("5");
+  await expect(count).not.toHaveAttribute("aria-invalid", "true");
+  await dialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.locator(".schedule-table tbody")).toContainText("Weekday guard");
+});

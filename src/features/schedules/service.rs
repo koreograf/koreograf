@@ -62,7 +62,8 @@ pub(crate) fn parse(input: &Input<'_>) -> Result<Rule, &'static str> {
         (Frequency::Once, _) => End::Never,
         (_, "never") => End::Never,
         (_, "after") => {
-            let count = input.end_count.ok_or("schedule_count_is_invalid")?;
+            let count = u32::try_from(input.end_count.ok_or("schedule_count_is_invalid")?)
+                .map_err(|_| "schedule_count_is_invalid")?;
             if !(1..=999).contains(&count) {
                 return Err("schedule_count_is_invalid");
             }
@@ -787,7 +788,7 @@ pub(crate) fn rule_from(item: &Schedule) -> Result<Rule, &'static str> {
         frequency: &item.frequency,
         weekdays: &days,
         end_kind: &item.end_kind,
-        end_count: item.end_count.and_then(|count| u32::try_from(count).ok()),
+        end_count: item.end_count,
         end_date: item.end_date.as_deref(),
     })
 }

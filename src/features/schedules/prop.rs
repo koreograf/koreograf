@@ -300,7 +300,7 @@ proptest! {
             .collect();
         let (end_kind, end_count, end_date) = match rule.end {
             End::Never => ("never", None, None),
-            End::After(count) => ("after", Some(count), None),
+            End::After(count) => ("after", Some(i64::from(count)), None),
             End::OnDate(date) => ("on_date", None, Some(date.format("%Y-%m-%d").to_string())),
         };
         let parsed = parse(&Input {
@@ -375,7 +375,7 @@ proptest! {
             Just("on_date".to_string()),
             text(),
         ],
-        end_count in proptest::option::of(any::<u32>()),
+        end_count in proptest::option::of(any::<i64>()),
         end_date in proptest::option::of(string_regex("[0-9-]{0,10}").expect("valid date regex")),
         now_days in 0i64..(20 * 366),
         limit in 0usize..12,

@@ -48,7 +48,7 @@ pub struct ScheduleBody {
     #[serde(default = "never")]
     end_kind: String,
     #[serde(default)]
-    end_count: Option<u32>,
+    end_count: Option<i64>,
     #[serde(default)]
     end_date: Option<String>,
 }
@@ -65,7 +65,7 @@ pub struct PreviewBody {
     #[serde(default = "never")]
     end_kind: String,
     #[serde(default)]
-    end_count: Option<u32>,
+    end_count: Option<i64>,
     #[serde(default)]
     end_date: Option<String>,
 }
