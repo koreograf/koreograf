@@ -85,6 +85,20 @@ test("a server field error lands on the field and the banner is an alert", async
   assert.equal(banner.getAttribute("role"), "alert");
 });
 
+test("the first invalid control of each form gets focus", async () => {
+  await english();
+  await load("core/forms.js");
+  document.body.innerHTML = `
+    <form id="first"><label class="field"><span>First</span><input name="first" required></label></form>
+    <form id="second"><label class="field"><span>Second</span><input name="second" required></label></form>`;
+  const first = document.querySelector('[name="first"]');
+  const second = document.querySelector('[name="second"]');
+  document.dispatchEvent({ type: "invalid", target: first });
+  assert.equal(document.activeElement, first);
+  document.dispatchEvent({ type: "invalid", target: second });
+  assert.equal(document.activeElement, second, "the second form did not get focus");
+});
+
 test("a saved banner is announced as a status", async () => {
   await english();
   const state = await load("core/state.js");

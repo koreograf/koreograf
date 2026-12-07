@@ -173,6 +173,7 @@ export function fieldControl(name) {
 }
 
 let fieldErrorSerial = 0;
+let invalidForm = null;
 
 function descriptionIds(control) {
   return String(control.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean);
@@ -263,13 +264,21 @@ export function clearControlError(control) {
   control.removeAttribute("aria-invalid");
 }
 
-document.addEventListener("submit", () => {
+function resetInvalidForm() {
+  invalidForm = null;
   appState.setNotedInvalid(false);
-}, true);
+}
+
+document.addEventListener("submit", resetInvalidForm, true);
 
 document.addEventListener("invalid", (event) => {
   const control = event.target;
   if (!control || !control.closest || !control.closest(".field")) return;
+  const form = control.form || control.closest("form");
+  if (form !== invalidForm) {
+    invalidForm = form;
+    appState.setNotedInvalid(false);
+  }
   const existing = control.closest(".field").querySelector(".field-error");
   event.preventDefault();
   const message = existing && existing.textContent.trim() ? existing.textContent : fieldRuleMessage(control);
@@ -281,6 +290,7 @@ document.addEventListener("invalid", (event) => {
 }, true);
 
 document.addEventListener("input", (event) => {
+  resetInvalidForm();
   clearControlError(event.target);
 }, true);
 
