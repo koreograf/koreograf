@@ -298,7 +298,7 @@ pub async fn check(mode: RunnerMode, container_image: bool) -> Report {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "preflight check; split in a follow-up"
+    reason = "preflight check; split in a follow-up (#885)"
 )]
 async fn check_with_paths(
     mode: RunnerMode,

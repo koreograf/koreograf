@@ -71,7 +71,10 @@ impl Capture {
     /// One accepted line, or `None` when it is not a bounded JSON UI object.
     /// A recognised line always keeps its human text, even after the
     /// structured budget is spent, so the raw log stays complete.
-    #[allow(clippy::too_many_lines, reason = "event parser; split in a follow-up")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "event parser; split in a follow-up (#885)"
+    )]
     pub(crate) fn accept(&mut self, raw: &str) -> Option<Parsed> {
         if raw.len() > MAX_LINE_BYTES {
             return None;

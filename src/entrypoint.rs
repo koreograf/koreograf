@@ -162,7 +162,7 @@ fn open_dir(path: &Path) -> Result<nix::dir::Dir, String> {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "entrypoint helper; split in a follow-up"
+    reason = "entrypoint helper; split in a follow-up (#885)"
 )]
 fn walk_tree<F>(
     dir: &mut nix::dir::Dir,

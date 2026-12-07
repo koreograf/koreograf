@@ -444,7 +444,7 @@ pub async fn preview_netbox(
 
 #[allow(
     clippy::too_many_lines,
-    reason = "inventory parser; split in a follow-up"
+    reason = "inventory parser; split in a follow-up (#885)"
 )]
 pub async fn sync_inventory(
     State(state): State<Shared>,
@@ -1054,7 +1054,7 @@ pub async fn delete_source(
 
 #[allow(
     clippy::too_many_lines,
-    reason = "inventory parser; split in a follow-up"
+    reason = "inventory parser; split in a follow-up (#885)"
 )]
 pub async fn sync_source(
     State(state): State<Shared>,
@@ -1375,7 +1375,7 @@ fn owned_source(
 
 #[allow(
     clippy::too_many_lines,
-    reason = "inventory parser; split in a follow-up"
+    reason = "inventory parser; split in a follow-up (#885)"
 )]
 async fn resolve_source(
     state: &Shared,
@@ -2203,7 +2203,7 @@ pub async fn update_inventory(
 
 #[allow(
     clippy::too_many_lines,
-    reason = "inventory parser; split in a follow-up"
+    reason = "inventory parser; split in a follow-up (#885)"
 )]
 pub async fn create_inventory(
     State(state): State<Shared>,

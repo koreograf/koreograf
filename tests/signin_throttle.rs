@@ -12,7 +12,7 @@ mod common;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Once, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::ConnectInfo;
 use axum::http::StatusCode;
@@ -194,6 +194,37 @@ async fn an_unknown_source_is_not_throttled() {
         let reply = login_reply(&app, None, "admin", "wrong-password").await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
     }
+}
+
+#[tokio::test]
+async fn an_unknown_username_still_runs_the_password_check() {
+    let harness = TestApp::boot(
+        "signin-unknown-user",
+        Options {
+            mcp: false,
+            ..Options::default()
+        },
+    );
+    let app = harness.app.clone();
+
+    let known_start = Instant::now();
+    let known = login_reply(&app, None, "admin", "wrong-password").await;
+    let known_elapsed = known_start.elapsed();
+    assert_eq!(known.status, StatusCode::UNAUTHORIZED);
+
+    let unknown_start = Instant::now();
+    let unknown = login_reply(&app, None, "nobody-here", "wrong-password").await;
+    let unknown_elapsed = unknown_start.elapsed();
+    assert_eq!(unknown.status, StatusCode::UNAUTHORIZED);
+
+    assert!(
+        known_elapsed >= Duration::from_millis(5),
+        "known path took {known_elapsed:?}"
+    );
+    assert!(
+        unknown_elapsed >= Duration::from_millis(5),
+        "unknown path skipped the password hash: {unknown_elapsed:?}"
+    );
 }
 
 async fn direct_login(client: &reqwest::Client, url: &str, password: &str) -> StatusCode {

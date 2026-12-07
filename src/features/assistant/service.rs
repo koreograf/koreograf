@@ -187,7 +187,7 @@ struct ToolCall {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "assistant handler; split in a follow-up"
+    reason = "assistant handler; split in a follow-up (#885)"
 )]
 async fn request_chat(
     config: &LlmConfig,
@@ -298,7 +298,7 @@ pub(super) struct ToolOutcome {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "assistant handler; split in a follow-up"
+    reason = "assistant handler; split in a follow-up (#885)"
 )]
 pub(super) async fn run_tools(
     state: &Shared,
@@ -409,7 +409,7 @@ pub(super) async fn run_tools(
 
 #[allow(
     clippy::too_many_lines,
-    reason = "assistant handler; split in a follow-up"
+    reason = "assistant handler; split in a follow-up (#885)"
 )]
 async fn read_tool(
     state: &Shared,
@@ -610,7 +610,7 @@ pub(super) fn is_context_kind(kind: &str) -> bool {
 /// resulting block comes from the API after redaction.
 #[allow(
     clippy::too_many_lines,
-    reason = "assistant handler; split in a follow-up"
+    reason = "assistant handler; split in a follow-up (#885)"
 )]
 pub(super) async fn chat_context(
     state: &Shared,
@@ -1395,7 +1395,7 @@ fn encode_segment(value: &str) -> String {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "assistant handler; split in a follow-up"
+    reason = "assistant handler; split in a follow-up (#885)"
 )]
 fn tool_specs() -> Value {
     let team = json!({"type": "object", "properties": {"team_id": {"type": "string"}}});

@@ -1064,7 +1064,10 @@ pub async fn execute(state: Shared, job_id: String) {
     forget_run(&state, &job_id);
 }
 
-#[allow(clippy::too_many_lines, reason = "runner step; split in a follow-up")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "runner step; split in a follow-up (#885)"
+)]
 async fn prepare_and_run(state: &Shared, job_id: &str) -> Result<(), RunnerError> {
     let (job, template) = job_and_template(state, job_id)?;
     let original = template.clone();
@@ -3830,7 +3833,10 @@ async fn probe_daemon_dirs(
     Err(RunnerError::runtime(mount_check_error(&stderr)))
 }
 
-#[allow(clippy::too_many_lines, reason = "runner step; split in a follow-up")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "runner step; split in a follow-up (#885)"
+)]
 async fn run_container(
     state: &Shared,
     job_id: &str,
@@ -4423,7 +4429,10 @@ impl OutputTail {
     }
 }
 
-#[allow(clippy::too_many_lines, reason = "runner step; split in a follow-up")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "runner step; split in a follow-up (#885)"
+)]
 async fn pump<R>(
     state: Shared,
     job_id: String,

@@ -803,7 +803,7 @@ pub(super) fn normalize_dn(dn: &str) -> String {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "authentication step; split in a follow-up"
+    reason = "authentication step; split in a follow-up (#885)"
 )]
 pub async fn authenticate(
     cfg: &LdapConfig,

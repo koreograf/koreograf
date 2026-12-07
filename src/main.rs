@@ -6,7 +6,7 @@ use tracing_subscriber::EnvFilter;
 
 #[allow(
     clippy::too_many_lines,
-    reason = "entrypoint dispatches the command kinds; split in a follow-up"
+    reason = "entrypoint dispatches the command kinds; split in a follow-up (#885)"
 )]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {

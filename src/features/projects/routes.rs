@@ -96,7 +96,7 @@ pub async fn list_projects(
 
 #[allow(
     clippy::too_many_lines,
-    reason = "project handler; split in a follow-up"
+    reason = "project handler; split in a follow-up (#885)"
 )]
 pub async fn update_project(
     State(state): State<Shared>,
@@ -193,7 +193,7 @@ pub async fn update_project(
 
 #[allow(
     clippy::too_many_lines,
-    reason = "project handler; split in a follow-up"
+    reason = "project handler; split in a follow-up (#885)"
 )]
 pub async fn create_project(
     State(state): State<Shared>,
@@ -769,7 +769,7 @@ pub async fn replace_template_groups(
 
 #[allow(
     clippy::too_many_lines,
-    reason = "project handler; split in a follow-up"
+    reason = "project handler; split in a follow-up (#885)"
 )]
 fn build_template(
     state: &Shared,

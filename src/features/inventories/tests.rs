@@ -1812,3 +1812,11 @@ fn a_legacy_any_environment_survives_an_unchanged_save() {
             .unwrap_err();
     assert_eq!(err.to_string(), "choose_a_tool_for_the_environment");
 }
+
+#[test]
+fn a_single_quote_stays_a_scalar() {
+    assert_eq!(parse_var_scalar("\""), "\"");
+    assert_eq!(parse_var_scalar("'"), "'");
+    assert_eq!(parse_var_scalar("\"\""), "");
+    assert_eq!(parse_var_scalar("'x'"), "x");
+}

@@ -19,7 +19,7 @@ use super::model::{Dispatch, LaunchOverrides, LaunchRequest, RelaunchOverrides};
 
 #[allow(
     clippy::too_many_lines,
-    reason = "job execution step; split in a follow-up"
+    reason = "job execution step; split in a follow-up (#885)"
 )]
 pub fn launch(state: &Shared, req: LaunchRequest) -> AppResult<String> {
     if state.in_maintenance() {
@@ -242,7 +242,7 @@ fn local_launch_refused(
 
 #[allow(
     clippy::too_many_lines,
-    reason = "job execution step; split in a follow-up"
+    reason = "job execution step; split in a follow-up (#885)"
 )]
 pub fn relaunch(
     state: &Shared,
@@ -351,7 +351,7 @@ pub fn relaunch(
 /// its entry in the per-field list, or `launch_with_options`.
 #[allow(
     clippy::too_many_lines,
-    reason = "job execution step; split in a follow-up"
+    reason = "job execution step; split in a follow-up (#885)"
 )]
 fn apply_relaunch_overrides(
     state: &Shared,
@@ -674,7 +674,7 @@ fn replace_credential_kind(list: &mut Vec<Value>, credential: &db::Credential) {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "job execution step; split in a follow-up"
+    reason = "job execution step; split in a follow-up (#885)"
 )]
 fn parameters_for_launch(
     state: &Shared,
@@ -943,7 +943,7 @@ fn validate_launch_spec_fields<'a>(
 
 #[allow(
     clippy::too_many_lines,
-    reason = "job execution step; split in a follow-up"
+    reason = "job execution step; split in a follow-up (#885)"
 )]
 fn capture_parameters(
     db: &dyn crate::backend::Backend,
@@ -1163,7 +1163,7 @@ pub fn discard_project_checkout(state: &Shared, project: &db::Project) {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "job execution step; split in a follow-up"
+    reason = "job execution step; split in a follow-up (#885)"
 )]
 pub async fn sync_project(state: &Shared, project: &db::Project, by: &str) -> AppResult<String> {
     if project.source_type != "git" {
@@ -1328,7 +1328,7 @@ pub fn cancel_workflow(state: &Shared, run_id: &str) -> AppResult<()> {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "job execution step; split in a follow-up"
+    reason = "job execution step; split in a follow-up (#885)"
 )]
 pub fn launch_workflow(
     state: &Shared,
@@ -1550,7 +1550,7 @@ fn refresh(
 
 #[allow(
     clippy::too_many_lines,
-    reason = "job execution step; split in a follow-up"
+    reason = "job execution step; split in a follow-up (#885)"
 )]
 fn apply_step(
     state: &Shared,
@@ -1714,7 +1714,7 @@ fn workflow_hook_refuses_local_run(
 
 #[allow(
     clippy::too_many_lines,
-    reason = "job execution step; split in a follow-up"
+    reason = "job execution step; split in a follow-up (#885)"
 )]
 pub fn accept_hook(
     state: &Shared,

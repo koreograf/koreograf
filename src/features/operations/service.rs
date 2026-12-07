@@ -236,7 +236,7 @@ pub fn view(state: &Shared) -> AppResult<Effective> {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "operations handler; split in a follow-up"
+    reason = "operations handler; split in a follow-up (#885)"
 )]
 pub fn save(state: &Shared, input: &SettingsWrite) -> AppResult<Effective> {
     if input.reset {
@@ -364,7 +364,7 @@ fn from_env(state: &Shared) -> Effective {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "operations handler; split in a follow-up"
+    reason = "operations handler; split in a follow-up (#885)"
 )]
 fn from_saved(state: &Shared, rows: &HashMap<String, String>) -> AppResult<Effective> {
     let ldap_password = decrypt_secret(state, rows.get(LDAP_PASSWORD))?;
@@ -492,7 +492,7 @@ fn empty_ldap() -> LdapConfig {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "operations handler; split in a follow-up"
+    reason = "operations handler; split in a follow-up (#885)"
 )]
 fn validate(input: &SettingsWrite, current: &Effective, store: &dyn Backend) -> AppResult<Draft> {
     let ldap_mode = match input.ldap_mode.trim().to_ascii_lowercase().as_str() {
@@ -2818,7 +2818,7 @@ impl Metrics {
 
     #[allow(
         clippy::too_many_lines,
-        reason = "operations handler; split in a follow-up"
+        reason = "operations handler; split in a follow-up (#885)"
     )]
     pub(crate) fn render(&self, caches: &[CacheGauge], pending: u64) -> String {
         let Ok(book) = self.inner.lock() else {
@@ -3076,7 +3076,7 @@ impl Metrics {
 
     #[allow(
         clippy::too_many_lines,
-        reason = "operations handler; split in a follow-up"
+        reason = "operations handler; split in a follow-up (#885)"
     )]
     fn record_close(
         &self,

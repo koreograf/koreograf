@@ -76,11 +76,14 @@ pub async fn login(
         return sign_in_failed(&state, &username, &source, None);
     }
     let local = state.store().user_by_username(&username)?;
-    if let Some(user) = local {
-        if user.auth_source == "service" {
-            return sign_in_failed(&state, &username, &source, Some("service_account"));
-        }
-        if local_password_ok(Some(&user), &body.password) {
+    if local
+        .as_ref()
+        .is_some_and(|user| user.auth_source == "service")
+    {
+        return sign_in_failed(&state, &username, &source, Some("service_account"));
+    }
+    if local_password_ok(local.as_ref(), &body.password) {
+        if let Some(user) = local {
             return start_session(&state, &headers, user, &username, &source);
         }
     }

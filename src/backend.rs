@@ -4090,7 +4090,7 @@ impl Backend for PostgresBackend {
 
     #[allow(
         clippy::too_many_lines,
-        reason = "database adapter; split in a follow-up"
+        reason = "database adapter; split in a follow-up (#885)"
     )]
     fn update_template_group(&self, item: &TemplateGroup) -> AppResult<()> {
         self.with_client(|mut client| async move {
@@ -4176,7 +4176,7 @@ impl Backend for PostgresBackend {
 
     #[allow(
         clippy::too_many_lines,
-        reason = "database adapter; split in a follow-up"
+        reason = "database adapter; split in a follow-up (#885)"
     )]
     fn replace_template_groups(
         &self,
@@ -4571,7 +4571,7 @@ impl Backend for PostgresBackend {
 
     #[allow(
         clippy::too_many_lines,
-        reason = "database adapter; split in a follow-up"
+        reason = "database adapter; split in a follow-up (#885)"
     )]
     fn glance_jobs(
         &self,

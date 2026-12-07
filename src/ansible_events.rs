@@ -97,7 +97,10 @@ fn read_host_events(file: std::fs::File, scrub: Vec<String>, host: &str) -> Host
     read_host_events_with_limit(BufReader::new(file), scrub, host, MAX_HOST_SCAN_BYTES)
 }
 
-#[allow(clippy::too_many_lines, reason = "event parser; split in a follow-up")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "event parser; split in a follow-up (#885)"
+)]
 fn read_host_events_with_limit(
     mut reader: impl BufRead,
     scrub: Vec<String>,
@@ -427,7 +430,10 @@ impl Capture {
     }
 }
 
-#[allow(clippy::too_many_lines, reason = "event parser; split in a follow-up")]
+#[allow(
+    clippy::too_many_lines,
+    reason = "event parser; split in a follow-up (#885)"
+)]
 fn sanitize(raw: &str, scrub: &[String]) -> Option<(String, bool)> {
     let value: Value = serde_json::from_str(raw).ok()?;
     let input = value.as_object()?;

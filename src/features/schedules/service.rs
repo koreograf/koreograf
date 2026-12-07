@@ -28,7 +28,7 @@ const SCAN_LIMIT: u32 = 200_000;
 
 #[allow(
     clippy::too_many_lines,
-    reason = "schedule parser; split in a follow-up"
+    reason = "schedule parser; split in a follow-up (#885)"
 )]
 pub(crate) fn parse(input: &Input<'_>) -> Result<Rule, &'static str> {
     let timezone: Tz = input
@@ -646,7 +646,7 @@ async fn pass(state: &Shared, startup: bool) -> AppResult<()> {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "schedule parser; split in a follow-up"
+    reason = "schedule parser; split in a follow-up (#885)"
 )]
 async fn one(state: &Shared, item: &Schedule, now: DateTime<Utc>, startup: bool) -> AppResult<()> {
     let rule = rule_from(item).map_err(ApiError::bad)?;

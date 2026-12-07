@@ -746,7 +746,7 @@ fn glance_job(job: db::Job) -> GlanceJob {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "operations handler; split in a follow-up"
+    reason = "operations handler; split in a follow-up (#885)"
 )]
 fn overview_glance(state: &Shared, team: &str) -> AppResult<(OverviewGlance, OverviewCounts)> {
     let cutoff = (Utc::now() - ChronoDuration::days(HOST_STALE_AFTER_DAYS))
@@ -956,7 +956,7 @@ fn average(total: u64, count: u64) -> u64 {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "operations handler; split in a follow-up"
+    reason = "operations handler; split in a follow-up (#885)"
 )]
 pub async fn dashboard(
     State(state): State<Shared>,
@@ -1412,7 +1412,7 @@ pub async fn database_check(
 
 #[allow(
     clippy::too_many_lines,
-    reason = "operations handler; split in a follow-up"
+    reason = "operations handler; split in a follow-up (#885)"
 )]
 pub async fn database_migrate(
     State(state): State<Shared>,
@@ -1484,7 +1484,7 @@ pub async fn database_migrate(
 
 #[allow(
     clippy::too_many_lines,
-    reason = "operations handler; split in a follow-up"
+    reason = "operations handler; split in a follow-up (#885)"
 )]
 async fn run_migration(state: Shared, target: crate::PostgresConfig, user: String) {
     let snapshot = state

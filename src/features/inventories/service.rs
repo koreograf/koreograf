@@ -646,7 +646,7 @@ impl IniScan {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "inventory parser; split in a follow-up"
+    reason = "inventory parser; split in a follow-up (#885)"
 )]
 fn scan_ini(body: &str) -> IniScan {
     let mut section = IniSection::Hosts;
@@ -724,7 +724,7 @@ fn scan_ini(body: &str) -> IniScan {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "inventory parser; split in a follow-up"
+    reason = "inventory parser; split in a follow-up (#885)"
 )]
 fn parse_ini(body: &str) -> InventoryData {
     let mut data = InventoryData::default();
@@ -925,7 +925,7 @@ fn looks_like_yaml_inventory(body: &str) -> bool {
 
 #[allow(
     clippy::too_many_lines,
-    reason = "inventory parser; split in a follow-up"
+    reason = "inventory parser; split in a follow-up (#885)"
 )]
 fn parse_yaml_inventory(body: &str) -> InventoryData {
     let mut data = InventoryData::default();
@@ -1287,8 +1287,8 @@ fn split_var_key(text: &str) -> Option<(String, &str)> {
 fn parse_var_scalar(text: &str) -> String {
     let value = text.trim();
     let bytes = value.as_bytes();
-    if let (Some(&first), Some(&last)) = (bytes.first(), bytes.last()) {
-        if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+    if let [first, .., last] = bytes {
+        if (*first == b'"' && *last == b'"') || (*first == b'\'' && *last == b'\'') {
             return value
                 .get(1..value.len() - 1)
                 .unwrap_or_default()
@@ -1608,7 +1608,7 @@ pub fn parse_filters(lines: &[String]) -> Result<Vec<(String, String)>, String> 
 
 #[allow(
     clippy::too_many_lines,
-    reason = "inventory parser; split in a follow-up"
+    reason = "inventory parser; split in a follow-up (#885)"
 )]
 pub async fn fetch(
     source: &NetboxSource,
