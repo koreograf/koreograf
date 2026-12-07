@@ -1728,7 +1728,7 @@ test("an unreachable NetBox names the host without raw transport text", async ({
     data: {
       name: `Closed NetBox ${Date.now().toString(36)}`,
       kind: "netbox",
-      secret: { token: "secret-token", url: "http://127.0.0.1:9" },
+      secret: { token: "secret-token", url: "http://192.0.2.1:9" },
     },
   });
   expect(credential.status()).toBe(201);
@@ -1751,7 +1751,7 @@ test("an unreachable NetBox names the host without raw transport text", async ({
   await card.locator("[data-netbox-test]").click();
 
   const status = card.locator("[data-netbox-test-status]");
-  await expect(status).toContainText("NetBox at http://127.0.0.1:9 is not reachable", { timeout: 20000 });
+  await expect(status).toContainText("NetBox at http://192.0.2.1:9 is not reachable", { timeout: 20000 });
   await expect(status).toContainText("Check the address");
   await expect(status).not.toContainText("error sending request");
 });

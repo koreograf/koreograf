@@ -178,6 +178,7 @@ function openDetailDialog(item, initialTab = "") {
       try {
         const created = await api("POST", `/api/v1/service-accounts/${encodeURIComponent(item.id)}/tokens`, serviceAccountTokenPayload(form));
         revealToken = created.secret;
+        dialog.close();
         rememberEditHash({ edit: item.id, tab: "tokens" }, false);
         await route();
       } catch (error) { handle(error); }
