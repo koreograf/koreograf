@@ -10,7 +10,7 @@ import { bindChips, flushChips } from "../core/chips.js";
 import { CREDENTIAL_KINDS, credentialKindLabel } from "../core/credentials.js";
 import { clearEditHash, editQuery, openEditDialog, rememberEditHash } from "../core/edit.js";
 import { environmentToolLabel, scopeLabel, verbosityLabel } from "../core/format.js";
-import { descriptionField, jsonObject } from "../core/forms.js";
+import { descriptionField, jsonObject, showFieldError } from "../core/forms.js";
 import {
   ansibleFields,
   bindLegacyCredentials,
@@ -549,7 +549,7 @@ async function pageTemplates() {
   }
   const manage = document.querySelector("#manage-template-groups");
   if (manage) {
-    manage.addEventListener("click", () => openTemplateGroupsDialog(groups));
+    manage.addEventListener("click", () => openTemplateGroupsDialog(groups, items));
   }
   draw();
   const request = editQuery();
@@ -568,13 +568,21 @@ async function pageTemplates() {
 }
 
 export function templateGroupPayload(rows) {
-  const groups = [];
-  for (const row of rows) {
+  const groups = rows.map((row) => {
     const name = row.name.trim();
-    if (!name) continue;
-    groups.push(row.id ? { id: row.id, name } : { name });
-  }
+    if (!name) throw new Error("name_is_missing_or_too_long");
+    return row.id ? { id: row.id, name } : { name };
+  });
   return { groups };
+}
+
+export function templateGroupDeleteMessage(name, count) {
+  const key = count === 1 ? "delete_this_template_group_one" : "delete_this_template_group_many";
+  return t(key, { name, count });
+}
+
+export function blankTemplateGroupIndex(rows) {
+  return rows.findIndex((row) => !row.name.trim());
 }
 
 export async function submitTemplateGroups(rows, send, reload) {
@@ -586,8 +594,12 @@ export async function submitTemplateGroups(rows, send, reload) {
   }
 }
 
-async function openTemplateGroupsDialog(groups) {
+async function openTemplateGroupsDialog(groups, items = []) {
   let rows = groups.map((group) => ({ id: group.id, name: group.name }));
+  const counts = new Map();
+  for (const item of items) {
+    if (item.group_id) counts.set(item.group_id, (counts.get(item.group_id) || 0) + 1);
+  }
   const dialog = openDialog({
     id: "template-groups-dialog",
     title: t("template_groups"),
@@ -603,6 +615,13 @@ async function openTemplateGroupsDialog(groups) {
       </div>`,
     submit: t("save_groups"),
     onSubmit: async ({ close }) => {
+      const blank = blankTemplateGroupIndex(rows);
+      if (blank >= 0) {
+        const input = host.querySelector(`[data-group-row="${blank}"] input[name="group_name"]`);
+        showFieldError(input, t("name_is_missing_or_too_long"));
+        if (input) input.focus();
+        return;
+      }
       await submitTemplateGroups(rows, api, async () => {
         const fresh = await api("GET", "/api/v1/template-groups");
         rows = fresh.map((group) => ({ id: group.id, name: group.name }));
@@ -617,7 +636,7 @@ async function openTemplateGroupsDialog(groups) {
     host.innerHTML = rows.length
       ? rows.map((row, index) => `
         <div class="group-row" data-group-row="${index}">
-          <input name="group_name" aria-label="${h("group_name")}" value="${esc(row.name)}" required>
+          <label class="field"><input name="group_name" aria-label="${h("group_name")}" value="${esc(row.name)}" required></label>
           <button class="btn compact" type="button" data-group-up="${index}" aria-label="${h("move_group_up")}"${index === 0 ? " disabled" : ""}>↑</button>
           <button class="btn compact" type="button" data-group-down="${index}" aria-label="${h("move_group_down")}"${index === rows.length - 1 ? " disabled" : ""}>↓</button>
           <button class="btn compact danger" type="button" data-group-delete="${index}" aria-label="${h("delete_group_name", { name: row.name })}">×</button>
@@ -643,7 +662,8 @@ async function openTemplateGroupsDialog(groups) {
       button.addEventListener("click", async () => {
         const index = Number(button.dataset.groupDelete);
         const row = rows[index];
-        if (!(await confirmDialog({ title: t("delete"), body: t("delete_this_template_group", { name: row.name }), confirmLabel: t("delete"), danger: true }))) return;
+        const count = row.id ? counts.get(row.id) || 0 : 0;
+        if (!(await confirmDialog({ title: t("delete"), body: templateGroupDeleteMessage(row.name, count), confirmLabel: t("delete"), danger: true }))) return;
         rows.splice(index, 1);
         drawRows();
       });

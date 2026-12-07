@@ -187,7 +187,6 @@ test("the group dialog saves the full list in one batch and reloads on failure",
   const rows = [
     { id: "g1", name: " Order 1 " },
     { id: null, name: "Order 2" },
-    { id: "g2", name: "  " },
   ];
   assert.deepEqual(templateGroupPayload(rows), {
     groups: [{ id: "g1", name: "Order 1" }, { name: "Order 2" }],
@@ -212,4 +211,31 @@ test("the group dialog saves the full list in one batch and reloads on failure",
     /that_name_is_already_used_in_this_team/,
   );
   assert.deepEqual(reloaded, [true]);
+});
+
+test("a blank group name is rejected instead of dropped from the payload", async () => {
+  const { templateGroupPayload, blankTemplateGroupIndex } = await load();
+  const rows = [
+    { id: "g1", name: "Order 1" },
+    { id: "g2", name: "  " },
+  ];
+  assert.equal(blankTemplateGroupIndex(rows), 1);
+  assert.equal(blankTemplateGroupIndex([{ id: "g1", name: "Order 1" }]), -1);
+  assert.throws(() => templateGroupPayload(rows), /name_is_missing_or_too_long/);
+});
+
+test("the group delete note counts the affected templates", async () => {
+  const { templateGroupDeleteMessage } = await load();
+  const i18n = await import(pathToFileURL(join(__dirname, "..", "js", "core", "i18n.js")).href);
+  i18n.setCatalog("de", {
+    delete_this_template_group_many: "many {name} {count}",
+    delete_this_template_group_one: "one {name} {count}",
+  });
+  try {
+    assert.equal(templateGroupDeleteMessage("Patchday", 1), "one Patchday 1");
+    assert.equal(templateGroupDeleteMessage("Patchday", 3), "many Patchday 3");
+    assert.equal(templateGroupDeleteMessage("Patchday", 0), "many Patchday 0");
+  } finally {
+    i18n.setCatalog("de");
+  }
 });
