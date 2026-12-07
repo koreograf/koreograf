@@ -447,6 +447,10 @@ fn write_password_file(path: &Path, password: &str) -> AppResult<()> {
     Ok(())
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "demo seed; split in a follow-up (#885)"
+)]
 fn seed_demo<S: SeedStore + ?Sized>(store: &S, cfg: &Config) -> AppResult<()> {
     let admin = store.user_by_username(&cfg.admin_user)?.ok_or_else(|| {
         crate::error::ApiError::Internal("Admin user is missing after creation.".into())

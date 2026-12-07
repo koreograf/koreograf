@@ -1,4 +1,11 @@
 #![allow(dead_code, clippy::expect_used, clippy::unwrap_used)]
+// Test crates use fixed fixture indices and long arrange blocks.
+#![allow(
+    clippy::indexing_slicing,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "test crates use fixed fixture indices and long arrange blocks"
+)]
 
 mod helpers;
 

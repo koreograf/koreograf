@@ -3,6 +3,14 @@
 //! The "Environment variables" section in `docs/configuration.md` lists every
 //! `KOREOGRAF_*` name that appears in the server source.
 
+// Test crates use fixed fixture indices and long arrange blocks.
+#![allow(
+    clippy::indexing_slicing,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "test crates use fixed fixture indices and long arrange blocks"
+)]
+
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};

@@ -234,6 +234,10 @@ pub fn view(state: &Shared) -> AppResult<Effective> {
     load(state)
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "operations handler; split in a follow-up (#885)"
+)]
 pub fn save(state: &Shared, input: &SettingsWrite) -> AppResult<Effective> {
     if input.reset {
         let environments = state.store().global_environments()?;
@@ -358,6 +362,10 @@ fn from_env(state: &Shared) -> Effective {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "operations handler; split in a follow-up (#885)"
+)]
 fn from_saved(state: &Shared, rows: &HashMap<String, String>) -> AppResult<Effective> {
     let ldap_password = decrypt_secret(state, rows.get(LDAP_PASSWORD))?;
     let proxy_password = decrypt_secret(state, rows.get(PROXY_PASSWORD))?;
@@ -482,6 +490,10 @@ fn empty_ldap() -> LdapConfig {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "operations handler; split in a follow-up (#885)"
+)]
 fn validate(input: &SettingsWrite, current: &Effective, store: &dyn Backend) -> AppResult<Draft> {
     let ldap_mode = match input.ldap_mode.trim().to_ascii_lowercase().as_str() {
         "ldap" => "ldap",
@@ -926,15 +938,17 @@ fn percent_decode(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            if let Some(decoded) = hex_byte(bytes[index + 1], bytes[index + 2]) {
-                out.push(decoded);
-                index += 3;
-                continue;
+    while let Some(&byte) = bytes.get(index) {
+        if byte == b'%' {
+            if let (Some(&high), Some(&low)) = (bytes.get(index + 1), bytes.get(index + 2)) {
+                if let Some(decoded) = hex_byte(high, low) {
+                    out.push(decoded);
+                    index += 3;
+                    continue;
+                }
             }
         }
-        out.push(bytes[index]);
+        out.push(byte);
         index += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
@@ -1377,13 +1391,20 @@ pub(super) fn write_extra_files(data_dir: &Path, files: &[(String, Vec<u8>)]) ->
     for (name, bytes) in files {
         let parts =
             state_file_parts(name).ok_or_else(|| ApiError::bad("the_backup_cannot_be_read"))?;
+        let team = parts
+            .get(1)
+            .copied()
+            .ok_or_else(|| ApiError::bad("the_backup_cannot_be_read"))?;
+        let Some(file) = parts.last().copied() else {
+            return Err(ApiError::bad("the_backup_cannot_be_read"));
+        };
         let mut dir = ensure_dir(data_dir, "cache")?;
-        dir = ensure_dir(&dir, parts[1])?;
+        dir = ensure_dir(&dir, team)?;
         dir = ensure_dir(&dir, "tofu-state")?;
-        for part in &parts[3..parts.len() - 1] {
+        for part in parts.get(3..parts.len() - 1).unwrap_or_default() {
             dir = ensure_dir(&dir, part)?;
         }
-        let target = dir.join(parts[parts.len() - 1]);
+        let target = dir.join(file);
         match fs::symlink_metadata(&target) {
             Ok(meta) if meta.is_file() => {}
             Ok(_) => return Err(ApiError::bad("the_backup_cannot_be_read")),
@@ -1424,8 +1445,8 @@ fn state_file_parts(name: &str) -> Option<Vec<&str>> {
     }
     let parts: Vec<&str> = name.split('/').collect();
     if parts.len() < 4
-        || parts[0] != "cache"
-        || parts[2] != "tofu-state"
+        || parts.first().copied() != Some("cache")
+        || parts.get(2).copied() != Some("tofu-state")
         || !parts.iter().all(|part| safe_component(part))
     {
         return None;
@@ -1634,52 +1655,63 @@ pub(crate) fn prepare_with(cfg: &Config, options: &Options) -> anyhow::Result<()
     fs::create_dir_all(&cfg.data_dir)?;
     let data_dir = std::path::absolute(&cfg.data_dir)?;
     remove_stale_staging(&data_dir);
-    if let Some(file) = &options.restore_from {
-        if !is_empty(&data_dir) {
-            tracing::warn!(
-                file = %file.display(),
-                "KOREOGRAF_RESTORE_FROM is ignored because the data directory already holds data"
-            );
-        } else {
-            let bytes = fs::read(file).map_err(|err| {
-                anyhow::anyhow!("The restore file {} cannot be read: {err}", file.display())
-            })?;
-            let summary =
-                restore_startup(&data_dir, &bytes, cfg.container_image).map_err(|err| {
-                    anyhow::anyhow!("Restore from {} failed: {}", file.display(), describe(&err))
-                })?;
-            tracing::info!(
-                file = %file.display(),
-                koreograf = %summary.koreograf,
-                includes = %summary.includes.join(","),
-                "restored the installation from the startup backup"
-            );
-            mark_applied(file);
-        }
+    restore_at_startup(cfg, options, &data_dir)?;
+    import_at_startup(cfg, options, &data_dir)?;
+    Ok(())
+}
+
+fn restore_at_startup(cfg: &Config, options: &Options, data_dir: &Path) -> anyhow::Result<()> {
+    let Some(file) = &options.restore_from else {
+        return Ok(());
+    };
+    if !is_empty(data_dir) {
+        tracing::warn!(
+            file = %file.display(),
+            "KOREOGRAF_RESTORE_FROM is ignored because the data directory already holds data"
+        );
+        return Ok(());
     }
-    if let Some(source) = &options.import_from {
-        if !is_empty(&data_dir) {
-            tracing::warn!(
-                directory = %source.display(),
-                "KOREOGRAF_IMPORT_FROM is ignored because the data directory already holds data"
-            );
-        } else {
-            let report = import_directory(cfg, source, options)?;
-            for path in &report.missing_paths {
-                tracing::warn!(
-                    path = %path,
-                    "an imported path does not exist in this container; it needs a mount or a change"
-                );
-            }
-            tracing::info!(
-                directory = %source.display(),
-                missing_paths = report.missing_paths.len(),
-                tofu_files = report.tofu_files,
-                path_map = report.path_map.len(),
-                "imported the existing data directory"
-            );
-        }
+    let bytes = fs::read(file).map_err(|err| {
+        anyhow::anyhow!("The restore file {} cannot be read: {err}", file.display())
+    })?;
+    let summary = restore_startup(data_dir, &bytes, cfg.container_image).map_err(|err| {
+        anyhow::anyhow!("Restore from {} failed: {}", file.display(), describe(&err))
+    })?;
+    tracing::info!(
+        file = %file.display(),
+        koreograf = %summary.koreograf,
+        includes = %summary.includes.join(","),
+        "restored the installation from the startup backup"
+    );
+    mark_applied(file);
+    Ok(())
+}
+
+fn import_at_startup(cfg: &Config, options: &Options, data_dir: &Path) -> anyhow::Result<()> {
+    let Some(source) = &options.import_from else {
+        return Ok(());
+    };
+    if !is_empty(data_dir) {
+        tracing::warn!(
+            directory = %source.display(),
+            "KOREOGRAF_IMPORT_FROM is ignored because the data directory already holds data"
+        );
+        return Ok(());
     }
+    let report = import_directory(cfg, source, options)?;
+    for path in &report.missing_paths {
+        tracing::warn!(
+            path = %path,
+            "an imported path does not exist in this container; it needs a mount or a change"
+        );
+    }
+    tracing::info!(
+        directory = %source.display(),
+        missing_paths = report.missing_paths.len(),
+        tofu_files = report.tofu_files,
+        path_map = report.path_map.len(),
+        "imported the existing data directory"
+    );
     Ok(())
 }
 
@@ -2572,9 +2604,9 @@ impl DurationHistogram {
     fn observe(&mut self, seconds: f64) {
         self.count += 1;
         self.sum += seconds;
-        for (index, bound) in DURATION_BUCKETS.iter().enumerate() {
+        for (bucket, bound) in self.buckets.iter_mut().zip(DURATION_BUCKETS.iter()) {
             if seconds <= *bound {
-                self.buckets[index] += 1;
+                *bucket += 1;
             }
         }
     }
@@ -2784,6 +2816,10 @@ impl Metrics {
         );
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "operations handler; split in a follow-up (#885)"
+    )]
     pub(crate) fn render(&self, caches: &[CacheGauge], pending: u64) -> String {
         let Ok(book) = self.inner.lock() else {
             return String::new();
@@ -2824,7 +2860,7 @@ impl Metrics {
             "Runtime of jobs that began execution, in seconds.",
         );
         for ((tool, playbook, status), histogram) in &book.durations {
-            for (index, bound) in DURATION_BUCKETS.iter().enumerate() {
+            for (bucket, bound) in histogram.buckets.iter().zip(DURATION_BUCKETS.iter()) {
                 let le = bound.to_string();
                 sample(
                     &mut out,
@@ -2835,7 +2871,7 @@ impl Metrics {
                         ("status", status),
                         ("le", &le),
                     ],
-                    histogram.buckets[index],
+                    *bucket,
                 );
             }
             sample(
@@ -3038,6 +3074,10 @@ impl Metrics {
         Some(events)
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "operations handler; split in a follow-up (#885)"
+    )]
     fn record_close(
         &self,
         job_id: &str,

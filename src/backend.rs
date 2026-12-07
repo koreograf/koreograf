@@ -4088,6 +4088,10 @@ impl Backend for PostgresBackend {
         })
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "database adapter; split in a follow-up (#885)"
+    )]
     fn update_template_group(&self, item: &TemplateGroup) -> AppResult<()> {
         self.with_client(|mut client| async move {
             let position = projects::template_group_position(item.position)?;
@@ -4170,6 +4174,10 @@ impl Backend for PostgresBackend {
         })
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "database adapter; split in a follow-up (#885)"
+    )]
     fn replace_template_groups(
         &self,
         team_id: &str,
@@ -4561,6 +4569,10 @@ impl Backend for PostgresBackend {
         })
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "database adapter; split in a follow-up (#885)"
+    )]
     fn glance_jobs(
         &self,
         team_id: &str,
@@ -5712,6 +5724,12 @@ impl Backend for PostgresBackend {
 
 #[cfg(test)]
 mod read_pool_tests {
+    #![allow(
+        clippy::indexing_slicing,
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        reason = "test modules use fixed fixture indices and long arrange blocks"
+    )]
     use std::sync::mpsc;
     use std::sync::Arc;
     use std::time::Duration;
@@ -5758,6 +5776,12 @@ mod read_pool_tests {
 
 #[cfg(test)]
 mod admin_race_tests {
+    #![allow(
+        clippy::indexing_slicing,
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        reason = "test modules use fixed fixture indices and long arrange blocks"
+    )]
     use std::sync::{Arc, Barrier};
 
     use super::*;
@@ -5873,6 +5897,12 @@ mod admin_race_tests {
 
 #[cfg(test)]
 mod migration_tests {
+    #![allow(
+        clippy::indexing_slicing,
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        reason = "test modules use fixed fixture indices and long arrange blocks"
+    )]
     use super::*;
 
     async fn postgres_version(client: &tokio_postgres::Client) -> u32 {

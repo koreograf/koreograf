@@ -567,6 +567,10 @@ pub async fn relaunch_job(
     Ok((StatusCode::ACCEPTED, Json(JobResponse::new(&job, None))))
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "job execution step; split in a follow-up (#885)"
+)]
 pub async fn job_events(
     State(state): State<Shared>,
     user: AuthUser,

@@ -17,6 +17,10 @@ use crate::Shared;
 
 use super::model::{Dispatch, LaunchOverrides, LaunchRequest, RelaunchOverrides};
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "job execution step; split in a follow-up (#885)"
+)]
 pub fn launch(state: &Shared, req: LaunchRequest) -> AppResult<String> {
     if state.in_maintenance() {
         return Err(ApiError::bad("maintenance_mode_is_active"));
@@ -236,6 +240,10 @@ fn local_launch_refused(
     Ok(!allowed)
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "job execution step; split in a follow-up (#885)"
+)]
 pub fn relaunch(
     state: &Shared,
     source_id: &str,
@@ -341,6 +349,10 @@ pub fn relaunch(
 /// Applies the prompted overrides of a relaunch onto the stored parameters.
 /// The rules match a template launch: every override needs the master flag,
 /// its entry in the per-field list, or `launch_with_options`.
+#[allow(
+    clippy::too_many_lines,
+    reason = "job execution step; split in a follow-up (#885)"
+)]
 fn apply_relaunch_overrides(
     state: &Shared,
     db: &dyn crate::backend::Backend,
@@ -660,6 +672,10 @@ fn replace_credential_kind(list: &mut Vec<Value>, credential: &db::Credential) {
     list.push(credential_entry(credential));
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "job execution step; split in a follow-up (#885)"
+)]
 fn parameters_for_launch(
     state: &Shared,
     db: &dyn crate::backend::Backend,
@@ -925,6 +941,10 @@ fn validate_launch_spec_fields<'a>(
     Ok(())
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "job execution step; split in a follow-up (#885)"
+)]
 fn capture_parameters(
     db: &dyn crate::backend::Backend,
     template: &db::Template,
@@ -1141,6 +1161,10 @@ pub fn discard_project_checkout(state: &Shared, project: &db::Project) {
     let _ = std::fs::remove_dir_all(dest);
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "job execution step; split in a follow-up (#885)"
+)]
 pub async fn sync_project(state: &Shared, project: &db::Project, by: &str) -> AppResult<String> {
     if project.source_type != "git" {
         activity::note(
@@ -1302,6 +1326,10 @@ pub fn cancel_workflow(state: &Shared, run_id: &str) -> AppResult<()> {
     Ok(())
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "job execution step; split in a follow-up (#885)"
+)]
 pub fn launch_workflow(
     state: &Shared,
     team_id: &str,
@@ -1520,6 +1548,10 @@ fn refresh(
     Ok(phase)
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "job execution step; split in a follow-up (#885)"
+)]
 fn apply_step(
     state: &Shared,
     wf_job_id: &str,
@@ -1680,6 +1712,10 @@ fn workflow_hook_refuses_local_run(
     Ok(false)
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "job execution step; split in a follow-up (#885)"
+)]
 pub fn accept_hook(
     state: &Shared,
     hook: &Hook,
@@ -1834,10 +1870,13 @@ pub fn accept_hook(
             return Err(ApiError::bad("the_hook_has_no_target"));
         }
     }
+    let first_alert = matched
+        .first()
+        .map(|event| event.alertname.as_str())
+        .unwrap_or_default();
     let summary = format!(
-        "{marker}{} alert(s) started, first {}.",
-        matched.len(),
-        matched[0].alertname
+        "{marker}{} alert(s) started, first {first_alert}.",
+        matched.len()
     );
     let id = Uuid::new_v4().to_string();
     {

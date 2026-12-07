@@ -137,6 +137,12 @@ pub fn event_vars(event: &AlertEvent) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::indexing_slicing,
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        reason = "test modules use fixed fixture indices and long arrange blocks"
+    )]
     use super::*;
     use serde_json::json;
 

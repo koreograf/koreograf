@@ -68,6 +68,10 @@ pub async fn status(State(state): State<Shared>, _user: AuthUser) -> Response {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "assistant handler; split in a follow-up (#885)"
+)]
 pub async fn chat(
     State(state): State<Shared>,
     user: AuthUser,

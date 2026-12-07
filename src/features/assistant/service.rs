@@ -185,6 +185,10 @@ struct ToolCall {
     arguments: Value,
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "assistant handler; split in a follow-up (#885)"
+)]
 async fn request_chat(
     config: &LlmConfig,
     messages: &[Value],
@@ -201,8 +205,10 @@ async fn request_chat(
         "stream": false,
     });
     if let Some(tools) = tools {
-        body["tools"] = tools.clone();
-        body["tool_choice"] = json!("auto");
+        if let Some(object) = body.as_object_mut() {
+            object.insert("tools".into(), tools.clone());
+            object.insert("tool_choice".into(), json!("auto"));
+        }
     }
     let mut request = client.post(config.request_url()).json(&body);
     if config.has_api_key() {
@@ -231,24 +237,37 @@ async fn request_chat(
         .json()
         .await
         .map_err(|_| LlmError::InvalidResponse)?;
-    let message = payload["choices"][0]["message"]
-        .as_object()
+    let message = payload
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|choices| choices.first())
+        .and_then(|choice| choice.get("message"))
+        .and_then(Value::as_object)
         .map(|object| Value::Object(object.clone()))
         .ok_or(LlmError::InvalidResponse)?;
-    let content = message["content"].as_str().unwrap_or("").trim().to_string();
-    let calls = message["tool_calls"]
-        .as_array()
+    let content = message
+        .get("content")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let calls = message
+        .get("tool_calls")
+        .and_then(Value::as_array)
         .map(|items| {
             items
                 .iter()
                 .filter_map(|item| {
-                    let name = item["function"]["name"].as_str()?.to_string();
-                    let id = item["id"]
-                        .as_str()
+                    let function = item.get("function")?;
+                    let name = function.get("name").and_then(Value::as_str)?.to_string();
+                    let id = item
+                        .get("id")
+                        .and_then(Value::as_str)
                         .map(str::to_string)
                         .unwrap_or_else(|| format!("call_{name}"));
-                    let arguments = item["function"]["arguments"]
-                        .as_str()
+                    let arguments = function
+                        .get("arguments")
+                        .and_then(Value::as_str)
                         .and_then(|raw| serde_json::from_str(raw).ok())
                         .unwrap_or_else(|| json!({}));
                     Some(ToolCall {
@@ -277,6 +296,10 @@ pub(super) struct ToolOutcome {
     pub(super) pending: Option<PendingActionResponse>,
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "assistant handler; split in a follow-up (#885)"
+)]
 pub(super) async fn run_tools(
     state: &Shared,
     user: &AuthUser,
@@ -384,6 +407,10 @@ pub(super) async fn run_tools(
     ))
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "assistant handler; split in a follow-up (#885)"
+)]
 async fn read_tool(
     state: &Shared,
     credential: &Credential,
@@ -563,15 +590,15 @@ async fn action_target(
         };
         return items
             .iter()
-            .find(|item| item["id"].as_str() == Some(id))
-            .and_then(|item| item["name"].as_str())
+            .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
+            .and_then(|item| item.get("name").and_then(Value::as_str))
             .map(str::to_string);
     }
     let path = format!("/api/jobs/{}", encode_segment(id));
     let job = api_json(state, credential, Method::GET, &path, Some(team))
         .await
         .ok()?;
-    job["name"].as_str().map(str::to_string)
+    job.get("name").and_then(Value::as_str).map(str::to_string)
 }
 
 pub(super) fn is_context_kind(kind: &str) -> bool {
@@ -581,6 +608,10 @@ pub(super) fn is_context_kind(kind: &str) -> bool {
 /// Loads the page the user is looking at through the caller's own API session
 /// and team. The reference carries only a type and an id; every word of the
 /// resulting block comes from the API after redaction.
+#[allow(
+    clippy::too_many_lines,
+    reason = "assistant handler; split in a follow-up (#885)"
+)]
 pub(super) async fn chat_context(
     state: &Shared,
     credential: &Credential,
@@ -745,10 +776,15 @@ pub(super) fn write_request(
     let launch_payload = || {
         let mut payload = json!({"trigger": "assistant"});
         if include_extra_vars {
-            payload["extra_vars"] = arguments
-                .get("extra_vars")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
+            if let Some(object) = payload.as_object_mut() {
+                object.insert(
+                    "extra_vars".into(),
+                    arguments
+                        .get("extra_vars")
+                        .cloned()
+                        .unwrap_or_else(|| json!({})),
+                );
+            }
         }
         payload
     };
@@ -1059,7 +1095,12 @@ async fn api_json(
 fn error_key(text: &str) -> String {
     serde_json::from_str::<Value>(text)
         .ok()
-        .and_then(|value| value["error"].as_str().map(str::to_string))
+        .and_then(|value| {
+            value
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .unwrap_or_else(|| "request_failed".to_string())
 }
 
@@ -1352,6 +1393,10 @@ fn encode_segment(value: &str) -> String {
     out
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "assistant handler; split in a follow-up (#885)"
+)]
 fn tool_specs() -> Value {
     let team = json!({"type": "object", "properties": {"team_id": {"type": "string"}}});
     let id = json!({

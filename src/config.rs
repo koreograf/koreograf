@@ -264,6 +264,10 @@ fn postgres_pool_size() -> usize {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "configuration parser; split in a follow-up (#885)"
+)]
 pub fn parse_database_config(
     url: &str,
     password_file: Option<PathBuf>,
@@ -599,6 +603,10 @@ pub struct Config {
 }
 
 impl Config {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "configuration parser; split in a follow-up (#885)"
+    )]
     pub fn from_env() -> Self {
         let ldap_url = env_string("KOREOGRAF_LDAP_URL");
         let mode = env_string("KOREOGRAF_LDAP_MODE");

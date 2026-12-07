@@ -396,7 +396,7 @@ pub fn parameters_with_limit(parameters: &str, limit: &str) -> Result<String, Ru
         };
         spec.insert("limit".into(), Value::String(limit.to_string()));
     }
-    check_ansible_spec(&params["spec"])?;
+    check_ansible_spec(params.get("spec").unwrap_or(&Value::Null))?;
     Ok(params.to_string())
 }
 
@@ -1064,22 +1064,12 @@ pub async fn execute(state: Shared, job_id: String) {
     forget_run(&state, &job_id);
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "runner step; split in a follow-up (#885)"
+)]
 async fn prepare_and_run(state: &Shared, job_id: &str) -> Result<(), RunnerError> {
-    let (job, template) = {
-        let db = state.store();
-        let job = db
-            .job(job_id)
-            .map_err(|e| RunnerError::internal(e.to_string()))?
-            .ok_or_else(|| RunnerError::internal("Job is missing."))?;
-        let template = match &job.template_id {
-            Some(id) => db
-                .template(id)
-                .map_err(|e| RunnerError::internal(e.to_string()))?
-                .ok_or_else(|| RunnerError::internal("Job template is missing."))?,
-            None => return Err(RunnerError::internal("Job has no template.")),
-        };
-        (job, template)
-    };
+    let (job, template) = job_and_template(state, job_id)?;
     let original = template.clone();
     let mut template = with_saved_parameters(template, &job);
     if !known_tool(&template.tool) {
@@ -1103,28 +1093,11 @@ async fn prepare_and_run(state: &Shared, job_id: &str) -> Result<(), RunnerError
     }
     let local_tool = local_tool_available(state, &template.tool);
     let can_run = controller_can_run(settings.runner, state.cfg.container_image, local_tool);
-    if !can_run && template.environment_id.is_none() {
-        let default = settings.default_environment(&template.tool);
-        if default.is_empty() {
-            return Err(RunnerError::spec(missing_default_environment(
-                &template.tool,
-            )));
-        }
-        template.environment_id = Some(default.to_string());
-    }
+    let default = settings.default_environment(&template.tool);
+    ensure_default_environment(&mut template, can_run, default)?;
 
-    let work = state.cfg.data_dir.join("jobs").join(job_id);
-    let stage = work.join("project");
-    fs::create_dir_all(&stage).map_err(|e| RunnerError::filesystem(e.to_string()))?;
+    let (work, stage, cache) = prepare_workspace(state, job_id, &job.team_id)?;
     let _scrub = SecretScrub { work: work.clone() };
-    let cache = state.cfg.data_dir.join("cache").join(&job.team_id);
-    for sub in ["collections", "roles", "tofu", "tofu-state"] {
-        let path = cache.join(sub);
-        fs::create_dir_all(&path).map_err(|e| RunnerError::filesystem(e.to_string()))?;
-        if sub == "tofu-state" {
-            set_private(&path)?;
-        }
-    }
 
     if settings.proxy.explicit && settings.proxy.is_set() {
         log(
@@ -1136,52 +1109,11 @@ async fn prepare_and_run(state: &Shared, job_id: &str) -> Result<(), RunnerError
     } else if !settings.proxy.explicit && !settings.proxy.job_pairs().is_empty() {
         log(state, job_id, "system", "HTTP proxy from the environment.");
     }
-    let project = load_project(state, &template).await?;
-    let project_credential = match &project {
-        Some(project) if project.source_type == "git" => project_credential_secret(state, project)?,
-        _ => None,
-    };
-    if let Some(project) = &project {
-        let source = materialize_project(
-            project,
-            &state.cfg.data_dir,
-            &settings.proxy,
-            template.update_on_launch,
-            &state.cfg.project_roots,
-            project_credential.as_ref(),
-        )
-        .await
-        .map_err(sync_log_line)?;
-        if project.source_type == "git" {
-            if let Some(commit) = head_commit_full(&source).await {
-                store_project_commit(state, job_id, &commit);
-            }
-        }
-        if project.source_type == "git" && !template.update_on_launch {
-            log(
-                state,
-                job_id,
-                "system",
-                "Using the checkout from the last sync.",
-            );
-        }
-        copy_tree(&source, &stage)?;
-    }
+    let (project, project_credential) =
+        materialize_job_project(state, job_id, &template, &settings.proxy, &stage).await?;
 
-    let mut entrypoint = template.entrypoint.clone();
     let spec: Value = serde_json::from_str(&template.spec).unwrap_or(Value::Null);
-    if template.tool == "shell" && entrypoint.is_empty() {
-        let script = spec.get("script").and_then(Value::as_str).ok_or_else(|| {
-            RunnerError::spec("A shell template needs a script or an entry path.")
-        })?;
-        fs::write(stage.join("inline.sh"), script)
-            .map_err(|e| RunnerError::filesystem(e.to_string()))?;
-        entrypoint = "inline.sh".into();
-    }
-    if entrypoint.is_empty() {
-        return Err(RunnerError::spec("Entry path is missing."));
-    }
-    check_relative(&entrypoint)?;
+    let entrypoint = prepare_entrypoint(&template, &spec, &stage)?;
 
     let inventory_rel = write_job_inventory(state, &template, &work)?;
     fs::write(work.join("wrapper.sh"), WRAPPER)
@@ -1206,47 +1138,8 @@ async fn prepare_and_run(state: &Shared, job_id: &str) -> Result<(), RunnerError
             &db::json_object(&job.extra_vars),
         )
     };
-    let use_container = should_container(settings.runner, template.environment_id.is_some());
-    let runtime = if use_container {
-        detect_runtime().await
-    } else {
-        None
-    };
-    let environment = if template.environment_id.is_some() {
-        load_environment(state, &template, &job.launched_by)?
-    } else {
-        None
-    };
-
-    let container_mode = match (use_container, runtime.clone(), environment.clone()) {
-        (true, Some(bin), Some(env)) => Some((bin, env)),
-        (true, None, Some(_)) if settings.runner == RunnerMode::Docker => {
-            if state.cfg.container_image {
-                return Err(RunnerError::runtime(CONTAINER_SOCKET_MISSING));
-            }
-            return Err(RunnerError::runtime(
-                "An execution environment is set, but neither Docker nor Podman is reachable.",
-            ));
-        }
-        (true, None, Some(_)) => {
-            log(state, job_id, "system", AUTO_WITHOUT_RUNTIME);
-            None
-        }
-        _ => {
-            if settings.runner == RunnerMode::Local && template.environment_id.is_some() {
-                log(
-                    state,
-                    job_id,
-                    "system",
-                    "Runner mode is local. The execution environment is ignored.",
-                );
-            }
-            None
-        }
-    };
-    if state.cfg.container_image && container_mode.is_none() {
-        return Err(RunnerError::runtime(CONTAINER_SOCKET_MISSING));
-    }
+    let container_mode =
+        resolve_container_mode(state, job_id, settings.runner, &template, &job.launched_by).await?;
 
     let view_work = if container_mode.is_some() {
         "/runner/work".to_string()
@@ -1419,42 +1312,10 @@ async fn prepare_and_run(state: &Shared, job_id: &str) -> Result<(), RunnerError
             )
             .await
         } else {
-            if state.cfg.local_jobs == LocalJobs::Admins {
-                let allowed = {
-                    let db = state.store();
-                    let launcher =
-                        crate::features::identity::launcher_is_admin(db, &job.launched_by)
-                            .map_err(|e| RunnerError::internal(e.to_string()))?;
-                    let params = db::json_object(&job.parameters);
-                    let matches =
-                        crate::features::identity::command_matches_template(&original, &params);
-                    let workflow_id =
-                        match job.workflow_job_id.as_deref().filter(|id| !id.is_empty()) {
-                            Some(id) => db
-                                .workflow_job(id)
-                                .map_err(|e| RunnerError::internal(e.to_string()))?
-                                .and_then(|run| run.workflow_id),
-                            None => None,
-                        };
-                    let requires_workflow = job
-                        .workflow_job_id
-                        .as_deref()
-                        .is_some_and(|id| !id.is_empty())
-                        || !matches;
-                    let content = crate::features::identity::content_saved_by_admin(
-                        db,
-                        &template,
-                        workflow_id.as_deref(),
-                        requires_workflow,
-                    )
-                    .map_err(|e| RunnerError::internal(e.to_string()))?;
-                    launcher && content
-                };
-                if !allowed {
-                    return Err(RunnerError::spec(
-                        "Local runs are limited to administrators.",
-                    ));
-                }
+            if !local_run_allowed(state, &job, &template, &original)? {
+                return Err(RunnerError::spec(
+                    "Local runs are limited to administrators.",
+                ));
             }
             log(state, job_id, "system", "Local run on the controller.");
             let mut cmd = Command::new("sh");
@@ -1528,6 +1389,206 @@ async fn prepare_and_run(state: &Shared, job_id: &str) -> Result<(), RunnerError
     }
     finish(state, job_id, exit == 0);
     Ok(())
+}
+
+fn ensure_default_environment(
+    template: &mut Template,
+    can_run: bool,
+    default: &str,
+) -> Result<(), RunnerError> {
+    if can_run || template.environment_id.is_some() {
+        return Ok(());
+    }
+    if default.is_empty() {
+        return Err(RunnerError::spec(missing_default_environment(
+            &template.tool,
+        )));
+    }
+    template.environment_id = Some(default.to_string());
+    Ok(())
+}
+
+fn prepare_workspace(
+    state: &Shared,
+    job_id: &str,
+    team_id: &str,
+) -> Result<(PathBuf, PathBuf, PathBuf), RunnerError> {
+    let work = state.cfg.data_dir.join("jobs").join(job_id);
+    let stage = work.join("project");
+    fs::create_dir_all(&stage).map_err(|e| RunnerError::filesystem(e.to_string()))?;
+    let cache = state.cfg.data_dir.join("cache").join(team_id);
+    for sub in ["collections", "roles", "tofu", "tofu-state"] {
+        let path = cache.join(sub);
+        fs::create_dir_all(&path).map_err(|e| RunnerError::filesystem(e.to_string()))?;
+        if sub == "tofu-state" {
+            set_private(&path)?;
+        }
+    }
+    Ok((work, stage, cache))
+}
+
+fn job_and_template(state: &Shared, job_id: &str) -> Result<(db::Job, Template), RunnerError> {
+    let db = state.store();
+    let job = db
+        .job(job_id)
+        .map_err(|e| RunnerError::internal(e.to_string()))?
+        .ok_or_else(|| RunnerError::internal("Job is missing."))?;
+    let template = match &job.template_id {
+        Some(id) => db
+            .template(id)
+            .map_err(|e| RunnerError::internal(e.to_string()))?
+            .ok_or_else(|| RunnerError::internal("Job template is missing."))?,
+        None => return Err(RunnerError::internal("Job has no template.")),
+    };
+    Ok((job, template))
+}
+
+async fn materialize_job_project(
+    state: &Shared,
+    job_id: &str,
+    template: &Template,
+    proxy: &ProxySettings,
+    stage: &Path,
+) -> Result<(Option<Project>, Option<Value>), RunnerError> {
+    let project = load_project(state, template).await?;
+    let project_credential = match &project {
+        Some(project) if project.source_type == "git" => project_credential_secret(state, project)?,
+        _ => None,
+    };
+    if let Some(project) = &project {
+        let source = materialize_project(
+            project,
+            &state.cfg.data_dir,
+            proxy,
+            template.update_on_launch,
+            &state.cfg.project_roots,
+            project_credential.as_ref(),
+        )
+        .await
+        .map_err(sync_log_line)?;
+        if project.source_type == "git" {
+            if let Some(commit) = head_commit_full(&source).await {
+                store_project_commit(state, job_id, &commit);
+            }
+        }
+        if project.source_type == "git" && !template.update_on_launch {
+            log(
+                state,
+                job_id,
+                "system",
+                "Using the checkout from the last sync.",
+            );
+        }
+        copy_tree(&source, stage)?;
+    }
+    Ok((project, project_credential))
+}
+
+fn prepare_entrypoint(
+    template: &Template,
+    spec: &Value,
+    stage: &Path,
+) -> Result<String, RunnerError> {
+    let mut entrypoint = template.entrypoint.clone();
+    if template.tool == "shell" && entrypoint.is_empty() {
+        let script = spec.get("script").and_then(Value::as_str).ok_or_else(|| {
+            RunnerError::spec("A shell template needs a script or an entry path.")
+        })?;
+        fs::write(stage.join("inline.sh"), script)
+            .map_err(|e| RunnerError::filesystem(e.to_string()))?;
+        entrypoint = "inline.sh".into();
+    }
+    if entrypoint.is_empty() {
+        return Err(RunnerError::spec("Entry path is missing."));
+    }
+    check_relative(&entrypoint)?;
+    Ok(entrypoint)
+}
+
+async fn resolve_container_mode(
+    state: &Shared,
+    job_id: &str,
+    runner: RunnerMode,
+    template: &Template,
+    launched_by: &str,
+) -> Result<Option<(String, Environment)>, RunnerError> {
+    let use_container = should_container(runner, template.environment_id.is_some());
+    let runtime = if use_container {
+        detect_runtime().await
+    } else {
+        None
+    };
+    let environment = if template.environment_id.is_some() {
+        load_environment(state, template, launched_by)?
+    } else {
+        None
+    };
+    let mode = match (use_container, runtime, environment) {
+        (true, Some(bin), Some(env)) => Some((bin, env)),
+        (true, None, Some(_)) if runner == RunnerMode::Docker => {
+            if state.cfg.container_image {
+                return Err(RunnerError::runtime(CONTAINER_SOCKET_MISSING));
+            }
+            return Err(RunnerError::runtime(
+                "An execution environment is set, but neither Docker nor Podman is reachable.",
+            ));
+        }
+        (true, None, Some(_)) => {
+            log(state, job_id, "system", AUTO_WITHOUT_RUNTIME);
+            None
+        }
+        _ => {
+            if runner == RunnerMode::Local && template.environment_id.is_some() {
+                log(
+                    state,
+                    job_id,
+                    "system",
+                    "Runner mode is local. The execution environment is ignored.",
+                );
+            }
+            None
+        }
+    };
+    if state.cfg.container_image && mode.is_none() {
+        return Err(RunnerError::runtime(CONTAINER_SOCKET_MISSING));
+    }
+    Ok(mode)
+}
+
+fn local_run_allowed(
+    state: &Shared,
+    job: &db::Job,
+    template: &Template,
+    original: &Template,
+) -> Result<bool, RunnerError> {
+    if state.cfg.local_jobs != LocalJobs::Admins {
+        return Ok(true);
+    }
+    let db = state.store();
+    let launcher = crate::features::identity::launcher_is_admin(db, &job.launched_by)
+        .map_err(|e| RunnerError::internal(e.to_string()))?;
+    let params = db::json_object(&job.parameters);
+    let matches = crate::features::identity::command_matches_template(original, &params);
+    let workflow_id = match job.workflow_job_id.as_deref().filter(|id| !id.is_empty()) {
+        Some(id) => db
+            .workflow_job(id)
+            .map_err(|e| RunnerError::internal(e.to_string()))?
+            .and_then(|run| run.workflow_id),
+        None => None,
+    };
+    let requires_workflow = job
+        .workflow_job_id
+        .as_deref()
+        .is_some_and(|id| !id.is_empty())
+        || !matches;
+    let content = crate::features::identity::content_saved_by_admin(
+        db,
+        template,
+        workflow_id.as_deref(),
+        requires_workflow,
+    )
+    .map_err(|e| RunnerError::internal(e.to_string()))?;
+    Ok(launcher && content)
 }
 
 const AUTO_WITHOUT_RUNTIME: &str = "No container runtime is reachable. The run stays on the controller. Mount the Docker socket, or set the runner mode to docker to fail instead.";
@@ -1761,59 +1822,10 @@ fn apply_credentials(
     let mut used_files = Vec::new();
     let mut vault_lines = Vec::new();
     for (index, id) in ids.iter().enumerate() {
-        let credential = {
-            let db = state.store();
-            db.credential(id)
-                .map_err(|e| RunnerError::internal(e.to_string()))?
-                .ok_or_else(|| RunnerError::credentials("Credential is missing."))?
-        };
-        if credential.team_id != template.team_id {
-            return Err(RunnerError::credentials(
-                "The credential belongs to another team.",
-            ));
-        }
-        let plain = state
-            .decrypt(&credential.secret_blob)
-            .map_err(|_| RunnerError::credentials("Credentials cannot be read."))?;
-        let secret: Value = serde_json::from_str(&plain)
-            .map_err(|_| RunnerError::credentials("Credentials are not JSON."))?;
-        let prepared = crate::features::credentials::prepare(
-            credential.kind.as_str(),
-            &secret,
-            container,
-            work,
-        )
-        .map_err(RunnerError::credentials)?;
-        let mut part = prepared.env;
-        if credential.kind == "vault" {
-            part.retain(|(key, _)| key != "KOREOGRAF_VAULT_FILE" && key != "KOREOGRAF_VAULT_ID");
-        }
-        let mut vault_name = None;
-        for (name, body) in prepared.files {
-            let unique = unique_file_name(&used_files, &name, index);
-            if unique != name {
-                for (_, value) in &mut part {
-                    if let Some(prefix) = value.strip_suffix(&name) {
-                        *value = format!("{prefix}{unique}");
-                    }
-                }
-            }
-            if name == "vault.pass" {
-                vault_name = Some(unique.clone());
-            }
-            used_files.push(unique.clone());
-            write_secret(&work.join(&unique), &body)?;
-        }
-        if credential.kind == "vault" {
-            let name =
-                vault_name.ok_or_else(|| RunnerError::credentials("Vault file is missing."))?;
-            let label = secret
-                .get("vault_id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim();
-            let path = guest_path(container, work, &name);
-            vault_lines.push(vault_list_line(label, &path)?);
+        let (part, vault_line) =
+            prepare_credential(state, template, id, index, work, container, &mut used_files)?;
+        if let Some(line) = vault_line {
+            vault_lines.push(line);
         }
         env.extend(part);
     }
@@ -1825,6 +1837,71 @@ fn apply_credentials(
         ));
     }
     Ok(())
+}
+
+type CredentialPart = (Vec<(String, String)>, Option<String>);
+
+fn prepare_credential(
+    state: &Shared,
+    template: &Template,
+    id: &str,
+    index: usize,
+    work: &Path,
+    container: bool,
+    used_files: &mut Vec<String>,
+) -> Result<CredentialPart, RunnerError> {
+    let credential = {
+        let db = state.store();
+        db.credential(id)
+            .map_err(|e| RunnerError::internal(e.to_string()))?
+            .ok_or_else(|| RunnerError::credentials("Credential is missing."))?
+    };
+    if credential.team_id != template.team_id {
+        return Err(RunnerError::credentials(
+            "The credential belongs to another team.",
+        ));
+    }
+    let plain = state
+        .decrypt(&credential.secret_blob)
+        .map_err(|_| RunnerError::credentials("Credentials cannot be read."))?;
+    let secret: Value = serde_json::from_str(&plain)
+        .map_err(|_| RunnerError::credentials("Credentials are not JSON."))?;
+    let prepared =
+        crate::features::credentials::prepare(credential.kind.as_str(), &secret, container, work)
+            .map_err(RunnerError::credentials)?;
+    let mut part = prepared.env;
+    if credential.kind == "vault" {
+        part.retain(|(key, _)| key != "KOREOGRAF_VAULT_FILE" && key != "KOREOGRAF_VAULT_ID");
+    }
+    let mut vault_name = None;
+    for (name, body) in prepared.files {
+        let unique = unique_file_name(used_files, &name, index);
+        if unique != name {
+            for (_, value) in &mut part {
+                if let Some(prefix) = value.strip_suffix(&name) {
+                    *value = format!("{prefix}{unique}");
+                }
+            }
+        }
+        if name == "vault.pass" {
+            vault_name = Some(unique.clone());
+        }
+        used_files.push(unique.clone());
+        write_secret(&work.join(&unique), &body)?;
+    }
+    let vault_line = if credential.kind == "vault" {
+        let name = vault_name.ok_or_else(|| RunnerError::credentials("Vault file is missing."))?;
+        let label = secret
+            .get("vault_id")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
+        let path = guest_path(container, work, &name);
+        Some(vault_list_line(label, &path)?)
+    } else {
+        None
+    };
+    Ok((part, vault_line))
 }
 
 fn galaxy_credential_env(
@@ -2259,12 +2336,14 @@ fn valid_repository_component(component: &str) -> bool {
         return false;
     }
     let bytes = component.as_bytes();
-    if !is_lower_alphanumeric(bytes[0]) {
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    if !is_lower_alphanumeric(first) {
         return false;
     }
     let mut index = 1;
-    while index < bytes.len() {
-        let current = bytes[index];
+    while let Some(&current) = bytes.get(index) {
         if is_lower_alphanumeric(current) {
             index += 1;
             continue;
@@ -2273,14 +2352,20 @@ fn valid_repository_component(component: &str) -> bool {
             return false;
         }
         let start = index;
-        while index < bytes.len() && matches!(bytes[index], b'.' | b'_' | b'-') {
+        while bytes
+            .get(index)
+            .is_some_and(|byte| matches!(*byte, b'.' | b'_' | b'-'))
+        {
             index += 1;
         }
-        let separator = &component[start..index];
+        let separator = component.get(start..index).unwrap_or_default();
         if !matches!(separator, "." | "_" | "__") && !separator.chars().all(|ch| ch == '-') {
             return false;
         }
-        if index >= bytes.len() || !is_lower_alphanumeric(bytes[index]) {
+        if !bytes
+            .get(index)
+            .is_some_and(|byte| is_lower_alphanumeric(*byte))
+        {
             return false;
         }
     }
@@ -2744,17 +2829,17 @@ fn percent_decode(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            if let (Some(high), Some(low)) =
-                (hex_digit(bytes[index + 1]), hex_digit(bytes[index + 2]))
-            {
-                out.push(high * 16 + low);
-                index += 3;
-                continue;
+    while let Some(&byte) = bytes.get(index) {
+        if byte == b'%' {
+            if let (Some(&high), Some(&low)) = (bytes.get(index + 1), bytes.get(index + 2)) {
+                if let (Some(high), Some(low)) = (hex_digit(high), hex_digit(low)) {
+                    out.push(high * 16 + low);
+                    index += 3;
+                    continue;
+                }
             }
         }
-        out.push(bytes[index]);
+        out.push(byte);
         index += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
@@ -3021,55 +3106,7 @@ fn git_auth_material(secret: &Value, url: &str) -> Result<Option<GitAuth>, Runne
         return Ok(None);
     }
     let dir = private_temp_dir()?;
-    let built = (|| -> Result<Vec<(String, String)>, RunnerError> {
-        let mut env = Vec::new();
-        if !password.is_empty() {
-            let password_file = dir.join("git.pass");
-            write_secret(&password_file, password)?;
-            let askpass = dir.join("git-askpass");
-            link_askpass(&askpass)?;
-            env.push(("GIT_ASKPASS".into(), askpass.display().to_string()));
-            env.push((
-                "KOREOGRAF_GIT_PASSWORD_FILE".into(),
-                password_file.display().to_string(),
-            ));
-            env.push(("GIT_TERMINAL_PROMPT".into(), "0".into()));
-            env.push((
-                "KOREOGRAF_GIT_USERNAME".into(),
-                if username.is_empty() {
-                    default_git_username(url).to_string()
-                } else {
-                    username.to_string()
-                },
-            ));
-        }
-        if !key.is_empty() {
-            let key_file = dir.join("git_key");
-            write_secret(&key_file, key)?;
-            let ssh = dir.join("git-ssh");
-            link_askpass(&ssh)?;
-            env.push(("GIT_SSH".into(), ssh.display().to_string()));
-            env.push(("GIT_SSH_VARIANT".into(), "ssh".into()));
-            env.push((
-                "KOREOGRAF_GIT_SSH_KEY".into(),
-                key_file.display().to_string(),
-            ));
-            if !passphrase.is_empty() {
-                let passphrase_file = dir.join("key.pass");
-                write_secret(&passphrase_file, passphrase)?;
-                let askpass = dir.join("ssh-askpass");
-                link_askpass(&askpass)?;
-                env.push(("SSH_ASKPASS".into(), askpass.display().to_string()));
-                env.push((
-                    "KOREOGRAF_SSH_ASKPASS_FILE".into(),
-                    passphrase_file.display().to_string(),
-                ));
-                env.push(("SSH_ASKPASS_REQUIRE".into(), "force".into()));
-                env.push(("DISPLAY".into(), ":0".into()));
-            }
-        }
-        Ok(env)
-    })();
+    let built = build_git_auth_env(&dir, username, password, key, passphrase, url);
     match built {
         Ok(env) => Ok(Some(GitAuth { dir, env })),
         Err(err) => {
@@ -3077,6 +3114,85 @@ fn git_auth_material(secret: &Value, url: &str) -> Result<Option<GitAuth>, Runne
             Err(err)
         }
     }
+}
+
+fn build_git_auth_env(
+    dir: &Path,
+    username: &str,
+    password: &str,
+    key: &str,
+    passphrase: &str,
+    url: &str,
+) -> Result<Vec<(String, String)>, RunnerError> {
+    let mut env = Vec::new();
+    if !password.is_empty() {
+        let password_file = dir.join("git.pass");
+        write_secret(&password_file, password)?;
+        let askpass = dir.join("git-askpass");
+        link_askpass(&askpass)?;
+        env.push(("GIT_ASKPASS".into(), askpass.display().to_string()));
+        env.push((
+            "KOREOGRAF_GIT_PASSWORD_FILE".into(),
+            password_file.display().to_string(),
+        ));
+        env.push(("GIT_TERMINAL_PROMPT".into(), "0".into()));
+        env.push((
+            "KOREOGRAF_GIT_USERNAME".into(),
+            if username.is_empty() {
+                default_git_username(url).to_string()
+            } else {
+                username.to_string()
+            },
+        ));
+    }
+    if !key.is_empty() {
+        let key_file = dir.join("git_key");
+        write_secret(&key_file, key)?;
+        let ssh = dir.join("git-ssh");
+        link_askpass(&ssh)?;
+        env.push(("GIT_SSH".into(), ssh.display().to_string()));
+        env.push(("GIT_SSH_VARIANT".into(), "ssh".into()));
+        env.push((
+            "KOREOGRAF_GIT_SSH_KEY".into(),
+            key_file.display().to_string(),
+        ));
+        if !passphrase.is_empty() {
+            let passphrase_file = dir.join("key.pass");
+            write_secret(&passphrase_file, passphrase)?;
+            let askpass = dir.join("ssh-askpass");
+            link_askpass(&askpass)?;
+            env.push(("SSH_ASKPASS".into(), askpass.display().to_string()));
+            env.push((
+                "KOREOGRAF_SSH_ASKPASS_FILE".into(),
+                passphrase_file.display().to_string(),
+            ));
+            env.push(("SSH_ASKPASS_REQUIRE".into(), "force".into()));
+            env.push(("DISPLAY".into(), ":0".into()));
+        }
+    }
+    Ok(env)
+}
+
+fn discard_after_cancel(
+    state: &Shared,
+    job_id: &str,
+    stream: &str,
+    kept: &mut OutputTail,
+    queue: &mut OutputQueue,
+    discarded: &mut bool,
+) {
+    if *discarded {
+        return;
+    }
+    *discarded = true;
+    flush_tail(state, job_id, stream, kept, queue);
+    queue.flush(state.store(), job_id);
+    log(
+        state,
+        job_id,
+        "system",
+        "Further output is discarded because the job was canceled.",
+    );
 }
 
 fn safe_directory(path: &Path) -> String {
@@ -3130,7 +3246,7 @@ fn git_text(output: &std::process::Output) -> String {
         .filter(|line| !line.is_empty())
         .collect();
     let start = lines.len().saturating_sub(12);
-    let mut joined = lines[start..].join("\n");
+    let mut joined = lines.get(start..).unwrap_or_default().join("\n");
     if joined.chars().count() > 900 {
         let skip = joined.chars().count() - 900;
         joined = joined.chars().skip(skip).collect();
@@ -3717,6 +3833,10 @@ async fn probe_daemon_dirs(
     Err(RunnerError::runtime(mount_check_error(&stderr)))
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "runner step; split in a follow-up (#885)"
+)]
 async fn run_container(
     state: &Shared,
     job_id: &str,
@@ -3931,7 +4051,7 @@ async fn read_stderr_tail(mut reader: impl AsyncRead + Unpin, limit: usize) -> V
             Ok(0) => break,
             Ok(n) => {
                 errors = 0;
-                kept.extend_from_slice(&chunk[..n]);
+                kept.extend_from_slice(chunk.get(..n).unwrap_or_default());
                 if kept.len() > limit {
                     let drop_n = kept.len() - limit;
                     kept = kept.split_off(drop_n);
@@ -4309,6 +4429,10 @@ impl OutputTail {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "runner step; split in a follow-up (#885)"
+)]
 async fn pump<R>(
     state: Shared,
     job_id: String,
@@ -4346,17 +4470,14 @@ async fn pump<R>(
                     line.pop();
                 }
                 if canceled(&state, &job_id) {
-                    if !discarded {
-                        discarded = true;
-                        flush_tail(&state, &job_id, &stream, &mut kept, &mut queue);
-                        queue.flush(state.store(), &job_id);
-                        log(
-                            &state,
-                            &job_id,
-                            "system",
-                            "Further output is discarded because the job was canceled.",
-                        );
-                    }
+                    discard_after_cancel(
+                        &state,
+                        &job_id,
+                        &stream,
+                        &mut kept,
+                        &mut queue,
+                        &mut discarded,
+                    );
                     continue;
                 }
                 let line = String::from_utf8_lossy(&line).to_string();
@@ -4554,6 +4675,12 @@ fn close_observation(state: &Shared, job_id: &str) {
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::indexing_slicing,
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        reason = "test modules use fixed fixture indices and long arrange blocks"
+    )]
     use super::*;
 
     #[test]

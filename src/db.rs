@@ -972,6 +972,12 @@ pub struct Schedule {
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::indexing_slicing,
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        reason = "test modules use fixed fixture indices and long arrange blocks"
+    )]
     use super::*;
     use crate::features::identity::store::{
         grant_manual_membership, insert_organization, insert_team, list_members, team_by_id,

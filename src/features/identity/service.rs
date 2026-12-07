@@ -565,7 +565,7 @@ pub fn cn_from_dn(dn: &str) -> Option<String> {
     if first.len() != 1 {
         return None;
     }
-    let ava = &first[0];
+    let ava = first.first()?;
     if ava.type_name.eq_ignore_ascii_case("cn") {
         Some(ava.value.clone())
     } else {
@@ -613,33 +613,33 @@ fn split_unescaped(input: &str, separator: u8) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut start = 0;
     let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'\\' {
-            index += escape_span(&bytes[index..]);
+    while let Some(&byte) = bytes.get(index) {
+        if byte == b'\\' {
+            index += escape_span(bytes.get(index..).unwrap_or_default());
             continue;
         }
-        if bytes[index] == separator {
-            parts.push(&input[start..index]);
+        if byte == separator {
+            parts.push(input.get(start..index).unwrap_or_default());
             index += 1;
             start = index;
             continue;
         }
         index += 1;
     }
-    parts.push(&input[start..]);
+    parts.push(input.get(start..).unwrap_or_default());
     parts
 }
 
 fn split_once_unescaped(input: &str, separator: u8) -> Option<(&str, &str)> {
     let bytes = input.as_bytes();
     let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'\\' {
-            index += escape_span(&bytes[index..]);
+    while let Some(&byte) = bytes.get(index) {
+        if byte == b'\\' {
+            index += escape_span(bytes.get(index..).unwrap_or_default());
             continue;
         }
-        if bytes[index] == separator {
-            return Some((&input[..index], &input[index + 1..]));
+        if byte == separator {
+            return Some((input.get(..index)?, input.get(index + 1..)?));
         }
         index += 1;
     }
@@ -647,12 +647,10 @@ fn split_once_unescaped(input: &str, separator: u8) -> Option<(&str, &str)> {
 }
 
 fn escape_span(bytes: &[u8]) -> usize {
-    if bytes.len() >= 3 && bytes[1].is_ascii_hexdigit() && bytes[2].is_ascii_hexdigit() {
-        3
-    } else if bytes.len() >= 2 {
-        2
-    } else {
-        1
+    match (bytes.get(1), bytes.get(2)) {
+        (Some(first), Some(second)) if first.is_ascii_hexdigit() && second.is_ascii_hexdigit() => 3,
+        (Some(_), _) => 2,
+        _ => 1,
     }
 }
 
@@ -660,14 +658,14 @@ fn escape_span(bytes: &[u8]) -> usize {
 fn trim_insignificant(input: &str) -> &str {
     let bytes = input.as_bytes();
     let mut start = 0;
-    while start < bytes.len() && bytes[start] == b' ' {
+    while bytes.get(start) == Some(&b' ') {
         start += 1;
     }
     let mut end = bytes.len();
-    while end > start && bytes[end - 1] == b' ' {
+    while end > start && bytes.get(end - 1) == Some(&b' ') {
         let mut slashes = 0;
         let mut index = end - 1;
-        while index > start && bytes[index - 1] == b'\\' {
+        while index > start && bytes.get(index - 1) == Some(&b'\\') {
             slashes += 1;
             index -= 1;
         }
@@ -676,31 +674,36 @@ fn trim_insignificant(input: &str) -> &str {
         }
         end -= 1;
     }
-    &input[start..end]
+    input.get(start..end).unwrap_or_default()
 }
 
 fn unescape_dn(value: &str) -> String {
     let bytes = value.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'\\' {
-            let rest = &bytes[index..];
-            if rest.len() >= 3 && rest[1].is_ascii_hexdigit() && rest[2].is_ascii_hexdigit() {
-                let hex = &value[index + 1..index + 3];
-                if let Ok(byte) = u8::from_str_radix(hex, 16) {
-                    out.push(byte);
-                    index += 3;
-                    continue;
+    while let Some(&byte) = bytes.get(index) {
+        if byte == b'\\' {
+            let rest = bytes.get(index..).unwrap_or_default();
+            match (rest.get(1), rest.get(2)) {
+                (Some(first), Some(second))
+                    if first.is_ascii_hexdigit() && second.is_ascii_hexdigit() =>
+                {
+                    let hex = value.get(index + 1..index + 3).unwrap_or_default();
+                    if let Ok(decoded) = u8::from_str_radix(hex, 16) {
+                        out.push(decoded);
+                        index += 3;
+                        continue;
+                    }
                 }
+                _ => {}
             }
-            if rest.len() >= 2 {
-                out.push(rest[1]);
+            if let Some(&escaped) = rest.get(1) {
+                out.push(escaped);
                 index += 2;
                 continue;
             }
         }
-        out.push(bytes[index]);
+        out.push(byte);
         index += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
@@ -738,7 +741,11 @@ pub(super) fn escape_rdn_value(value: &str) -> String {
 }
 
 fn hex_digit(nibble: u8) -> char {
-    char::from(b"0123456789ABCDEF"[usize::from(nibble)])
+    char::from(if nibble < 10 {
+        b'0' + nibble
+    } else {
+        b'A' + (nibble - 10)
+    })
 }
 
 /// Directory DNs and the CN of each DN, kept apart so a CN cannot match a DN.
@@ -794,6 +801,10 @@ pub(super) fn normalize_dn(dn: &str) -> String {
     rdns.join(",")
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "authentication step; split in a follow-up (#885)"
+)]
 pub async fn authenticate(
     cfg: &LdapConfig,
     username: &str,

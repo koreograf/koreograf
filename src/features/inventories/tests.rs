@@ -1,3 +1,9 @@
+#![allow(
+    clippy::indexing_slicing,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "test modules use fixed fixture indices and long arrange blocks"
+)]
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -1805,4 +1811,12 @@ fn a_legacy_any_environment_survives_an_unchanged_save() {
         super::super::routes::environment_fields(&environment_test_user(), &changed, Some(&legacy))
             .unwrap_err();
     assert_eq!(err.to_string(), "choose_a_tool_for_the_environment");
+}
+
+#[test]
+fn a_single_quote_stays_a_scalar() {
+    assert_eq!(parse_var_scalar("\""), "\"");
+    assert_eq!(parse_var_scalar("'"), "'");
+    assert_eq!(parse_var_scalar("\"\""), "");
+    assert_eq!(parse_var_scalar("'x'"), "x");
 }
