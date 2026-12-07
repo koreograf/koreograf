@@ -585,6 +585,17 @@ export function blankTemplateGroupIndex(rows) {
   return rows.findIndex((row) => !row.name.trim());
 }
 
+export function duplicateTemplateGroupIndex(rows) {
+  const seen = new Set();
+  for (let index = 0; index < rows.length; index += 1) {
+    const name = rows[index].name.trim();
+    if (!name) continue;
+    if (seen.has(name)) return index;
+    seen.add(name);
+  }
+  return -1;
+}
+
 export async function submitTemplateGroups(rows, send, reload) {
   try {
     await send("PUT", "/api/v1/template-groups", templateGroupPayload(rows));
@@ -606,6 +617,7 @@ async function openTemplateGroupsDialog(groups, items = []) {
     body: `
       <p class="small muted">${h("groups_hint")}</p>
       <div id="template-group-rows"></div>
+      <p class="small muted" id="template-group-status" role="status" aria-live="polite"></p>
       <div class="form-section">
         <h2>${h("new_group")}</h2>
         <div class="group-add">
@@ -622,6 +634,13 @@ async function openTemplateGroupsDialog(groups, items = []) {
         if (input) input.focus();
         return;
       }
+      const duplicate = duplicateTemplateGroupIndex(rows);
+      if (duplicate >= 0) {
+        const input = host.querySelector(`[data-group-row="${duplicate}"] input[name="group_name"]`);
+        showFieldError(input, t("that_name_is_already_used_in_this_team"));
+        if (input) input.focus();
+        return;
+      }
       await submitTemplateGroups(rows, api, async () => {
         const fresh = await api("GET", "/api/v1/template-groups");
         rows = fresh.map((group) => ({ id: group.id, name: group.name }));
@@ -632,11 +651,25 @@ async function openTemplateGroupsDialog(groups, items = []) {
     },
   });
   const host = dialog.form.querySelector("#template-group-rows");
-  const drawRows = () => {
+  const status = dialog.form.querySelector("#template-group-status");
+  const focusMovedRow = (index, action) => {
+    const row = host.querySelector(`[data-group-row="${index}"]`);
+    if (!row) return;
+    const same = row.querySelector(`[data-group-${action}]`);
+    const opposite = row.querySelector(`[data-group-${action === "up" ? "down" : "up"}]`);
+    const control = (same && !same.disabled && same)
+      || (opposite && !opposite.disabled && opposite)
+      || row.querySelector('input[name="group_name"]');
+    if (control) control.focus();
+  };
+  const announceMove = (name, position) => {
+    status.textContent = t("group_moved", { name, position });
+  };
+  const drawRows = (focus = null) => {
     host.innerHTML = rows.length
       ? rows.map((row, index) => `
         <div class="group-row" data-group-row="${index}">
-          <label class="field"><input name="group_name" aria-label="${h("group_name")}" value="${esc(row.name)}" required></label>
+          <label class="field"><input name="group_name" aria-label="${h("group_name_position", { position: index + 1 })}" value="${esc(row.name)}" required></label>
           <button class="btn compact" type="button" data-group-up="${index}" aria-label="${h("move_group_up")}"${index === 0 ? " disabled" : ""}>↑</button>
           <button class="btn compact" type="button" data-group-down="${index}" aria-label="${h("move_group_down")}"${index === rows.length - 1 ? " disabled" : ""}>↓</button>
           <button class="btn compact danger" type="button" data-group-delete="${index}" aria-label="${h("delete_group_name", { name: row.name })}">×</button>
@@ -646,16 +679,20 @@ async function openTemplateGroupsDialog(groups, items = []) {
       button.addEventListener("click", () => {
         const index = Number(button.dataset.groupUp);
         if (index < 1) return;
-        [rows[index - 1], rows[index]] = [rows[index], rows[index - 1]];
-        drawRows();
+        const target = index - 1;
+        [rows[target], rows[index]] = [rows[index], rows[target]];
+        announceMove(rows[target].name, target + 1);
+        drawRows({ index: target, action: "up" });
       });
     });
     host.querySelectorAll("[data-group-down]").forEach((button) => {
       button.addEventListener("click", () => {
         const index = Number(button.dataset.groupDown);
         if (index >= rows.length - 1) return;
-        [rows[index + 1], rows[index]] = [rows[index], rows[index + 1]];
-        drawRows();
+        const target = index + 1;
+        [rows[target], rows[index]] = [rows[index], rows[target]];
+        announceMove(rows[target].name, target + 1);
+        drawRows({ index: target, action: "down" });
       });
     });
     host.querySelectorAll("[data-group-delete]").forEach((button) => {
@@ -674,6 +711,7 @@ async function openTemplateGroupsDialog(groups, items = []) {
         rows[index].name = input.value;
       });
     });
+    if (focus) focusMovedRow(focus.index, focus.action);
   };
   drawRows();
   const add = dialog.form.querySelector("#add-template-group");
