@@ -2164,11 +2164,157 @@ pub fn valid_network(network: &str) -> bool {
 }
 
 pub fn valid_image(image: &str) -> bool {
-    !image.is_empty()
-        && image.len() < 200
-        && image
+    if image.is_empty() || image.len() >= 200 || image.contains(char::is_whitespace) {
+        return false;
+    }
+    let name = match image.split_once('@') {
+        Some((name, digest)) => {
+            if !valid_digest(digest) {
+                return false;
+            }
+            name
+        }
+        None => image,
+    };
+    let (name, tag) = split_image_tag(name);
+    if let Some(tag) = tag {
+        if !valid_tag(tag) {
+            return false;
+        }
+    }
+    valid_reference_name(name)
+}
+
+fn split_image_tag(name: &str) -> (&str, Option<&str>) {
+    let colon = name.rfind(':');
+    let slash = name.rfind('/');
+    match colon {
+        Some(index) if slash.is_none_or(|slash| index > slash) => {
+            (&name[..index], Some(&name[index + 1..]))
+        }
+        _ => (name, None),
+    }
+}
+
+fn valid_reference_name(name: &str) -> bool {
+    let mut components = name.split('/');
+    let Some(first) = components.next() else {
+        return false;
+    };
+    if first.is_empty() {
+        return false;
+    }
+    let rest: Vec<&str> = components.collect();
+    if !rest.is_empty() && is_registry(first) {
+        return valid_registry(first)
+            && rest
+                .iter()
+                .all(|component| valid_repository_component(component));
+    }
+    std::iter::once(first)
+        .chain(rest)
+        .all(valid_repository_component)
+}
+
+fn is_registry(component: &str) -> bool {
+    component == "localhost" || component.contains('.') || component.contains(':')
+}
+
+fn valid_registry(registry: &str) -> bool {
+    let (host, port) = match registry.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (registry, None),
+    };
+    if host.is_empty() {
+        return false;
+    }
+    if let Some(port) = port {
+        if port.is_empty() || port.len() > 5 || !port.chars().all(|ch| ch.is_ascii_digit()) {
+            return false;
+        }
+        match port.parse::<u16>() {
+            Ok(value) if value > 0 => {}
+            _ => return false,
+        }
+    }
+    host.split('.').all(|label| {
+        !label.is_empty()
+            && label.len() <= 63
+            && label
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_alphanumeric())
+            && label
+                .chars()
+                .last()
+                .is_some_and(|ch| ch.is_ascii_alphanumeric())
+            && label
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-')
+    })
+}
+
+fn valid_repository_component(component: &str) -> bool {
+    if component.is_empty() || component.len() > 255 {
+        return false;
+    }
+    let bytes = component.as_bytes();
+    if !is_lower_alphanumeric(bytes[0]) {
+        return false;
+    }
+    let mut index = 1;
+    while index < bytes.len() {
+        let current = bytes[index];
+        if is_lower_alphanumeric(current) {
+            index += 1;
+            continue;
+        }
+        if !matches!(current, b'.' | b'_' | b'-') {
+            return false;
+        }
+        let start = index;
+        while index < bytes.len() && matches!(bytes[index], b'.' | b'_' | b'-') {
+            index += 1;
+        }
+        let separator = &component[start..index];
+        if !matches!(separator, "." | "_" | "__") && !separator.chars().all(|ch| ch == '-') {
+            return false;
+        }
+        if index >= bytes.len() || !is_lower_alphanumeric(bytes[index]) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_lower_alphanumeric(byte: u8) -> bool {
+    byte.is_ascii_lowercase() || byte.is_ascii_digit()
+}
+
+fn valid_tag(tag: &str) -> bool {
+    !tag.is_empty()
+        && tag.len() <= 128
+        && tag
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || "/:._-@".contains(ch))
+            .next()
+            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        && tag
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.' | '-'))
+}
+
+fn valid_digest(digest: &str) -> bool {
+    let Some((algorithm, encoded)) = digest.split_once(':') else {
+        return false;
+    };
+    !algorithm.is_empty()
+        && !encoded.is_empty()
+        && algorithm
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '+' | '.' | '_' | '-'))
+        && encoded
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '=' | '_' | '-'))
 }
 
 fn sync_log_line(err: RunnerError) -> RunnerError {
@@ -4580,14 +4726,44 @@ mod tests {
     }
 
     #[test]
-    fn image_names_allow_a_digest_reference() {
-        assert!(valid_image("quay.io/ansible/awx-ee:latest"));
-        assert!(valid_image(
-            "ghcr.io/ansible-community/community-ee-base@sha256:d42f2597080e8e34ce4d1f70f66f987fc841bd0bbeb680f8d234e94ef1afc60a"
-        ));
-        assert!(!valid_image(""));
-        assert!(!valid_image("image with space"));
-        assert!(!valid_image("bad$(image)"));
+    fn image_names_follow_the_oci_reference_grammar() {
+        for image in [
+            "quay.io/ansible/awx-ee:latest",
+            "ghcr.io/ansible-community/community-ee-base:2.21.5-2@sha256:d42f2597080e8e34ce4d1f70f66f987fc841bd0bbeb680f8d234e94ef1afc60a",
+            "ghcr.io/opentofu/opentofu:1.13.2@sha256:25bdfbe87000b8a88d44c7ef0cca53381da95f6203f7aed1e8cf5b81ecbe18eb",
+            "mcr.microsoft.com/devcontainers/base:bookworm@sha256:99f5250dd2d5f8b11046d5662dd94c1e3c1dae56b560c7caad5ceb7edf349046",
+            "registry.example.com:8443/team/ee:v1.2",
+            "localhost:5000/app",
+            "library/alpine:3.20",
+            "alpine",
+            "ghcr.io/example/ee@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        ] {
+            assert!(valid_image(image), "{image}");
+        }
+        for image in [
+            "",
+            "image with space",
+            "bad$(image)",
+            "./execution-environment",
+            "../execution-environment",
+            "/var/lib/koreograf/ee.tar",
+            "https://quay.io/example/ee",
+            "quay.io//example",
+            "quay.io/example/",
+            "/quay.io/example",
+            "quay.io/Example/ee",
+            "quay.io/example/ee:",
+            "quay.io/example/ee:bad tag",
+            "quay.io/example/ee:bad:tag",
+            "quay.io/example/ee@",
+            "quay.io/example/ee@sha256:",
+            "quay.io/example/ee@sha256:not hex",
+            "quay.io:0/example/ee",
+            "quay.io:port/example/ee",
+            "-quay.io/example",
+        ] {
+            assert!(!valid_image(image), "{image}");
+        }
     }
 
     #[test]

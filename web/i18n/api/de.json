@@ -95,6 +95,7 @@
   "hook.needs_target": "Hook braucht eine Vorlage oder einen Workflow.",
   "hook.one_target": "Hook hat entweder eine Vorlage oder einen Workflow.",
   "host_not_in_ansible_events": "Für diesen Host wurden keine Aufgabendetails aufgezeichnet.",
+  "image_is_not_a_reference": "Das Image muss eine OCI-Referenz wie registry.example.com/team/image:tag sein.",
   "invalid_query_parameter": "Der Wert von {field} ist ungültig.",
   "inventory_body_is_too_large": "Der Inventarinhalt ist größer als {max_bytes} Bytes.",
   "inventory_has_too_many_groups": "Das Inventar enthält mehr Gruppen als die Grenze von {max}.",

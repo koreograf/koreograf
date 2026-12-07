@@ -18,6 +18,7 @@ export const ERROR_FIELD = {
   limit_contains_an_invalid_character: "limit",
   forks_is_a_number_from_1_to_50: "forks",
   tool_is_ansible_opentofu_or_shell: "tool",
+  image_is_not_a_reference: "image",
   project_is_missing: "project_id",
   execution_environment_is_missing: "environment_id",
   the_execution_environment_is_for_another_tool: "environment_id",

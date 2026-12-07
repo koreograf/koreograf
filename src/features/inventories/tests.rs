@@ -1720,6 +1720,53 @@ fn new_environments_need_ansible_opentofu_or_shell() {
 }
 
 #[test]
+fn environment_images_must_be_oci_references() {
+    for image in [
+        "",
+        "./execution-environment",
+        "../execution-environment",
+        "image with space",
+        "/var/lib/koreograf/ee.tar",
+        "https://quay.io/example/ee",
+        "quay.io/Example/ee",
+        "quay.io/example/",
+    ] {
+        let mut body = environment_test_body("ansible");
+        body.image = image.into();
+        let err = super::super::routes::environment_fields(&environment_test_user(), &body, None)
+            .unwrap_err();
+        assert_eq!(err.to_string(), "image_is_not_a_reference", "{image}");
+        assert!(
+            matches!(&err, crate::error::ApiError::BadRequest(_)),
+            "{image}"
+        );
+        if let crate::error::ApiError::BadRequest(message) = err {
+            assert_eq!(
+                message.vars.get("field").map(String::as_str),
+                Some("image"),
+                "{image}"
+            );
+        }
+    }
+    for image in [
+        "quay.io/example/ee:1",
+        "ghcr.io/ansible-community/community-ee-base:2.21.5-2@sha256:d42f2597080e8e34ce4d1f70f66f987fc841bd0bbeb680f8d234e94ef1afc60a",
+        "localhost:5000/team/ee:latest",
+        "library/alpine:3.20",
+    ] {
+        let mut body = environment_test_body("ansible");
+        body.image = image.into();
+        let (_, stored, _, _, _, _) = super::super::routes::environment_fields(
+            &environment_test_user(),
+            &body,
+            None,
+        )
+        .unwrap();
+        assert_eq!(stored, image);
+    }
+}
+
+#[test]
 fn a_legacy_any_environment_survives_an_unchanged_save() {
     let legacy = legacy_environment();
     let (_, _, _, _, _, parsed) = super::super::routes::environment_fields(

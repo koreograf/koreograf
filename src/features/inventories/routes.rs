@@ -2439,7 +2439,10 @@ pub(super) fn environment_fields(
     }
     let image = body.image.trim();
     if !runner::valid_image(image) {
-        return Err(ApiError::bad("the_image_name_is_invalid"));
+        return Err(ApiError::bad_vars(
+            "image_is_not_a_reference",
+            [("field", "image")],
+        ));
     }
     let network = body.network.trim();
     if !runner::valid_network(network) {
