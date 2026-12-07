@@ -784,12 +784,13 @@ test("lists sessions on the account page and ends another session", async ({ pag
   const button = other.getByRole("button", { name: "End session", exact: true });
   await expect(button).toBeVisible();
   await expectTouchTarget(button, "End session");
+  const sessionId = await button.getAttribute("data-end-session");
   await button.click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("heading", { name: "End session", exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "End session", exact: true }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(rows).toHaveCount(before - 1);
+  await expect(sessions.locator(`[data-end-session="${sessionId}"]`)).toHaveCount(0);
   await expect(rows.filter({ hasText: "This session" })).toHaveCount(1);
   await noHorizontalScroll(page);
 });
