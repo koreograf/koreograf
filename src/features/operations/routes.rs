@@ -7,10 +7,9 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::{
-    DateTime, Duration as ChronoDuration, NaiveDate, NaiveTime, SecondsFormat, TimeZone, Utc,
-};
-use chrono_tz::Tz;
+use jiff::civil::{Date, Time};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Span, Timestamp};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -694,8 +693,7 @@ fn overview_recent_templates(
     team: &str,
     templates: &[db::Template],
 ) -> AppResult<Vec<GlanceTemplate>> {
-    let cutoff = (Utc::now() - ChronoDuration::days(RECENT_TEMPLATE_WINDOW_DAYS))
-        .to_rfc3339_opts(SecondsFormat::Secs, true);
+    let cutoff = days_before(RECENT_TEMPLATE_WINDOW_DAYS);
     let mut items: Vec<GlanceTemplate> = state
         .store()
         .recent_launched_templates(team, &cutoff, RECENT_TEMPLATE_LIMIT as i64)?
@@ -729,6 +727,20 @@ fn overview_recent_templates(
     Ok(items)
 }
 
+fn utc_stamp(at: Timestamp) -> String {
+    at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+fn utc_before(span: SignedDuration) -> String {
+    let now = Timestamp::now();
+    now.checked_sub(span)
+        .map_or_else(|_| utc_stamp(now), utc_stamp)
+}
+
+fn days_before(days: i64) -> String {
+    utc_before(SignedDuration::from_hours(days.saturating_mul(24)))
+}
+
 fn rows(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
@@ -749,12 +761,9 @@ fn glance_job(job: db::Job) -> GlanceJob {
     reason = "operations handler; split in a follow-up (#885)"
 )]
 fn overview_glance(state: &Shared, team: &str) -> AppResult<(OverviewGlance, OverviewCounts)> {
-    let cutoff = (Utc::now() - ChronoDuration::days(HOST_STALE_AFTER_DAYS))
-        .to_rfc3339_opts(SecondsFormat::Secs, true);
-    let failed_cutoff = (Utc::now() - ChronoDuration::hours(WORKFLOW_FAILED_WINDOW_HOURS))
-        .to_rfc3339_opts(SecondsFormat::Secs, true);
-    let job_cutoff = (Utc::now() - ChronoDuration::hours(JOB_ATTENTION_WINDOW_HOURS))
-        .to_rfc3339_opts(SecondsFormat::Secs, true);
+    let cutoff = days_before(HOST_STALE_AFTER_DAYS);
+    let failed_cutoff = utc_before(SignedDuration::from_hours(WORKFLOW_FAILED_WINDOW_HOURS));
+    let job_cutoff = utc_before(SignedDuration::from_hours(JOB_ATTENTION_WINDOW_HOURS));
     let crate::features::jobs::store::GlanceJobs {
         running,
         pending,
@@ -921,29 +930,43 @@ struct DashboardTemplate {
     timed: u64,
 }
 
-fn local_bucket_start(timezone: Tz, date: NaiveDate, hour: u32) -> DateTime<Utc> {
-    let time = NaiveTime::from_hms_opt(hour, 0, 0).unwrap_or_default();
-    let wall = date.and_time(time);
-    let mut shifted = wall;
-    for _ in 0..=12 {
-        if let Some(local) = timezone.from_local_datetime(&shifted).earliest() {
-            return local.with_timezone(&Utc);
-        }
-        shifted += ChronoDuration::minutes(5);
-    }
-    Utc.from_utc_datetime(&wall)
+fn local_bucket_start(timezone: &TimeZone, date: Date, hour: u32) -> Timestamp {
+    let hour = i8::try_from(hour).unwrap_or(0);
+    let time = Time::new(hour, 0, 0, 0).unwrap_or(Time::MIN);
+    timezone
+        .to_zoned_datetime(date.to_datetime(time))
+        .map_or_else(|_| wall_utc(date, time), |local| local.timestamp())
 }
 
-fn bucket_starts(first: NaiveDate, count: usize, hourly: bool, timezone: Tz) -> Vec<DateTime<Utc>> {
+fn wall_utc(date: Date, time: Time) -> Timestamp {
+    TimeZone::UTC
+        .to_zoned_datetime(date.to_datetime(time))
+        .map_or(Timestamp::UNIX_EPOCH, |local| local.timestamp())
+}
+
+fn bucket_starts(first: Date, count: usize, hourly: bool, timezone: &TimeZone) -> Vec<Timestamp> {
     (0..count)
-        .map(|offset| {
-            if hourly {
-                local_bucket_start(timezone, first, offset as u32)
+        .filter_map(|offset| {
+            let date = if hourly {
+                first
             } else {
-                local_bucket_start(timezone, first + ChronoDuration::days(offset as i64), 0)
-            }
+                add_days(first, i64::try_from(offset).ok()?)?
+            };
+            let hour = if hourly {
+                u32::try_from(offset).ok()?
+            } else {
+                0
+            };
+            Some(local_bucket_start(timezone, date, hour))
         })
         .collect()
+}
+
+fn add_days(date: Date, days: i64) -> Option<Date> {
+    Span::new()
+        .try_days(days)
+        .ok()
+        .and_then(|span| date.checked_add(span).ok())
 }
 
 fn average(total: u64, count: u64) -> u64 {
@@ -972,23 +995,19 @@ pub async fn dashboard(
     } else {
         query.tz.trim()
     };
-    let timezone: Tz = zone_name.parse().unwrap_or(Tz::UTC);
-    let now = Utc::now();
-    let today = now.with_timezone(&timezone).date_naive();
-    let first = today - ChronoDuration::days(days - 1);
+    let timezone = crate::timezone::get(zone_name).unwrap_or(TimeZone::UTC);
+    let now = Timestamp::now();
+    let today = now.to_zoned_datetime(timezone.clone()).date();
+    let first = add_days(today, -(days - 1)).unwrap_or(today);
     let hourly = days == 1;
     let bucket_count = if hourly { 24 } else { days as usize };
-    let starts = bucket_starts(first, bucket_count, hourly, timezone);
+    let starts = bucket_starts(first, bucket_count, hourly, &timezone);
     let from = starts
         .first()
         .copied()
-        .unwrap_or(now)
-        .to_rfc3339_opts(SecondsFormat::Secs, true);
-    let to = now.to_rfc3339_opts(SecondsFormat::Secs, true);
-    let stamps: Vec<String> = starts
-        .iter()
-        .map(|stamp| stamp.to_rfc3339_opts(SecondsFormat::Secs, true))
-        .collect();
+        .map_or_else(|| utc_stamp(now), utc_stamp);
+    let to = utc_stamp(now);
+    let stamps: Vec<String> = starts.iter().map(|stamp| utc_stamp(*stamp)).collect();
     let activity = state
         .store()
         .dashboard_activity(&team, &from, &to, &stamps)?;
@@ -1075,7 +1094,9 @@ pub async fn dashboard(
             date: if hourly {
                 today.to_string()
             } else {
-                (first + ChronoDuration::days(offset as i64)).to_string()
+                add_days(first, i64::try_from(offset).unwrap_or(0))
+                    .unwrap_or(today)
+                    .to_string()
             },
             hour: hourly.then_some(offset as u32),
             started: day.started,
@@ -1086,7 +1107,7 @@ pub async fn dashboard(
         .collect();
     Ok(Json(DashboardResponse {
         range_days: days,
-        timezone: timezone.name().to_string(),
+        timezone: timezone.iana_name().unwrap_or("UTC").to_string(),
         from,
         to,
         series,

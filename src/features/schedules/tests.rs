@@ -6,10 +6,9 @@
 )]
 use super::*;
 use crate::db;
-use chrono::Timelike;
 
-fn berlin() -> Tz {
-    chrono_tz::Europe::Berlin
+fn berlin() -> TimeZone {
+    crate::timezone::get("Europe/Berlin").expect("zone")
 }
 
 fn sample(frequency: &str, start: &str, time: &str, days: &[&str], end_kind: &str) -> Rule {
@@ -27,36 +26,31 @@ fn sample(frequency: &str, start: &str, time: &str, days: &[&str], end_kind: &st
     .expect("rule")
 }
 
-fn local_hour(at: DateTime<Utc>) -> (u32, u32) {
-    let local = at.with_timezone(&berlin());
+fn local_hour(at: Timestamp) -> (i8, i8) {
+    let local = at.to_zoned_datetime(berlin());
     (local.hour(), local.minute())
 }
 
 #[test]
 fn daily_six_stays_six_across_daylight_saving() {
     let rule = sample("daily", "2026-03-28", "06:00", &[], "never");
-    let (index, _) = first_from(
-        &rule,
-        DateTime::parse_from_rfc3339("2026-03-28T00:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc),
-    )
-    .unwrap();
+    let (index, _) =
+        first_from(&rule, "2026-03-28T00:00:00Z".parse::<Timestamp>().unwrap()).unwrap();
     assert_eq!(index, 0);
     let before = nth(&rule, 0).unwrap().unwrap();
     let after = nth(&rule, 1).unwrap().unwrap();
     assert_eq!(local_hour(before), (6, 0));
     assert_eq!(local_hour(after), (6, 0));
-    assert_eq!(before.format("%H:%M").to_string(), "05:00");
-    assert_eq!(after.format("%H:%M").to_string(), "04:00");
+    assert_eq!(before.strftime("%H:%M").to_string(), "05:00");
+    assert_eq!(after.strftime("%H:%M").to_string(), "04:00");
 
     let autumn = sample("daily", "2026-10-24", "06:00", &[], "never");
     let before = nth(&autumn, 0).unwrap().unwrap();
     let after = nth(&autumn, 1).unwrap().unwrap();
     assert_eq!(local_hour(before), (6, 0));
     assert_eq!(local_hour(after), (6, 0));
-    assert_eq!(before.format("%H:%M").to_string(), "04:00");
-    assert_eq!(after.format("%H:%M").to_string(), "05:00");
+    assert_eq!(before.strftime("%H:%M").to_string(), "04:00");
+    assert_eq!(after.strftime("%H:%M").to_string(), "05:00");
 }
 
 #[test]
@@ -64,12 +58,12 @@ fn a_missing_local_time_shifts_forward_and_a_repeated_one_runs_once() {
     let rule = sample("daily", "2026-03-28", "02:30", &[], "never");
     let first = nth(&rule, 0).unwrap().unwrap();
     assert_eq!(
-        first.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        first.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
         "2026-03-28T01:30:00Z"
     );
     let second = nth(&rule, 1).unwrap().unwrap();
     assert_eq!(
-        second.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        second.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
         "2026-03-29T01:30:00Z"
     );
     assert_eq!(local_hour(second), (3, 30));
@@ -77,7 +71,7 @@ fn a_missing_local_time_shifts_forward_and_a_repeated_one_runs_once() {
     let back = sample("daily", "2026-10-25", "02:30", &[], "never");
     let at = nth(&back, 0).unwrap().unwrap();
     assert_eq!(
-        at.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
         "2026-10-25T00:30:00Z"
     );
     assert_eq!(local_hour(at), (2, 30));
@@ -88,7 +82,7 @@ fn gap_days_shift_forward_and_overlap_days_run_once() {
     let rule = sample("daily", "2027-03-28", "02:30", &[], "never");
     let at = nth(&rule, 0).unwrap().unwrap();
     assert_eq!(
-        at.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
         "2027-03-28T01:30:00Z"
     );
     assert_eq!(local_hour(at), (3, 30));
@@ -96,30 +90,89 @@ fn gap_days_shift_forward_and_overlap_days_run_once() {
     let back = sample("daily", "2027-10-31", "02:30", &[], "never");
     let at = nth(&back, 0).unwrap().unwrap();
     assert_eq!(
-        at.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
         "2027-10-31T00:30:00Z"
     );
     assert_eq!(local_hour(at), (2, 30));
 
     let rule = sample("daily", "2027-03-27", "02:30", &[], "never");
-    let not_before = DateTime::parse_from_rfc3339("2027-03-27T00:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
+    let not_before = "2027-03-27T00:00:00Z".parse::<Timestamp>().unwrap();
     let out = preview(&rule, not_before, 3).unwrap();
     assert_eq!(out.len(), 3);
     assert_eq!(
-        out[0].format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        out[0].strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
         "2027-03-27T01:30:00Z"
     );
     assert_eq!(
-        out[1].format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        out[1].strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
         "2027-03-28T01:30:00Z"
     );
     assert_eq!(local_hour(out[1]), (3, 30));
     assert_eq!(
-        out[2].format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        out[2].strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
         "2027-03-29T00:30:00Z"
     );
+}
+
+#[test]
+fn a_berlin_schedule_keeps_its_wall_clock_across_both_changes() {
+    let spring = sample("daily", "2026-03-28", "09:00", &[], "never");
+    let first = nth(&spring, 0).unwrap().unwrap();
+    let second = nth(&spring, 1).unwrap().unwrap();
+    assert_eq!(
+        first.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        "2026-03-28T08:00:00Z"
+    );
+    assert_eq!(
+        second.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        "2026-03-29T07:00:00Z"
+    );
+    assert_eq!(local_hour(first), (9, 0));
+    assert_eq!(local_hour(second), (9, 0));
+
+    let autumn = sample("daily", "2026-10-24", "09:00", &[], "never");
+    let first = nth(&autumn, 0).unwrap().unwrap();
+    let second = nth(&autumn, 1).unwrap().unwrap();
+    assert_eq!(
+        first.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        "2026-10-24T07:00:00Z"
+    );
+    assert_eq!(
+        second.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        "2026-10-25T08:00:00Z"
+    );
+    assert_eq!(local_hour(second), (9, 0));
+}
+
+#[test]
+fn a_berlin_step_keeps_next_run_in_the_stored_format_across_a_change() {
+    let rule = sample("daily", "2026-10-24", "09:00", &[], "never");
+    let due: Timestamp = "2026-10-24T07:00:00Z".parse().unwrap();
+    let fired = step(&rule, 0, due, false).unwrap();
+    assert_eq!(fired.action, Action::Fire(due));
+    assert_eq!(
+        fired.next_run.map(format_utc).as_deref(),
+        Some("2026-10-25T08:00:00Z")
+    );
+}
+
+#[test]
+fn stored_legacy_time_zone_names_still_parse() {
+    for name in ["US/Eastern", "Europe/Kiev", "Asia/Calcutta", "CET"] {
+        let rule = parse(&Input {
+            timezone: name,
+            start_date: "2026-03-28",
+            start_time: "09:00",
+            frequency: "daily",
+            weekdays: &[],
+            end_kind: "never",
+            end_count: None,
+            end_date: None,
+        })
+        .expect("a legacy zone from the bundled database");
+        assert_eq!(rule.timezone.iana_name(), Some(name));
+        assert!(nth(&rule, 0).expect("an occurrence").is_some());
+    }
 }
 
 #[test]
@@ -129,18 +182,18 @@ fn weekly_days_and_monthly_day_follow_the_calendar() {
     let first = nth(&weekly, 0).unwrap().unwrap();
     let second = nth(&weekly, 1).unwrap().unwrap();
     assert_eq!(
-        first.with_timezone(&berlin()).date_naive().to_string(),
+        first.to_zoned_datetime(berlin()).date().to_string(),
         "2026-10-20"
     );
     assert_eq!(
-        second.with_timezone(&berlin()).date_naive().to_string(),
+        second.to_zoned_datetime(berlin()).date().to_string(),
         "2026-10-22"
     );
 
     let monthly = sample("monthly", "2026-01-31", "06:00", &[], "never");
     let second = nth(&monthly, 1).unwrap().unwrap();
     assert_eq!(
-        second.with_timezone(&berlin()).date_naive().to_string(),
+        second.to_zoned_datetime(berlin()).date().to_string(),
         "2026-03-31"
     );
 }
@@ -181,24 +234,18 @@ fn the_end_stops_the_series() {
 #[test]
 fn a_stopped_process_misses_the_last_time_and_a_running_one_starts_one() {
     let rule = sample("daily", "2026-10-19", "06:00", &[], "never");
-    let now = DateTime::parse_from_rfc3339("2026-10-21T12:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
+    let now = "2026-10-21T12:00:00Z".parse::<Timestamp>().unwrap();
     let missed = step(&rule, 0, now, true).unwrap();
     assert_eq!(
         missed.action,
-        Action::Miss(
-            DateTime::parse_from_rfc3339("2026-10-21T04:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc)
-        )
+        Action::Miss("2026-10-21T04:00:00Z".parse::<Timestamp>().unwrap())
     );
     assert_eq!(missed.occurrence_count, 3);
     assert_eq!(
         missed
             .next_run
             .unwrap()
-            .format("%Y-%m-%dT%H:%M:%SZ")
+            .strftime("%Y-%m-%dT%H:%M:%SZ")
             .to_string(),
         "2026-10-22T04:00:00Z"
     );
@@ -206,11 +253,7 @@ fn a_stopped_process_misses_the_last_time_and_a_running_one_starts_one() {
     let fired = step(&rule, 0, now, false).unwrap();
     assert_eq!(
         fired.action,
-        Action::Fire(
-            DateTime::parse_from_rfc3339("2026-10-19T04:00:00Z")
-                .unwrap()
-                .with_timezone(&Utc)
-        )
+        Action::Fire("2026-10-19T04:00:00Z".parse::<Timestamp>().unwrap())
     );
     assert_eq!(fired.occurrence_count, 1);
     let again = step(&rule, fired.occurrence_count, now, false).unwrap();
@@ -220,13 +263,11 @@ fn a_stopped_process_misses_the_last_time_and_a_running_one_starts_one() {
 #[test]
 fn a_daily_run_far_ahead_uses_the_calendar_day() {
     let rule = sample("daily", "2026-01-01", "06:00", &[], "never");
-    let not_before = DateTime::parse_from_rfc3339("2026-10-01T03:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc);
+    let not_before = "2026-10-01T03:00:00Z".parse::<Timestamp>().unwrap();
     let (index, at) = first_from(&rule, not_before).unwrap();
     assert_eq!(index, 273);
     assert_eq!(
-        at.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
         "2026-10-01T04:00:00Z"
     );
 }
@@ -234,14 +275,12 @@ fn a_daily_run_far_ahead_uses_the_calendar_day() {
 #[test]
 fn a_start_more_than_a_year_ago_is_rejected() {
     let zone = berlin();
-    let today = Utc::now().with_timezone(&zone).date_naive();
-    let recent = today
-        .checked_sub_months(chrono::Months::new(12))
-        .expect("year");
-    assert!(ensure_start_is_recent(recent, zone).is_ok());
-    let too_old = recent.pred_opt().expect("day");
+    let today = Timestamp::now().to_zoned_datetime(zone.clone()).date();
+    let recent = today.checked_sub(Span::new().months(12)).expect("year");
+    assert!(ensure_start_is_recent(recent, &zone).is_ok());
+    let too_old = recent.yesterday().expect("day");
     assert_eq!(
-        ensure_start_is_recent(too_old, zone),
+        ensure_start_is_recent(too_old, &zone),
         Err("schedule_date_is_too_far_in_the_past")
     );
 }
@@ -259,11 +298,12 @@ async fn an_operator_schedule_does_not_start_an_admin_only_local_run() {
         db.query_row("SELECT id FROM teams LIMIT 1", [], |row| row.get(0))
             .expect("team")
     };
-    let yesterday = Utc::now()
-        .date_naive()
-        .pred_opt()
+    let yesterday = Timestamp::now()
+        .to_zoned_datetime(TimeZone::UTC)
+        .date()
+        .yesterday()
         .expect("yesterday")
-        .format("%Y-%m-%d")
+        .strftime("%Y-%m-%d")
         .to_string();
     let template_id = {
         let db = state.db().expect("db");
@@ -341,7 +381,9 @@ async fn an_operator_schedule_does_not_start_an_admin_only_local_run() {
             .expect("read")
             .expect("schedule")
     };
-    one(&state, &item, Utc::now(), false).await.expect("step");
+    one(&state, &item, Timestamp::now(), false)
+        .await
+        .expect("step");
     {
         let db = state.db().expect("db");
         let jobs: i64 = db
@@ -374,7 +416,7 @@ async fn an_operator_schedule_does_not_start_an_admin_only_local_run() {
             .expect("read")
             .expect("schedule")
     };
-    one(&state, &item, Utc::now(), false)
+    one(&state, &item, Timestamp::now(), false)
         .await
         .expect("admin step");
     let db = state.db().expect("db");
@@ -412,11 +454,12 @@ async fn a_removed_member_does_not_start_the_next_run() {
         db.query_row("SELECT id FROM teams LIMIT 1", [], |row| row.get(0))
             .expect("team")
     };
-    let yesterday = Utc::now()
-        .date_naive()
-        .pred_opt()
+    let yesterday = Timestamp::now()
+        .to_zoned_datetime(TimeZone::UTC)
+        .date()
+        .yesterday()
         .expect("yesterday")
-        .format("%Y-%m-%d")
+        .strftime("%Y-%m-%d")
         .to_string();
     let template_id = {
         let db = state.db().expect("db");
@@ -503,7 +546,7 @@ async fn a_removed_member_does_not_start_the_next_run() {
             .expect("read")
             .expect("schedule")
     };
-    one(&state, &load(), Utc::now(), false)
+    one(&state, &load(), Timestamp::now(), false)
         .await
         .expect("removed");
     {
@@ -547,7 +590,7 @@ async fn a_removed_member_does_not_start_the_next_run() {
         )
         .expect("reset viewer");
     }
-    one(&state, &load(), Utc::now(), false)
+    one(&state, &load(), Timestamp::now(), false)
         .await
         .expect("viewer");
     {
@@ -568,7 +611,7 @@ async fn a_removed_member_does_not_start_the_next_run() {
         )
         .expect("reassign");
     }
-    one(&state, &load(), Utc::now(), false)
+    one(&state, &load(), Timestamp::now(), false)
         .await
         .expect("admin step");
     let db = state.db().expect("db");

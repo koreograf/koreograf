@@ -290,11 +290,12 @@ async fn a_schedule_runs_the_last_miss_once_and_lists_on_its_target() {
     assert_eq!(restored["start_date"], "2027-06-01");
     assert_eq!(restored["next_run_at"], "2027-06-01T04:00:00Z");
 
-    let yesterday = chrono::Utc::now()
-        .date_naive()
-        .pred_opt()
+    let yesterday = jiff::Timestamp::now()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .date()
+        .yesterday()
         .expect("yesterday")
-        .format("%Y-%m-%d")
+        .strftime("%Y-%m-%d")
         .to_string();
     let (status, recent_past, _) = call(
         &app,
@@ -731,8 +732,8 @@ async fn the_schedule_worker_runs_a_due_schedule_once() {
     assert_eq!(status, StatusCode::CREATED, "{template}");
     let template_id = template["id"].as_str().unwrap().to_string();
 
-    let tomorrow = (chrono::Utc::now() + chrono::Duration::days(1))
-        .format("%Y-%m-%d")
+    let tomorrow = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24))
+        .strftime("%Y-%m-%d")
         .to_string();
     let (status, created, _) = call(
         &app,
@@ -753,8 +754,8 @@ async fn the_schedule_worker_runs_a_due_schedule_once() {
     assert_eq!(status, StatusCode::CREATED, "{created}");
     let schedule_id = created["id"].as_str().unwrap().to_string();
 
-    let yesterday = (chrono::Utc::now() - chrono::Duration::days(1))
-        .format("%Y-%m-%d")
+    let yesterday = (jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24))
+        .strftime("%Y-%m-%d")
         .to_string();
     harness
         .execute_sql(&format!(

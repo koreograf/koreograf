@@ -10,11 +10,9 @@
 
 use std::time::Duration as StdDuration;
 
-use chrono::{
-    DateTime, Datelike, Duration, Months, NaiveDate, NaiveDateTime, NaiveTime, Offset, TimeZone,
-    Utc, Weekday,
-};
-use chrono_tz::Tz;
+use jiff::civil::{Date, Time, Weekday};
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Span, Timestamp};
 use serde_json::Value;
 
 use crate::db::Schedule;
@@ -31,12 +29,10 @@ const SCAN_LIMIT: u32 = 200_000;
     reason = "schedule parser; split in a follow-up (#885)"
 )]
 pub(crate) fn parse(input: &Input<'_>) -> Result<Rule, &'static str> {
-    let timezone: Tz = input
-        .timezone
-        .parse()
-        .map_err(|_| "schedule_needs_a_known_time_zone")?;
-    let start_date = NaiveDate::parse_from_str(input.start_date, "%Y-%m-%d")
-        .map_err(|_| "schedule_date_is_invalid")?;
+    let timezone =
+        crate::timezone::get(input.timezone).ok_or("schedule_needs_a_known_time_zone")?;
+    let start_date =
+        Date::strptime("%Y-%m-%d", input.start_date).map_err(|_| "schedule_date_is_invalid")?;
     let start_time = parse_time(input.start_time)?;
     let frequency = match input.frequency {
         "once" => Frequency::Once,
@@ -57,7 +53,7 @@ pub(crate) fn parse(input: &Input<'_>) -> Result<Rule, &'static str> {
         if days.is_empty() {
             return Err("schedule_needs_a_weekday");
         }
-        days.sort_by_key(|day| day.num_days_from_monday());
+        days.sort_by_key(|day| day.to_monday_zero_offset());
         days
     } else {
         Vec::new()
@@ -75,8 +71,8 @@ pub(crate) fn parse(input: &Input<'_>) -> Result<Rule, &'static str> {
         }
         (_, "on_date") => {
             let raw = input.end_date.ok_or("schedule_end_date_is_invalid")?;
-            let date = NaiveDate::parse_from_str(raw, "%Y-%m-%d")
-                .map_err(|_| "schedule_end_date_is_invalid")?;
+            let date =
+                Date::strptime("%Y-%m-%d", raw).map_err(|_| "schedule_end_date_is_invalid")?;
             if date < start_date {
                 return Err("schedule_end_date_is_invalid");
             }
@@ -92,11 +88,6 @@ pub(crate) fn parse(input: &Input<'_>) -> Result<Rule, &'static str> {
         weekdays,
         end,
     };
-    if matches!(frequency, Frequency::Once | Frequency::Hourly)
-        && resolve(&rule, start_date, start_time).is_none()
-    {
-        return Err("schedule_time_does_not_exist");
-    }
     Ok(rule)
 }
 
@@ -104,21 +95,21 @@ pub(crate) fn parse(input: &Input<'_>) -> Result<Rule, &'static str> {
 /// after today, in `timezone` is rejected. Stored schedules keep their
 /// original start and are not checked again.
 pub(crate) fn ensure_start_is_recent(
-    start_date: NaiveDate,
-    timezone: Tz,
+    start_date: Date,
+    timezone: &TimeZone,
 ) -> Result<(), &'static str> {
-    let today = Utc::now().with_timezone(&timezone).date_naive();
+    let today = Timestamp::now().to_zoned_datetime(timezone.clone()).date();
     start_is_recent(start_date, today)
 }
 
-fn start_is_recent(start_date: NaiveDate, today: NaiveDate) -> Result<(), &'static str> {
-    let Some(limit) = today.checked_sub_months(Months::new(12)) else {
+fn start_is_recent(start_date: Date, today: Date) -> Result<(), &'static str> {
+    let Ok(limit) = today.checked_sub(Span::new().months(12)) else {
         return Ok(());
     };
     if start_date < limit {
         return Err("schedule_date_is_too_far_in_the_past");
     }
-    let Some(limit) = today.checked_add_months(Months::new(120)) else {
+    let Ok(limit) = today.checked_add(Span::new().months(120)) else {
         return Ok(());
     };
     if start_date > limit {
@@ -130,33 +121,35 @@ fn start_is_recent(start_date: NaiveDate, today: NaiveDate) -> Result<(), &'stat
 pub(crate) fn weekday_codes(days: &[Weekday]) -> String {
     days.iter()
         .map(|day| match day {
-            Weekday::Mon => "MO",
-            Weekday::Tue => "TU",
-            Weekday::Wed => "WE",
-            Weekday::Thu => "TH",
-            Weekday::Fri => "FR",
-            Weekday::Sat => "SA",
-            Weekday::Sun => "SU",
+            Weekday::Monday => "MO",
+            Weekday::Tuesday => "TU",
+            Weekday::Wednesday => "WE",
+            Weekday::Thursday => "TH",
+            Weekday::Friday => "FR",
+            Weekday::Saturday => "SA",
+            Weekday::Sunday => "SU",
         })
         .collect::<Vec<_>>()
         .join(",")
 }
 
-pub(crate) fn format_utc(at: DateTime<Utc>) -> String {
-    at.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+pub(crate) fn timezone_name(timezone: &TimeZone) -> String {
+    timezone.iana_name().unwrap_or("UTC").to_string()
 }
 
-pub(crate) fn parse_utc(text: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(text)
-        .ok()
-        .map(|at| at.with_timezone(&Utc))
+pub(crate) fn format_utc(at: Timestamp) -> String {
+    at.strftime("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+pub(crate) fn parse_utc(text: &str) -> Option<Timestamp> {
+    text.parse().ok()
 }
 
 /// First occurrence at or after `not_before`, and its index in the series.
 pub(crate) fn first_from(
     rule: &Rule,
-    not_before: DateTime<Utc>,
-) -> Result<(u32, DateTime<Utc>), &'static str> {
+    not_before: Timestamp,
+) -> Result<(u32, Timestamp), &'static str> {
     match rule.frequency {
         Frequency::Hourly => first_hourly(rule, not_before),
         Frequency::Daily => {
@@ -173,8 +166,8 @@ pub(crate) fn first_from(
 
 pub(crate) async fn first_from_blocking(
     rule: Rule,
-    not_before: DateTime<Utc>,
-) -> Result<(u32, DateTime<Utc>), &'static str> {
+    not_before: Timestamp,
+) -> Result<(u32, Timestamp), &'static str> {
     tokio::task::spawn_blocking(move || first_from(&rule, not_before))
         .await
         .map_err(|_| "schedule_has_no_occurrence")?
@@ -182,9 +175,9 @@ pub(crate) async fn first_from_blocking(
 
 pub(crate) async fn preview_blocking(
     rule: Rule,
-    not_before: DateTime<Utc>,
+    not_before: Timestamp,
     limit: usize,
-) -> Result<Vec<DateTime<Utc>>, &'static str> {
+) -> Result<Vec<Timestamp>, &'static str> {
     tokio::task::spawn_blocking(move || preview(&rule, not_before, limit))
         .await
         .map_err(|_| "schedule_has_no_occurrence")?
@@ -193,7 +186,7 @@ pub(crate) async fn preview_blocking(
 pub(crate) async fn step_blocking(
     rule: Rule,
     occurrence_count: u32,
-    now: DateTime<Utc>,
+    now: Timestamp,
     startup: bool,
 ) -> Result<Step, &'static str> {
     tokio::task::spawn_blocking(move || step(&rule, occurrence_count, now, startup))
@@ -203,9 +196,9 @@ pub(crate) async fn step_blocking(
 
 pub(crate) fn preview(
     rule: &Rule,
-    not_before: DateTime<Utc>,
+    not_before: Timestamp,
     limit: usize,
-) -> Result<Vec<DateTime<Utc>>, &'static str> {
+) -> Result<Vec<Timestamp>, &'static str> {
     let (mut index, first) = first_from(rule, not_before)?;
     let mut out = vec![first];
     while out.len() < limit {
@@ -224,7 +217,7 @@ pub(crate) fn preview(
 pub(crate) fn step(
     rule: &Rule,
     occurrence_count: u32,
-    now: DateTime<Utc>,
+    now: Timestamp,
     startup: bool,
 ) -> Result<Step, &'static str> {
     if startup {
@@ -283,7 +276,7 @@ pub(crate) fn step(
     })
 }
 
-fn nth(rule: &Rule, index: u32) -> Result<Option<DateTime<Utc>>, &'static str> {
+fn nth(rule: &Rule, index: u32) -> Result<Option<Timestamp>, &'static str> {
     if index > SCAN_LIMIT {
         return Err("schedule_has_no_occurrence");
     }
@@ -297,7 +290,9 @@ fn nth(rule: &Rule, index: u32) -> Result<Option<DateTime<Utc>>, &'static str> {
         Frequency::Hourly => {
             let start = resolve(rule, rule.start_date, rule.start_time)
                 .ok_or("schedule_time_does_not_exist")?;
-            let at = start + Duration::hours(i64::from(index));
+            let at = start
+                .checked_add(SignedDuration::from_hours(i64::from(index)))
+                .map_err(|_| "schedule_has_no_occurrence")?;
             Ok(kept(rule, index, at))
         }
         Frequency::Daily => nth_daily(rule, index),
@@ -306,24 +301,18 @@ fn nth(rule: &Rule, index: u32) -> Result<Option<DateTime<Utc>>, &'static str> {
     }
 }
 
-fn first_hourly(
-    rule: &Rule,
-    not_before: DateTime<Utc>,
-) -> Result<(u32, DateTime<Utc>), &'static str> {
+fn first_hourly(rule: &Rule, not_before: Timestamp) -> Result<(u32, Timestamp), &'static str> {
     let start =
         resolve(rule, rule.start_date, rule.start_time).ok_or("schedule_time_does_not_exist")?;
     if start >= not_before {
         return Ok((0, start));
     }
-    let hours = (not_before - start).num_hours();
+    let hours = not_before.duration_since(start).as_secs() / 3_600;
     let index = u32::try_from(hours).map_err(|_| "schedule_has_no_occurrence")?;
     first_near(rule, not_before, index.saturating_sub(1))
 }
 
-fn first_by_scan(
-    rule: &Rule,
-    not_before: DateTime<Utc>,
-) -> Result<(u32, DateTime<Utc>), &'static str> {
+fn first_by_scan(rule: &Rule, not_before: Timestamp) -> Result<(u32, Timestamp), &'static str> {
     for index in 0..SCAN_LIMIT {
         match nth(rule, index)? {
             Some(at) if at >= not_before => return Ok((index, at)),
@@ -336,9 +325,9 @@ fn first_by_scan(
 
 fn first_near(
     rule: &Rule,
-    not_before: DateTime<Utc>,
+    not_before: Timestamp,
     guess: u32,
-) -> Result<(u32, DateTime<Utc>), &'static str> {
+) -> Result<(u32, Timestamp), &'static str> {
     let mut index = guess;
     for _ in 0..8 {
         match nth(rule, index)? {
@@ -350,21 +339,24 @@ fn first_near(
     Err("schedule_has_no_occurrence")
 }
 
-fn daily_guess(rule: &Rule, not_before: DateTime<Utc>) -> Result<u32, &'static str> {
-    let local = not_before.with_timezone(&rule.timezone).date_naive();
+fn daily_guess(rule: &Rule, not_before: Timestamp) -> Result<u32, &'static str> {
+    let local = not_before.to_zoned_datetime(rule.timezone.clone()).date();
     if local <= rule.start_date {
         return Ok(0);
     }
-    let calendar = local
-        .signed_duration_since(rule.start_date)
-        .num_days()
-        .max(0);
+    let calendar = i64::from(
+        local
+            .since(rule.start_date)
+            .map_err(|_| "schedule_has_no_occurrence")?
+            .get_days(),
+    )
+    .max(0);
     let guess = u32::try_from(calendar).unwrap_or(u32::MAX);
     Ok(guess.saturating_sub(1))
 }
 
-fn weekly_guess(rule: &Rule, not_before: DateTime<Utc>) -> Result<u32, &'static str> {
-    let local = not_before.with_timezone(&rule.timezone).date_naive();
+fn weekly_guess(rule: &Rule, not_before: Timestamp) -> Result<u32, &'static str> {
+    let local = not_before.to_zoned_datetime(rule.timezone.clone()).date();
     if local <= rule.start_date {
         return Ok(0);
     }
@@ -373,12 +365,10 @@ fn weekly_guess(rule: &Rule, not_before: DateTime<Utc>) -> Result<u32, &'static 
     Ok(guess.saturating_sub(1))
 }
 
-fn startup_jump(
-    rule: &Rule,
-    occurrence_count: u32,
-    now: DateTime<Utc>,
-) -> Result<Step, &'static str> {
-    let just_after = now + Duration::nanoseconds(1);
+fn startup_jump(rule: &Rule, occurrence_count: u32, now: Timestamp) -> Result<Step, &'static str> {
+    let just_after = now
+        .checked_add(SignedDuration::from_nanos(1))
+        .map_err(|_| "schedule_has_no_occurrence")?;
     if let Ok((index, _)) = first_from(rule, just_after) {
         let index = index.max(occurrence_count);
         let last = if index > occurrence_count {
@@ -455,9 +445,9 @@ fn last_existing(rule: &Rule, from: u32) -> Result<u32, &'static str> {
     Ok(lo)
 }
 
-fn nth_daily(rule: &Rule, index: u32) -> Result<Option<DateTime<Utc>>, &'static str> {
+fn nth_daily(rule: &Rule, index: u32) -> Result<Option<Timestamp>, &'static str> {
     for offset in (i64::from(index)..).take(6) {
-        let Some(date) = rule.start_date.checked_add_signed(Duration::days(offset)) else {
+        let Some(date) = add_days(rule.start_date, offset) else {
             return Err("schedule_has_no_occurrence");
         };
         if let Some(at) = resolve(rule, date, rule.start_time) {
@@ -467,7 +457,7 @@ fn nth_daily(rule: &Rule, index: u32) -> Result<Option<DateTime<Utc>>, &'static 
     Err("schedule_has_no_occurrence")
 }
 
-fn nth_weekly(rule: &Rule, index: u32) -> Result<Option<DateTime<Utc>>, &'static str> {
+fn nth_weekly(rule: &Rule, index: u32) -> Result<Option<Timestamp>, &'static str> {
     for raw in (index..).take(6) {
         let Some(date) = weekly_date(rule.start_date, &rule.weekdays, raw) else {
             return Err("schedule_has_no_occurrence");
@@ -479,12 +469,15 @@ fn nth_weekly(rule: &Rule, index: u32) -> Result<Option<DateTime<Utc>>, &'static
     Err("schedule_has_no_occurrence")
 }
 
-fn weekly_date(start: NaiveDate, days: &[Weekday], index: u32) -> Option<NaiveDate> {
+fn weekly_date(start: Date, days: &[Weekday], index: u32) -> Option<Date> {
     if days.is_empty() {
         return None;
     }
-    let start_wd = start.weekday().num_days_from_monday();
-    let nums: Vec<u32> = days.iter().map(Weekday::num_days_from_monday).collect();
+    let start_wd = u32::try_from(start.weekday().to_monday_zero_offset()).unwrap_or(0);
+    let nums: Vec<u32> = days
+        .iter()
+        .map(|day| u32::try_from(day.to_monday_zero_offset()).unwrap_or(0))
+        .collect();
     let first_week: Vec<u32> = nums
         .iter()
         .copied()
@@ -494,30 +487,40 @@ fn weekly_date(start: NaiveDate, days: &[Weekday], index: u32) -> Option<NaiveDa
     if index < first_len {
         let day = first_week.get(index as usize).copied()?;
         let delta = i64::from(day - start_wd);
-        return start.checked_add_signed(Duration::days(delta));
+        return add_days(start, delta);
     }
     let rest = index - first_len;
     let width = u32::try_from(nums.len()).unwrap_or(1).max(1);
     let week = i64::from(rest / width);
     let slot = (rest % width) as usize;
-    let next_monday = start.checked_add_signed(Duration::days(i64::from(7 - start_wd)))?;
+    let next_monday = add_days(start, i64::from(7 - start_wd))?;
     let day = nums.get(slot).copied()?;
-    next_monday.checked_add_signed(Duration::days(week * 7 + i64::from(day)))
+    add_days(next_monday, week * 7 + i64::from(day))
 }
 
-fn count_selected(start: NaiveDate, end: NaiveDate, days: &[Weekday]) -> i64 {
+fn add_days(date: Date, days: i64) -> Option<Date> {
+    Span::new()
+        .try_days(days)
+        .ok()
+        .and_then(|span| date.checked_add(span).ok())
+}
+
+fn count_selected(start: Date, end: Date, days: &[Weekday]) -> i64 {
     if end <= start || days.is_empty() {
         return 0;
     }
-    let total = end.signed_duration_since(start).num_days();
+    let total = end
+        .since(start)
+        .map(|span| i64::from(span.get_days()))
+        .unwrap_or(0);
     let weeks = total / 7;
     let extra = total % 7;
     let mut count = weeks * i64::try_from(days.len()).unwrap_or(0);
-    let Some(partial) = start.checked_add_signed(Duration::days(weeks * 7)) else {
+    let Some(partial) = add_days(start, weeks * 7) else {
         return count;
     };
     for offset in 0..extra {
-        let Some(date) = partial.checked_add_signed(Duration::days(offset)) else {
+        let Some(date) = add_days(partial, offset) else {
             break;
         };
         if days.contains(&date.weekday()) {
@@ -527,13 +530,13 @@ fn count_selected(start: NaiveDate, end: NaiveDate, days: &[Weekday]) -> i64 {
     count
 }
 
-fn scan_months(rule: &Rule, index: u32) -> Result<Option<DateTime<Utc>>, &'static str> {
+fn scan_months(rule: &Rule, index: u32) -> Result<Option<Timestamp>, &'static str> {
     let day = rule.start_date.day();
     let mut year = rule.start_date.year();
     let mut month = rule.start_date.month();
     let mut seen = 0u32;
     for _ in 0..SCAN_LIMIT {
-        if let Some(date) = NaiveDate::from_ymd_opt(year, month, day) {
+        if let Ok(date) = Date::new(year, month, day) {
             if date >= rule.start_date {
                 if let Some(at) = resolve(rule, date, rule.start_time) {
                     if !within_end(rule, seen, at) {
@@ -556,47 +559,28 @@ fn scan_months(rule: &Rule, index: u32) -> Result<Option<DateTime<Utc>>, &'stati
     Err("schedule_has_no_occurrence")
 }
 
-fn kept(rule: &Rule, index: u32, at: DateTime<Utc>) -> Option<DateTime<Utc>> {
+fn kept(rule: &Rule, index: u32, at: Timestamp) -> Option<Timestamp> {
     within_end(rule, index, at).then_some(at)
 }
 
-fn within_end(rule: &Rule, index: u32, at: DateTime<Utc>) -> bool {
+fn within_end(rule: &Rule, index: u32, at: Timestamp) -> bool {
     match rule.end {
         End::Never => true,
         End::After(count) => index < count,
-        End::OnDate(date) => at.with_timezone(&rule.timezone).date_naive() <= date,
+        End::OnDate(date) => at.to_zoned_datetime(rule.timezone.clone()).date() <= date,
     }
 }
 
-fn resolve(rule: &Rule, date: NaiveDate, time: NaiveTime) -> Option<DateTime<Utc>> {
-    let local = date.and_time(time);
-    match rule.timezone.from_local_datetime(&local) {
-        chrono::LocalResult::Single(at) | chrono::LocalResult::Ambiguous(at, _) => {
-            Some(at.with_timezone(&Utc))
-        }
-        chrono::LocalResult::None => shifted(rule, local),
-    }
+fn resolve(rule: &Rule, date: Date, time: Time) -> Option<Timestamp> {
+    rule.timezone
+        .to_zoned_datetime(date.to_datetime(time))
+        .ok()
+        .map(|local| local.timestamp())
 }
 
-fn shifted(rule: &Rule, local: NaiveDateTime) -> Option<DateTime<Utc>> {
-    for probe in 1..=168u32 {
-        let earlier = local.checked_sub_signed(Duration::hours(i64::from(probe)))?;
-        match rule.timezone.offset_from_local_datetime(&earlier) {
-            chrono::LocalResult::Single(offset) | chrono::LocalResult::Ambiguous(offset, _) => {
-                return Some(
-                    Utc.from_utc_datetime(&local)
-                        - Duration::seconds(i64::from(offset.fix().local_minus_utc())),
-                );
-            }
-            chrono::LocalResult::None => {}
-        }
-    }
-    None
-}
-
-fn parse_time(text: &str) -> Result<NaiveTime, &'static str> {
-    NaiveTime::parse_from_str(text, "%H:%M")
-        .or_else(|_| NaiveTime::parse_from_str(text, "%H:%M:%S"))
+fn parse_time(text: &str) -> Result<Time, &'static str> {
+    Time::strptime("%H:%M", text)
+        .or_else(|_| Time::strptime("%H:%M:%S", text))
         .map_err(|_| "schedule_time_is_invalid")
 }
 
@@ -631,7 +615,7 @@ pub(crate) async fn run_pass(state: &Shared) -> AppResult<()> {
 }
 
 async fn pass(state: &Shared, startup: bool) -> AppResult<()> {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let due = {
         let db = state.store();
         db.due_schedules(&format_utc(now))?
@@ -648,7 +632,7 @@ async fn pass(state: &Shared, startup: bool) -> AppResult<()> {
     clippy::too_many_lines,
     reason = "schedule parser; split in a follow-up (#885)"
 )]
-async fn one(state: &Shared, item: &Schedule, now: DateTime<Utc>, startup: bool) -> AppResult<()> {
+async fn one(state: &Shared, item: &Schedule, now: Timestamp, startup: bool) -> AppResult<()> {
     let rule = rule_from(item).map_err(ApiError::bad)?;
     let count = u32::try_from(item.occurrence_count).unwrap_or(0);
     let decided = step_blocking(rule, count, now, startup)
@@ -805,13 +789,13 @@ pub(crate) fn rule_from(item: &Schedule) -> Result<Rule, &'static str> {
 
 fn weekday(code: &str) -> Option<Weekday> {
     match code {
-        "MO" => Some(Weekday::Mon),
-        "TU" => Some(Weekday::Tue),
-        "WE" => Some(Weekday::Wed),
-        "TH" => Some(Weekday::Thu),
-        "FR" => Some(Weekday::Fri),
-        "SA" => Some(Weekday::Sat),
-        "SU" => Some(Weekday::Sun),
+        "MO" => Some(Weekday::Monday),
+        "TU" => Some(Weekday::Tuesday),
+        "WE" => Some(Weekday::Wednesday),
+        "TH" => Some(Weekday::Thursday),
+        "FR" => Some(Weekday::Friday),
+        "SA" => Some(Weekday::Saturday),
+        "SU" => Some(Weekday::Sunday),
         _ => None,
     }
 }

@@ -3,7 +3,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use chrono::{Timelike, Utc};
+use jiff::civil::Time;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -216,7 +217,7 @@ pub async fn preview(
     let team = team_header(&headers)?;
     gate(&state, &user, &team, Role::Operator)?;
     let rule = rule_from_preview(&body)?;
-    let times = service::preview_blocking(rule, Utc::now(), 5)
+    let times = service::preview_blocking(rule, Timestamp::now(), 5)
         .await
         .map_err(ApiError::bad)?;
     Ok(Json(PreviewResponse {
@@ -238,13 +239,13 @@ pub async fn update(
     {
         let db = state.store();
         let existing = load(db, &id, &team)?;
-        let stored = rule.start_date.format("%Y-%m-%d").to_string();
+        let stored = rule.start_date.strftime("%Y-%m-%d").to_string();
         if existing.start_date != stored {
-            service::ensure_start_is_recent(rule.start_date, rule.timezone)
+            service::ensure_start_is_recent(rule.start_date, &rule.timezone)
                 .map_err(ApiError::bad)?;
         }
     }
-    let (count, next) = service::first_from_blocking(rule.clone(), Utc::now())
+    let (count, next) = service::first_from_blocking(rule.clone(), Timestamp::now())
         .await
         .map_err(ApiError::bad)?;
     let db = state.store();
@@ -315,7 +316,7 @@ pub async fn set_enabled(
         let db = state.store();
         load(db, &id, &team)?
     };
-    let now = Utc::now();
+    let now = Timestamp::now();
     if body.enabled {
         if let Some(next) = item.next_run_at.as_deref().and_then(service::parse_utc) {
             if next <= now {
@@ -416,7 +417,7 @@ async fn create(
     gate(state, user, &team, Role::Operator)?;
     let name = require_name(&body.name)?;
     let rule = rule_from_body(&body)?;
-    let (count, next) = service::first_from_blocking(rule.clone(), Utc::now())
+    let (count, next) = service::first_from_blocking(rule.clone(), Timestamp::now())
         .await
         .map_err(ApiError::bad)?;
     let db = state.store();
@@ -428,8 +429,8 @@ async fn create(
         name,
         target_kind: kind.to_string(),
         target_id: id.to_string(),
-        timezone: rule.timezone.to_string(),
-        start_date: rule.start_date.format("%Y-%m-%d").to_string(),
+        timezone: service::timezone_name(&rule.timezone),
+        start_date: rule.start_date.strftime("%Y-%m-%d").to_string(),
         start_time: clock(rule.start_time),
         frequency: frequency_name(rule.frequency),
         weekdays: service::weekday_codes(&rule.weekdays),
@@ -460,21 +461,15 @@ async fn create(
     Ok((StatusCode::CREATED, Json(ScheduleResponse::from(&item))))
 }
 
-fn stored(
-    existing: &Schedule,
-    name: &str,
-    rule: &Rule,
-    count: u32,
-    next: &chrono::DateTime<Utc>,
-) -> Schedule {
+fn stored(existing: &Schedule, name: &str, rule: &Rule, count: u32, next: &Timestamp) -> Schedule {
     Schedule {
         id: existing.id.clone(),
         team_id: existing.team_id.clone(),
         name: name.to_string(),
         target_kind: existing.target_kind.clone(),
         target_id: existing.target_id.clone(),
-        timezone: rule.timezone.to_string(),
-        start_date: rule.start_date.format("%Y-%m-%d").to_string(),
+        timezone: service::timezone_name(&rule.timezone),
+        start_date: rule.start_date.strftime("%Y-%m-%d").to_string(),
         start_time: clock(rule.start_time),
         frequency: frequency_name(rule.frequency),
         weekdays: service::weekday_codes(&rule.weekdays),
@@ -516,7 +511,7 @@ fn target_team(db: &dyn Backend, kind: &str, id: &str, team: &str) -> AppResult<
 
 fn rule_from_body(body: &ScheduleBody) -> AppResult<Rule> {
     let rule = rule_from_fields(body)?;
-    service::ensure_start_is_recent(rule.start_date, rule.timezone).map_err(ApiError::bad)?;
+    service::ensure_start_is_recent(rule.start_date, &rule.timezone).map_err(ApiError::bad)?;
     Ok(rule)
 }
 
@@ -546,11 +541,11 @@ fn rule_from_preview(body: &PreviewBody) -> AppResult<Rule> {
         end_date: body.end_date.as_deref(),
     })
     .map_err(ApiError::bad)?;
-    service::ensure_start_is_recent(rule.start_date, rule.timezone).map_err(ApiError::bad)?;
+    service::ensure_start_is_recent(rule.start_date, &rule.timezone).map_err(ApiError::bad)?;
     Ok(rule)
 }
 
-fn clock(time: chrono::NaiveTime) -> String {
+fn clock(time: Time) -> String {
     format!("{:02}:{:02}", time.hour(), time.minute())
 }
 
@@ -583,7 +578,7 @@ fn end_count(end: End) -> Option<i64> {
 
 fn end_date(end: End) -> Option<String> {
     match end {
-        End::OnDate(date) => Some(date.format("%Y-%m-%d").to_string()),
+        End::OnDate(date) => Some(date.strftime("%Y-%m-%d").to_string()),
         _ => None,
     }
 }

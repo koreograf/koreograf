@@ -1,18 +1,18 @@
 use axum::http::StatusCode;
-use chrono::{Duration as ChronoDuration, Utc};
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{json, Value};
 
 use crate::common::*;
 
 fn stamp(days: i64) -> String {
-    (Utc::now() - ChronoDuration::days(days))
-        .format("%Y-%m-%dT%H:%M:%SZ")
+    (Timestamp::now() - SignedDuration::from_hours(24 * days))
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
         .to_string()
 }
 
 fn stamp_seconds(seconds: i64) -> String {
-    (Utc::now() - ChronoDuration::seconds(seconds))
-        .format("%Y-%m-%dT%H:%M:%SZ")
+    (Timestamp::now() - SignedDuration::from_secs(seconds))
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
         .to_string()
 }
 

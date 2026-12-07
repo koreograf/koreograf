@@ -3,7 +3,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
-use chrono::Timelike;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Timestamp};
 use koreograf::{LocalJobs, RunnerMode};
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -3426,11 +3427,11 @@ async fn dashboard_series_comes_from_stored_jobs_and_is_team_scoped() {
     assert_eq!(status, StatusCode::CREATED, "{empty_team}");
     let empty_team = empty_team["id"].as_str().unwrap().to_string();
 
-    let now = chrono::Utc::now();
-    let stamp = |ago: chrono::Duration| (now - ago).format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let today = stamp(chrono::Duration::zero());
-    let yesterday = stamp(chrono::Duration::days(1) + chrono::Duration::minutes(1));
-    let older = stamp(chrono::Duration::days(3) + chrono::Duration::minutes(1));
+    let now = Timestamp::now();
+    let stamp = |ago: SignedDuration| (now - ago).strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let today = stamp(SignedDuration::ZERO);
+    let yesterday = stamp(SignedDuration::from_hours(24) + SignedDuration::from_mins(1));
+    let older = stamp(SignedDuration::from_hours(72) + SignedDuration::from_mins(1));
     {
         let db = state.db().expect("database");
         let add = |id: &str,
@@ -3687,9 +3688,9 @@ async fn dashboard_by_template_and_hourly_series_are_team_scoped() {
     assert_eq!(status, StatusCode::CREATED, "{other}");
     let other_team = other["id"].as_str().unwrap().to_string();
 
-    let now = chrono::Utc::now();
-    let stamp = |ago: chrono::Duration| (now - ago).format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let finished = stamp(chrono::Duration::zero());
+    let now = Timestamp::now();
+    let stamp = |ago: SignedDuration| (now - ago).strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let finished = stamp(SignedDuration::ZERO);
     {
         let db = state.db().expect("database");
         let template = |id: &str, team_id: &str, name: &str| {
@@ -3704,7 +3705,7 @@ async fn dashboard_by_template_and_hourly_series_are_team_scoped() {
         template("tpl-migrate", &team, "Migrate");
         template("tpl-other", &other_team, "Other deploy");
         let add = |id: &str, team_id: &str, template_id: &str, status: &str, seconds: i64| {
-            let started = stamp(chrono::Duration::seconds(seconds));
+            let started = stamp(SignedDuration::from_secs(seconds));
             db.execute(
                 "INSERT INTO jobs (
                     id, team_id, template_id, name, tool, status, extra_vars, launched_by,
@@ -3823,12 +3824,16 @@ async fn dashboard_series_follows_the_request_timezone() {
     let cookie = cookie.expect("admin cookie");
     let team = me["teams"][0]["id"].as_str().unwrap().to_string();
 
-    let now = chrono::Utc::now();
-    let zone: chrono_tz::Tz = "Asia/Kathmandu".parse().unwrap();
-    let stamp = |ago: chrono::Duration| (now - ago).format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let local_date =
-        |ago: chrono::Duration| (now - ago).with_timezone(&zone).date_naive().to_string();
-    let add = |id: &str, status: &str, ago: chrono::Duration| {
+    let now = Timestamp::now();
+    let zone = TimeZone::get("Asia/Kathmandu").unwrap();
+    let stamp = |ago: SignedDuration| (now - ago).strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let local_date = |ago: SignedDuration| {
+        (now - ago)
+            .to_zoned_datetime(zone.clone())
+            .date()
+            .to_string()
+    };
+    let add = |id: &str, status: &str, ago: SignedDuration| {
         let at = stamp(ago);
         let db = state.db().expect("database");
         db.execute(
@@ -3840,12 +3845,12 @@ async fn dashboard_series_follows_the_request_timezone() {
         )
         .unwrap();
     };
-    add("recent", "successful", chrono::Duration::zero());
-    add("yesterday", "failed", chrono::Duration::hours(26));
+    add("recent", "successful", SignedDuration::ZERO);
+    add("yesterday", "failed", SignedDuration::from_hours(26));
     add(
         "older",
         "canceled",
-        chrono::Duration::days(3) + chrono::Duration::hours(2),
+        SignedDuration::from_hours(72) + SignedDuration::from_hours(2),
     );
 
     let (status, week, _) = call(
@@ -3870,14 +3875,14 @@ async fn dashboard_series_follows_the_request_timezone() {
             .cloned()
             .unwrap_or_else(|| panic!("no bucket for {date}: {week}"))
     };
-    let today = entry(&local_date(chrono::Duration::zero()));
+    let today = entry(&local_date(SignedDuration::ZERO));
     assert_eq!(today["started"], 1);
     assert_eq!(today["successful"], 1);
-    let yesterday = entry(&local_date(chrono::Duration::hours(26)));
+    let yesterday = entry(&local_date(SignedDuration::from_hours(26)));
     assert_eq!(yesterday["started"], 1);
     assert_eq!(yesterday["failed"], 1);
     let older = entry(&local_date(
-        chrono::Duration::days(3) + chrono::Duration::hours(2),
+        SignedDuration::from_hours(72) + SignedDuration::from_hours(2),
     ));
     assert_eq!(older["started"], 1);
     assert_eq!(older["canceled"], 1);
@@ -3894,7 +3899,7 @@ async fn dashboard_series_follows_the_request_timezone() {
     assert_eq!(status, StatusCode::OK, "{day}");
     assert_eq!(day["totals"]["started"], 1);
     assert_eq!(day["totals"]["finished"], 1);
-    let hour = now.with_timezone(&zone).hour();
+    let hour = now.to_zoned_datetime(zone.clone()).hour();
     let bucket = day["series"]
         .as_array()
         .unwrap()
@@ -3995,17 +4000,17 @@ fn seed_glance_rows(
     team: &str,
     other_team: &str,
 ) -> (String, String, String) {
-    let now = chrono::Utc::now();
-    let stamp = |offset: chrono::Duration| (now + offset).format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let oldest = stamp(chrono::Duration::hours(-3));
-    let pending_recent = stamp(chrono::Duration::hours(-1));
-    let running = stamp(chrono::Duration::minutes(-5));
-    let finished = stamp(chrono::Duration::minutes(-2));
-    let stale = stamp(chrono::Duration::days(-10));
-    let old_failed = stamp(chrono::Duration::days(-2));
-    let future = stamp(chrono::Duration::days(2));
-    let missed = stamp(chrono::Duration::days(-1));
-    let created = stamp(chrono::Duration::zero());
+    let now = Timestamp::now();
+    let stamp = |offset: SignedDuration| (now + offset).strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let oldest = stamp(SignedDuration::from_hours(-3));
+    let pending_recent = stamp(SignedDuration::from_hours(-1));
+    let running = stamp(SignedDuration::from_mins(-5));
+    let finished = stamp(SignedDuration::from_mins(-2));
+    let stale = stamp(SignedDuration::from_hours(-240));
+    let old_failed = stamp(SignedDuration::from_hours(-48));
+    let future = stamp(SignedDuration::from_hours(48));
+    let missed = stamp(SignedDuration::from_hours(-24));
+    let created = stamp(SignedDuration::ZERO);
     let db = state.db().expect("database");
     let organization = |team_id: &str| -> String {
         db.query_row(
@@ -4039,9 +4044,10 @@ fn seed_glance_rows(
     // Six failed jobs and one canceled job in the last 24 hours. They are older
     // than the eight successful recents, so only failed_items can show them.
     for index in 0..6 {
-        let created_at = stamp(chrono::Duration::hours(-6) + chrono::Duration::minutes(index * 10));
+        let created_at =
+            stamp(SignedDuration::from_hours(-6) + SignedDuration::from_mins(index * 10));
         let finished_at =
-            stamp(chrono::Duration::hours(-5) + chrono::Duration::minutes(index * 10));
+            stamp(SignedDuration::from_hours(-5) + SignedDuration::from_mins(index * 10));
         insert_job(
             &format!("glance-failed-a-{index}"),
             team,
@@ -4054,8 +4060,8 @@ fn seed_glance_rows(
         "glance-canceled-a",
         team,
         "canceled",
-        &stamp(chrono::Duration::hours(-5)),
-        Some(&stamp(chrono::Duration::hours(-4))),
+        &stamp(SignedDuration::from_hours(-5)),
+        Some(&stamp(SignedDuration::from_hours(-4))),
     );
     insert_job(
         "glance-failed-old-a",
@@ -4068,8 +4074,8 @@ fn seed_glance_rows(
         "glance-failed-b",
         other_team,
         "failed",
-        &stamp(chrono::Duration::hours(-4)),
-        Some(&stamp(chrono::Duration::hours(-4))),
+        &stamp(SignedDuration::from_hours(-4)),
+        Some(&stamp(SignedDuration::from_hours(-4))),
     );
     insert_job("glance-pending-a", team, "pending", &oldest, None);
     insert_job("glance-pending-a2", team, "pending", &pending_recent, None);
@@ -4598,10 +4604,10 @@ async fn overview_recent_templates_are_team_scoped_and_distinct() {
     let fallback_b = create_overview_template(&app, &cookie, &fallback_team, "Fallback B").await;
     let fallback_c = create_overview_template(&app, &cookie, &fallback_team, "Fallback C").await;
 
-    let now = chrono::Utc::now();
+    let now = Timestamp::now();
     let stamp = |minutes: i64| {
-        (now - chrono::Duration::minutes(minutes))
-            .format("%Y-%m-%dT%H:%M:%SZ")
+        (now - SignedDuration::from_mins(minutes))
+            .strftime("%Y-%m-%dT%H:%M:%SZ")
             .to_string()
     };
     let newest = stamp(1);
@@ -4984,8 +4990,8 @@ async fn overview_glance_counts_finished_jobs_on_postgres() {
     let team = me["teams"][0]["id"].as_str().unwrap().to_string();
     let other_team = create_glance_other_team(&app, &cookie).await;
 
-    let now = chrono::Utc::now();
-    let stamp = |offset: chrono::Duration| (now + offset).format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let now = Timestamp::now();
+    let stamp = |offset: SignedDuration| (now + offset).strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
     let insert = |id: &str, team: &str, status: &str, created: &str, finished: &str| {
         format!(
             "INSERT INTO jobs (
@@ -4997,7 +5003,7 @@ async fn overview_glance_counts_finished_jobs_on_postgres() {
     };
     let mut sql = String::new();
     for index in 0..2 {
-        let at = stamp(chrono::Duration::hours(-2 - index));
+        let at = stamp(SignedDuration::from_hours(-2 - index));
         sql.push_str(&insert(
             &format!("pg-success-{index}"),
             &team,
@@ -5010,29 +5016,29 @@ async fn overview_glance_counts_finished_jobs_on_postgres() {
         "pg-failed-a",
         &team,
         "failed",
-        &stamp(chrono::Duration::hours(-5)),
-        &stamp(chrono::Duration::hours(-4)),
+        &stamp(SignedDuration::from_hours(-5)),
+        &stamp(SignedDuration::from_hours(-4)),
     ));
     sql.push_str(&insert(
         "pg-canceled-a",
         &team,
         "canceled",
-        &stamp(chrono::Duration::hours(-7)),
-        &stamp(chrono::Duration::hours(-6)),
+        &stamp(SignedDuration::from_hours(-7)),
+        &stamp(SignedDuration::from_hours(-6)),
     ));
     sql.push_str(&insert(
         "pg-failed-old-a",
         &team,
         "failed",
-        &stamp(chrono::Duration::days(-2)),
-        &stamp(chrono::Duration::days(-2)),
+        &stamp(SignedDuration::from_hours(-48)),
+        &stamp(SignedDuration::from_hours(-48)),
     ));
     sql.push_str(&insert(
         "pg-failed-b",
         &other_team,
         "failed",
-        &stamp(chrono::Duration::hours(-1)),
-        &stamp(chrono::Duration::hours(-1)),
+        &stamp(SignedDuration::from_hours(-1)),
+        &stamp(SignedDuration::from_hours(-1)),
     ));
     harness.execute_sql(&sql).await;
 
@@ -5091,9 +5097,9 @@ async fn overview_host_glance_follows_the_latest_result() {
     let app = harness.app.clone();
     let dir = harness.dir.clone();
     let (cookie, team) = harness.sign_in().await;
-    let now = chrono::Utc::now();
-    let stamp = |offset: chrono::Duration| (now + offset).format("%Y-%m-%dT%H:%M:%SZ").to_string();
-    let created = stamp(chrono::Duration::zero());
+    let now = Timestamp::now();
+    let stamp = |offset: SignedDuration| (now + offset).strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+    let created = stamp(SignedDuration::ZERO);
     harness
         .execute_sql(&format!(
             "INSERT INTO inventories (id, team_id, name, body, created_at)
@@ -5116,7 +5122,7 @@ async fn overview_host_glance_follows_the_latest_result() {
     };
     let glance = |overview: &Value| overview["glance"]["hosts"].clone();
 
-    record("web-1", "failed", &stamp(chrono::Duration::hours(-2)));
+    record("web-1", "failed", &stamp(SignedDuration::from_hours(-2)));
     let (status, failed, _) = call(
         &app,
         "GET",
@@ -5132,7 +5138,7 @@ async fn overview_host_glance_follows_the_latest_result() {
     assert_eq!(glance(&failed)["items"][0]["host"], "web-1");
     assert_eq!(glance(&failed)["items"][0]["result"], "failed");
 
-    record("web-1", "ok", &stamp(chrono::Duration::hours(-1)));
+    record("web-1", "ok", &stamp(SignedDuration::from_hours(-1)));
     let (status, recovered, _) = call(
         &app,
         "GET",
@@ -5147,7 +5153,11 @@ async fn overview_host_glance_follows_the_latest_result() {
     assert_eq!(glance(&recovered)["stale"], 0);
     assert_eq!(glance(&recovered)["items"], json!([]));
 
-    record("web-1", "unreachable", &stamp(chrono::Duration::hours(-3)));
+    record(
+        "web-1",
+        "unreachable",
+        &stamp(SignedDuration::from_hours(-3)),
+    );
     let (status, older, _) = call(
         &app,
         "GET",

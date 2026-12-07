@@ -13,25 +13,51 @@ use super::*;
 const PAST: &str = "schedule_date_is_too_far_in_the_past";
 const FUTURE: &str = "schedule_date_is_too_far_in_the_future";
 
-fn timezone() -> impl Strategy<Value = Tz> {
-    (0..chrono_tz::TZ_VARIANTS.len()).prop_map(|index| chrono_tz::TZ_VARIANTS[index])
+fn timezone() -> impl Strategy<Value = TimeZone> {
+    let mut zones = crate::timezone::zones();
+    if zones.is_empty() {
+        zones.push(TimeZone::UTC);
+    }
+    proptest::sample::select(zones)
 }
 
-fn day(year: i32, month: u32, day: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(year, month, day).expect("valid date")
+fn day(year: i32, month: u32, day: u32) -> Date {
+    Date::new(
+        i16::try_from(year).expect("valid year"),
+        i8::try_from(month).expect("valid month"),
+        i8::try_from(day).expect("valid day"),
+    )
+    .expect("valid date")
 }
 
-fn date_between(first: (i32, u32, u32), last: (i32, u32, u32)) -> impl Strategy<Value = NaiveDate> {
+fn from_day_number(number: i32) -> Date {
+    add_days(day(1, 1, 1), i64::from(number - 1)).expect("valid date")
+}
+
+fn date_between(first: (i32, u32, u32), last: (i32, u32, u32)) -> impl Strategy<Value = Date> {
     let first = day(first.0, first.1, first.2);
     let last = day(last.0, last.1, last.2);
-    (first.num_days_from_ce()..=last.num_days_from_ce())
-        .prop_map(move |days| NaiveDate::from_num_days_from_ce_opt(days).unwrap_or(first))
+    let span = last.since(first).expect("date span").get_days();
+    (0..=span).prop_map(move |days| add_days(first, i64::from(days)).unwrap_or(first))
 }
 
-fn second_of_day() -> impl Strategy<Value = NaiveTime> {
-    (0u32..86_400).prop_map(|seconds| {
-        NaiveTime::from_num_seconds_from_midnight_opt(seconds, 0).unwrap_or(NaiveTime::MIN)
+fn second_of_day() -> impl Strategy<Value = Time> {
+    (0i32..86_400).prop_map(|seconds| {
+        let hour = i8::try_from(seconds / 3_600).unwrap_or(0);
+        let minute = i8::try_from((seconds % 3_600) / 60).unwrap_or(0);
+        let second = i8::try_from(seconds % 60).unwrap_or(0);
+        Time::new(hour, minute, second, 0).unwrap_or(Time::MIN)
     })
+}
+
+fn utc_at(date: Date, days: i64, seconds: i64) -> Timestamp {
+    let midnight = TimeZone::UTC
+        .to_zoned_datetime(date.to_datetime(Time::MIN))
+        .map_or(Timestamp::UNIX_EPOCH, |local| local.timestamp());
+    midnight
+        .checked_add(SignedDuration::from_hours(days.saturating_mul(24)))
+        .and_then(|at| at.checked_add(SignedDuration::from_secs(seconds)))
+        .unwrap_or(Timestamp::UNIX_EPOCH)
 }
 
 fn frequency() -> impl Strategy<Value = Frequency> {
@@ -46,13 +72,13 @@ fn frequency() -> impl Strategy<Value = Frequency> {
 
 fn weekday(index: u32) -> Weekday {
     match index % 7 {
-        0 => Weekday::Mon,
-        1 => Weekday::Tue,
-        2 => Weekday::Wed,
-        3 => Weekday::Thu,
-        4 => Weekday::Fri,
-        5 => Weekday::Sat,
-        _ => Weekday::Sun,
+        0 => Weekday::Monday,
+        1 => Weekday::Tuesday,
+        2 => Weekday::Wednesday,
+        3 => Weekday::Thursday,
+        4 => Weekday::Friday,
+        5 => Weekday::Saturday,
+        _ => Weekday::Sunday,
     }
 }
 
@@ -86,7 +112,7 @@ fn rule() -> impl Strategy<Value = Rule> {
                     let mut days: Vec<Weekday> =
                         selected.iter().map(|index| weekday(*index)).collect();
                     if days.is_empty() {
-                        days.push(Weekday::Mon);
+                        days.push(Weekday::Monday);
                     }
                     days
                 } else {
@@ -98,11 +124,9 @@ fn rule() -> impl Strategy<Value = Rule> {
                     match ending {
                         Ending::Never => End::Never,
                         Ending::After(count) => End::After(count),
-                        Ending::OnDate(days) => End::OnDate(
-                            start_date
-                                .checked_add_signed(Duration::days(days))
-                                .unwrap_or(start_date),
-                        ),
+                        Ending::OnDate(days) => {
+                            End::OnDate(add_days(start_date, days).unwrap_or(start_date))
+                        }
                     }
                 };
                 Rule {
@@ -117,24 +141,20 @@ fn rule() -> impl Strategy<Value = Rule> {
         )
 }
 
-fn rule_and_time() -> impl Strategy<Value = (Rule, DateTime<Utc>)> {
+fn rule_and_time() -> impl Strategy<Value = (Rule, Timestamp)> {
     rule().prop_flat_map(|rule| {
         let hourly = rule.frequency == Frequency::Hourly;
-        let base = if hourly {
-            rule.start_date.and_time(NaiveTime::MIN)
+        let (base, limit) = if hourly {
+            (rule.start_date, 90)
         } else {
-            day(2015, 1, 1).and_time(NaiveTime::MIN)
+            (day(2015, 1, 1), 17 * 366)
         };
-        let days = if hourly { 0i64..90 } else { 0i64..(17 * 366) };
-        (days, 0i64..86_400).prop_map(move |(days, seconds)| {
-            let at =
-                Utc.from_utc_datetime(&(base + Duration::days(days))) + Duration::seconds(seconds);
-            (rule.clone(), at)
-        })
+        (0i64..limit, 0i64..86_400)
+            .prop_map(move |(days, seconds)| (rule.clone(), utc_at(base, days, seconds)))
     })
 }
 
-fn step_case() -> impl Strategy<Value = (Rule, u32, DateTime<Utc>)> {
+fn step_case() -> impl Strategy<Value = (Rule, u32, Timestamp)> {
     rule()
         .prop_filter("a rate with a startup shortcut", |rule| {
             matches!(
@@ -148,16 +168,13 @@ fn step_case() -> impl Strategy<Value = (Rule, u32, DateTime<Utc>)> {
                 Frequency::Daily => 0i64..(8 * 366),
                 _ => 0i64..(16 * 366),
             };
-            let base = rule.start_date.and_time(NaiveTime::MIN);
             (0u32..=4, days, 0i64..86_400).prop_map(move |(count, days, seconds)| {
-                let now = Utc.from_utc_datetime(&(base + Duration::days(days)))
-                    + Duration::seconds(seconds);
-                (rule.clone(), count, now)
+                (rule.clone(), count, utc_at(rule.start_date, days, seconds))
             })
         })
 }
 
-fn walked(rule: &Rule, from: u32, now: DateTime<Utc>) -> Result<Step, &'static str> {
+fn walked(rule: &Rule, from: u32, now: Timestamp) -> Result<Step, &'static str> {
     let mut index = from;
     let mut last = None;
     let mut walked = 0u32;
@@ -259,39 +276,37 @@ proptest! {
         today_days in 1i32..=3_652_058,
         start_days in 1i32..=3_652_058,
     ) {
-        let today = NaiveDate::from_num_days_from_ce_opt(today_days).expect("valid today");
-        let start = NaiveDate::from_num_days_from_ce_opt(start_days).expect("valid start");
-        match (
-            today.checked_sub_months(Months::new(12)),
-            today.checked_add_months(Months::new(120)),
-        ) {
-            (Some(earliest), Some(latest)) => {
-                let expected = if start < earliest {
-                    Err(PAST)
-                } else if start > latest {
-                    Err(FUTURE)
-                } else {
-                    Ok(())
-                };
-                prop_assert_eq!(start_is_recent(start, today), expected, "{} against {}", start, today);
-                prop_assert_eq!(start_is_recent(earliest, today), Ok(()));
-                prop_assert_eq!(start_is_recent(latest, today), Ok(()));
-                if let Some(before) = earliest.pred_opt() {
-                    prop_assert_eq!(start_is_recent(before, today), Err(PAST));
-                }
-                if let Some(after) = latest.succ_opt() {
-                    prop_assert_eq!(start_is_recent(after, today), Err(FUTURE));
-                }
+        let today = from_day_number(today_days);
+        let start = from_day_number(start_days);
+        let earliest = today.checked_sub(Span::new().months(12)).ok();
+        let latest = today.checked_add(Span::new().months(120)).ok();
+        let expected = if earliest.is_some_and(|earliest| start < earliest) {
+            Err(PAST)
+        } else if latest.is_some_and(|latest| start > latest) {
+            Err(FUTURE)
+        } else {
+            Ok(())
+        };
+        prop_assert_eq!(start_is_recent(start, today), expected, "{} against {}", start, today);
+        if let Some(earliest) = earliest {
+            prop_assert_eq!(start_is_recent(earliest, today), Ok(()));
+            if let Ok(before) = earliest.yesterday() {
+                prop_assert_eq!(start_is_recent(before, today), Err(PAST));
             }
-            _ => prop_assert_eq!(start_is_recent(start, today), Ok(())),
+        }
+        if let Some(latest) = latest {
+            prop_assert_eq!(start_is_recent(latest, today), Ok(()));
+            if let Ok(after) = latest.tomorrow() {
+                prop_assert_eq!(start_is_recent(after, today), Err(FUTURE));
+            }
         }
     }
 
     #[test]
     fn rules_round_trip_through_parse(rule in rule()) {
-        let timezone = rule.timezone.name().to_string();
-        let start_date = rule.start_date.format("%Y-%m-%d").to_string();
-        let start_time = rule.start_time.format("%H:%M:%S").to_string();
+        let timezone = rule.timezone.iana_name().unwrap_or("UTC").to_string();
+        let start_date = rule.start_date.strftime("%Y-%m-%d").to_string();
+        let start_time = rule.start_time.strftime("%H:%M:%S").to_string();
         let frequency = match rule.frequency {
             Frequency::Once => "once",
             Frequency::Hourly => "hourly",
@@ -307,7 +322,7 @@ proptest! {
         let (end_kind, end_count, end_date) = match rule.end {
             End::Never => ("never", None, None),
             End::After(count) => ("after", Some(i64::from(count)), None),
-            End::OnDate(date) => ("on_date", None, Some(date.format("%Y-%m-%d").to_string())),
+            End::OnDate(date) => ("on_date", None, Some(date.strftime("%Y-%m-%d").to_string())),
         };
         let parsed = parse(&Input {
             timezone: &timezone,
@@ -356,7 +371,7 @@ proptest! {
             weekdays: Vec::new(),
             end: End::After(u32::MAX),
         };
-        let not_before = Utc.from_utc_datetime(&start_date.and_time(NaiveTime::MIN));
+        let not_before = utc_at(start_date, 0, 0);
         let runs = preview(&rule, not_before, 10).expect("a long series");
         prop_assert_eq!(runs.len(), 10);
     }
@@ -397,9 +412,7 @@ proptest! {
             end_date: end_date.as_deref(),
         };
         if let Ok(rule) = parse(&input) {
-            let now = Utc.from_utc_datetime(
-                &(day(2015, 1, 1).and_time(NaiveTime::MIN) + Duration::days(now_days)),
-            );
+            let now = utc_at(day(2015, 1, 1), now_days, 0);
             if let Ok(runs) = preview(&rule, now, limit) {
                 prop_assert!(runs.len() <= limit);
             }
