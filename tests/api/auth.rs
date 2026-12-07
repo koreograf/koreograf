@@ -2684,3 +2684,134 @@ async fn a_display_name_stays_within_the_limit() {
         "display_name_needs_at_most_100_characters"
     );
 }
+
+fn generated_admin_setup(label: &str) -> (std::path::PathBuf, axum::Router) {
+    let dir = temp_dir(label);
+    let mut cfg = config(&dir, &Options::default());
+    cfg.admin_password = None;
+    let state = koreograf::boot(cfg).expect("boot");
+    (dir, koreograf::router(state))
+}
+
+fn setup_password(path: &std::path::Path) -> String {
+    std::fs::read_to_string(path)
+        .expect("setup file")
+        .trim()
+        .to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_admin_sign_in_removes_the_setup_password_file() {
+    let (dir, app) = generated_admin_setup("setup-first-signin");
+    let path = dir.join("initial-admin-password");
+    assert!(path.exists());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path)
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    let password = setup_password(&path);
+    let (status, body, _) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": password})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!path.exists());
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn changing_the_admin_password_removes_the_setup_password_file() {
+    let (dir, app) = generated_admin_setup("setup-password-change");
+    let path = dir.join("initial-admin-password");
+    let initial = setup_password(&path);
+    let cookie = login(&app, "admin", &initial).await;
+    assert!(!path.exists());
+    std::fs::write(&path, "stale\n").expect("setup file");
+
+    let (status, body, _) = call(
+        &app,
+        "PUT",
+        "/api/me",
+        Some(&cookie),
+        None,
+        Some(json!({
+            "display_name": "Administrator",
+            "current_password": initial,
+            "password": "new-admin-pass"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!path.exists());
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_admin_password_reset_removes_the_setup_password_file() {
+    let (dir, app) = generated_admin_setup("setup-admin-reset");
+    let path = dir.join("initial-admin-password");
+    let initial = setup_password(&path);
+    let cookie = login(&app, "admin", &initial).await;
+    std::fs::write(&path, "stale\n").expect("setup file");
+
+    let (status, me, _) = call(&app, "GET", "/api/me", Some(&cookie), None, None).await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let id = me["id"].as_str().expect("admin id");
+    let (status, body, _) = call(
+        &app,
+        "PUT",
+        &format!("/api/users/{id}"),
+        Some(&cookie),
+        None,
+        Some(json!({
+            "display_name": "Administrator",
+            "is_admin": true,
+            "disabled": false,
+            "password": "new-admin-pass"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!path.exists());
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_missing_setup_password_file_does_not_break_boot() {
+    let (dir, app) = generated_admin_setup("setup-missing");
+    let path = dir.join("initial-admin-password");
+    let initial = setup_password(&path);
+    drop(app);
+    std::fs::remove_file(&path).expect("remove setup file");
+
+    let mut cfg = config(&dir, &Options::default());
+    cfg.admin_password = None;
+    let state = koreograf::boot(cfg).expect("boot without the setup file");
+    let app = koreograf::router(state);
+    assert!(!path.exists());
+    let (status, body, _) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": initial})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    drop(app);
+    let _ = std::fs::remove_dir_all(&dir);
+}

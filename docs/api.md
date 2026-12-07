@@ -10,7 +10,7 @@
 
 ## Walkthrough
 
-These commands assume a fresh Compose stack from the [quick start](../README.md#docker-compose), `curl`, and `jq`. Sign in first and leave the password file in place until this session is done. The playbook is the demo in this repository. The HTTP calls succeed even when that playbook later fails.
+These commands assume a fresh Compose stack from the [quick start](../README.md#docker-compose), `curl`, and `jq`. Read the password before signing in: the server removes the file after the first successful sign-in of `admin`. The playbook is the demo in this repository. The HTTP calls succeed even when that playbook later fails.
 
 ```bash
 BASE=http://127.0.0.1:8080
