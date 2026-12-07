@@ -2,7 +2,7 @@
 
 const { expect, test } = require("@playwright/test");
 const { password, username } = require("./env");
-const { post } = require("./api");
+const { origin, post } = require("./api");
 
 async function signInEnglish(page) {
   await page.goto("/");
@@ -99,4 +99,30 @@ test("the trigger confirmation starts exactly one job", async ({ page }) => {
   await expect(page).toHaveURL(/#\/jobs\/[0-9a-f-]+$/);
   await expect.poll(() => jobCount(page)).toBe(before + 1);
   expect(await jobCount(page)).toBe(before + 1);
+});
+
+test("the deliveries table lists every webhook of the team", async ({ page }) => {
+  const suffix = `${test.info().project.name}-${Date.now()}`.replace(/\s+/g, "-");
+  await signInEnglish(page);
+  const template = await createTemplate(page, `Hook delivery target ${suffix}`);
+  const first = await createHook(page, `Hook delivery A ${suffix}`, template.id);
+  const second = await createHook(page, `Hook delivery B ${suffix}`, template.id);
+
+  for (const hook of [first, second]) {
+    const response = await page.request.post(`${origin}/hooks/${hook.id}/${hook.token}`, {
+      data: {
+        status: "firing",
+        alerts: [{
+          status: "firing",
+          labels: { alertname: "DiskSpaceLow", instance: "web-1" },
+        }],
+      },
+    });
+    expect(response.ok()).toBeTruthy();
+  }
+
+  await page.goto("/#/hooks");
+  const rows = page.locator("#delivery-table tbody tr");
+  await expect(rows.filter({ hasText: first.name })).toBeVisible();
+  await expect(rows.filter({ hasText: second.name })).toBeVisible();
 });

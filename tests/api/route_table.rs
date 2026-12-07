@@ -614,6 +614,11 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "GET",
+        path: "/hooks/deliveries",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
         path: "/hooks/{id}/deliveries",
         shape: Shape::None,
     },
