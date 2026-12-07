@@ -32,6 +32,32 @@ export const FIELD_ALIAS = {
 
 export const ERROR_FIELD = {
   name_is_missing_or_too_long: "name",
+  ssh_needs_a_key_or_a_password: "private_key",
+  source_control_needs_a_key_or_a_password: "private_key",
+  network_needs_a_username_or_a_password: "username",
+  aws_needs_access_key: "access_key",
+  aws_needs_secret_key: "secret_key",
+  azure_needs_subscription_id: "subscription_id",
+  azure_needs_client_id: "client_id",
+  azure_needs_secret: "secret",
+  azure_needs_tenant: "tenant",
+  the_service_account_is_missing: "service_account",
+  the_service_account_is_not_a_json_object: "service_account",
+  vmware_needs_a_host: "host",
+  openstack_needs_auth_url: "auth_url",
+  openstack_needs_project: "project",
+  the_registry_needs_a_host: "host",
+  kubernetes_needs_a_host: "host",
+  token_is_missing: "token",
+  username_is_missing: "username",
+  password_is_missing: "password",
+  vault_needs_a_password: "password",
+  the_vault_id_is_invalid: "vault_id",
+  netbox_needs_a_token: "token",
+  netbox_needs_an_address: "url",
+  a_passphrase_needs_a_private_key: "passphrase",
+  the_become_method_is_invalid: "become_method",
+  the_env_credential_must_be_a_json_object: "env",
   display_name_is_missing: "display_name",
   display_name_needs_at_most_100_characters: "display_name",
   description_is_too_long: "description",
@@ -175,16 +201,17 @@ export function descriptionField(value) {
   return `<label class="field description-field"><span>${h("description")}</span><textarea name="description" maxlength="1000">${esc(value)}</textarea></label>`;
 }
 
-export function secretControl(name, label, widget, stored) {
+export function secretControl(name, label, widget, stored, required = false) {
   const clear = stored
     ? `<label class="field check"><input type="checkbox" data-clear="${esc(name)}"><span>${h("remove")}</span></label>`
     : "";
-  return `<label class="field"><span>${h(label)}</span>${widget}</label>${clear}`;
+  return `<label class="field${required ? " required" : ""}"><span>${h(label)}</span>${widget}</label>${clear}`;
 }
 
-export function secretInput(name, label, type, stored) {
+export function secretInput(name, label, type, stored, requirement = "") {
   const inputType = type || "text";
   const complete = inputType === "password" ? "new-password" : "off";
   const filled = stored ? ` value="********" data-stored-mask="1"` : "";
-  return secretControl(name, label, `<input name="${name}" type="${inputType}" autocomplete="${complete}"${filled}>`, stored);
+  const required = requirement ? ` aria-required="true"${requirement === "all" ? " required" : ""}` : "";
+  return secretControl(name, label, `<input name="${name}" type="${inputType}" autocomplete="${complete}"${filled}${required}>`, stored, Boolean(requirement));
 }

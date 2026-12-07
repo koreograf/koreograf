@@ -1,10 +1,16 @@
 import { api } from "../core/api.js";
 import { confirmDialog, openDialog } from "../core/dialog.js";
 import { can, handle, markSaved, needTeam, route, shell } from "../core/app.js";
-import { CREDENTIAL_KINDS, credentialKindLabel } from "../core/credentials.js";
+import {
+  CREDENTIAL_KINDS,
+  credentialKindLabel,
+  credentialMissingFields,
+  credentialRequiredGroups,
+  credentialRequirement,
+} from "../core/credentials.js";
 import { addLink, emptyState, esc, h, paramRow, paramRowHtml, table } from "../core/dom.js";
 import { editQuery, openEditDialog } from "../core/edit.js";
-import { secretControl, secretInput } from "../core/forms.js";
+import { secretControl, secretInput, showFieldError } from "../core/forms.js";
 import { t } from "../core/i18n.js";
 import { registerRedirect, registerRoute } from "../core/router.js";
 
@@ -24,15 +30,17 @@ function credentialUsageCard(item) {
 }
 
 
-function credText(name, label, type, value) {
+function credText(name, label, type, value, requirement = "") {
   const inputType = type || "text";
   const complete = inputType === "password" ? "new-password" : "off";
   const held = value ? ` value="${esc(value)}"` : "";
-  return `<label class="field"><span>${h(label)}</span><input name="${name}" type="${inputType}" autocomplete="${complete}"${held}></label>`;
+  const required = requirement ? ` aria-required="true"${requirement === "all" ? " required" : ""}` : "";
+  return `<label class="field${requirement ? " required" : ""}"><span>${h(label)}</span><input name="${name}" type="${inputType}" autocomplete="${complete}"${held}${required}></label>`;
 }
 
-function credArea(name, label) {
-  return `<label class="field"><span>${h(label)}</span><textarea name="${name}" autocomplete="off" spellcheck="false"></textarea></label>`;
+function credArea(name, label, requirement = "") {
+  const required = requirement ? ` aria-required="true"${requirement === "all" ? " required" : ""}` : "";
+  return `<label class="field${requirement ? " required" : ""}"><span>${h(label)}</span><textarea name="${name}" autocomplete="off" spellcheck="false"${required}></textarea></label>`;
 }
 
 function credCheck(name, label, checked) {
@@ -84,14 +92,16 @@ function fieldLabel(key) {
   return FIELD_LABELS[key] || key;
 }
 
-function secretArea(name, label, stored) {
+function secretArea(name, label, stored, requirement = "") {
   const filled = stored ? ` data-stored-mask="1"` : "";
+  const required = requirement ? ` aria-required="true"${requirement === "all" ? " required" : ""}` : "";
   const body = stored ? "********" : "";
   return secretControl(
     name,
     label,
-    `<textarea name="${name}" class="secret-mask" autocomplete="off" spellcheck="false"${filled}>${body}</textarea>`,
-    stored
+    `<textarea name="${name}" class="secret-mask" autocomplete="off" spellcheck="false"${filled}${required}>${body}</textarea>`,
+    stored,
+    Boolean(requirement)
   );
 }
 
@@ -100,18 +110,20 @@ function credentialFields(kind, current) {
   const hint = row ? row[2] : "";
   const fields = (current && current.fields) || {};
   const stored = new Set((current && current.set) || []);
-  const text = (name, label, type) => credText(name, label, type, fields[name] == null ? "" : String(fields[name]));
-  const has = (name) => stored.has(name);
+  const req = (name) => credentialRequirement(kind, name);
+  const text = (name, label, type) => credText(name, label, type, fields[name] == null ? "" : String(fields[name]), req(name));
+  const secret = (name, label, type) => secretInput(name, label, type, stored.has(name), req(name));
+  const area = (name, label) => secretArea(name, label, stored.has(name), req(name));
   if (kind === "ssh") {
     return [
       credHint(hint),
       text("username", "user"),
-      secretInput("password", "password", "password", has("password")),
-      secretArea("private_key", "private_key", has("private_key")),
-      secretInput("passphrase", "passphrase", "password", has("passphrase")),
+      secret("password", "password", "password"),
+      area("private_key", "private_key"),
+      secret("passphrase", "passphrase", "password"),
       becomeSelect(fields.become_method),
       text("become_username", "become_user"),
-      secretInput("become_password", "become_password", "password", has("become_password")),
+      secret("become_password", "become_password", "password"),
     ].join("");
   }
   if (kind === "scm") {
@@ -119,47 +131,47 @@ function credentialFields(kind, current) {
       credHint(hint),
       credHint("source_control_username_hint"),
       text("username", "user"),
-      secretInput("password", "password", "password", has("password")),
-      secretArea("private_key", "private_key", has("private_key")),
-      secretInput("passphrase", "passphrase", "password", has("passphrase")),
+      secret("password", "password", "password"),
+      area("private_key", "private_key"),
+      secret("passphrase", "passphrase", "password"),
     ].join("");
   }
   if (kind === "vault") {
     return [
-      secretInput("password", "vault_password", "password", has("password")),
+      secret("password", "vault_password", "password"),
       text("vault_id", "vault_id"),
     ].join("");
   }
   if (kind === "net") {
     return [
       text("username", "user"),
-      secretInput("password", "password", "password", has("password")),
-      secretArea("private_key", "private_key", has("private_key")),
+      secret("password", "password", "password"),
+      area("private_key", "private_key"),
       credCheck("authorize", "authorize", Boolean(fields.authorize)),
-      secretInput("authorize_password", "authorize_password", "password", has("authorize_password")),
+      secret("authorize_password", "authorize_password", "password"),
     ].join("");
   }
   if (kind === "aws") {
     return [
       text("access_key", "access_key"),
-      secretInput("secret_key", "secret_key", "password", has("secret_key")),
-      secretInput("security_token", "session_token", "password", has("security_token")),
+      secret("secret_key", "secret_key", "password"),
+      secret("security_token", "session_token", "password"),
     ].join("");
   }
   if (kind === "azure") {
     return [
       text("subscription_id", "subscription"),
       text("client_id", "client"),
-      secretInput("secret", "secret", "password", has("secret")),
+      secret("secret", "secret", "password"),
       text("tenant", "tenant"),
     ].join("");
   }
-  if (kind === "gce") return secretArea("service_account", "service_account", has("service_account"));
+  if (kind === "gce") return area("service_account", "service_account");
   if (kind === "vmware") {
     return [
       text("host", "host"),
       text("username", "user"),
-      secretInput("password", "password", "password", has("password")),
+      secret("password", "password", "password"),
     ].join("");
   }
   if (kind === "openstack") {
@@ -167,7 +179,7 @@ function credentialFields(kind, current) {
       credHint(hint),
       text("auth_url", "api_address"),
       text("username", "user"),
-      secretInput("password", "password", "password", has("password")),
+      secret("password", "password", "password"),
       text("project", "project"),
       text("domain", "domain"),
     ].join("");
@@ -177,25 +189,25 @@ function credentialFields(kind, current) {
       credHint(hint),
       text("host", "host"),
       text("username", "user"),
-      secretInput("password", "password", "password", has("password")),
+      secret("password", "password", "password"),
     ].join("");
   }
-  if (kind === "github" || kind === "gitlab") return secretInput("token", "token", "password", has("token"));
+  if (kind === "github" || kind === "gitlab") return secret("token", "token", "password");
   if (kind === "galaxy") {
-    return [credHint(hint), text("url", "api_address"), secretInput("token", "token", "password", has("token"))].join("");
+    return [credHint(hint), text("url", "api_address"), secret("token", "token", "password")].join("");
   }
   if (kind === "kubernetes") {
     return [
       text("host", "api_address"),
-      secretInput("token", "token", "password", has("token")),
+      secret("token", "token", "password"),
       credCheck("verify_ssl", "verify_certificate", current ? fields.verify_ssl !== false : true),
     ].join("");
   }
   if (kind === "insights") {
-    return [text("username", "user"), secretInput("password", "password", "password", has("password"))].join("");
+    return [text("username", "user"), secret("password", "password", "password")].join("");
   }
   if (kind === "netbox") {
-    return [credHint(hint), text("url", "api_address"), secretInput("token", "token", "password", has("token"))].join("");
+    return [credHint(hint), text("url", "api_address"), secret("token", "token", "password")].join("");
   }
   const listed = [...stored].map((name) =>
     `<label class="field check"><input type="checkbox" data-clear="${esc(name)}"><span>${esc(name)} ${h("remove")}</span></label>`
@@ -251,6 +263,25 @@ export function credentialSecret(form) {
   return secret;
 }
 
+function reportCredentialProblems(form, kind, secret, skip = []) {
+  form.querySelectorAll(".field-error").forEach((note) => { note.textContent = ""; });
+  form.querySelectorAll("[aria-invalid]").forEach((control) => control.removeAttribute("aria-invalid"));
+  const missing = credentialMissingFields(kind, secret, skip);
+  if (!missing.length) return true;
+  const groups = credentialRequiredGroups(kind);
+  let first = null;
+  missing.forEach((name) => {
+    const control = form.elements[name];
+    if (!control) return;
+    const group = groups.find((item) => item.fields.includes(name));
+    const message = group ? t(group.message) : t("field_is_required", { field: fieldLabel(name) });
+    showFieldError(control, message);
+    if (!first) first = control;
+  });
+  if (first) first.focus();
+  return false;
+}
+
 function bindCredentialKind(form) {
   const box = document.querySelector("#credential-fields");
   const draw = () => {
@@ -262,7 +293,7 @@ function bindCredentialKind(form) {
 
 export function openCredentialCreator(kind, onCreated) {
   document.querySelector("#quick-credential")?.remove();
-  openDialog({
+  const dialog = openDialog({
     id: "quick-credential",
     formId: "quick-credential-form",
     title: t("new_credential"),
@@ -273,15 +304,18 @@ export function openCredentialCreator(kind, onCreated) {
       <div>${credentialFields(kind)}</div>`,
     submit: t("create"),
     onSubmit: async ({ form, close }) => {
+      const secret = credentialSecret(form);
+      if (!reportCredentialProblems(form, form.kind.value, secret)) return;
       const created = await api("POST", "/api/v1/credentials", {
         name: form.name.value,
         kind: form.kind.value,
-        secret: credentialSecret(form),
+        secret,
       });
       close();
       onCreated(created);
     },
   });
+  dialog.form.noValidate = true;
 }
 
 async function pageCredentials() {
@@ -418,16 +452,19 @@ function openCredentialDialog(item, readOnly = false, initialTab = "") {
     onSubmit: async ({ form, close }) => {
       if (editing) {
         const body = credentialUpdateBody(form, item.kind);
+        if (!reportCredentialProblems(form, item.kind, body.secret, SECRET_FIELD_NAMES[item.kind] || [])) return;
         await api("PUT", `/api/v1/credentials/${encodeURIComponent(item.id)}`, {
           name: form.name.value,
           secret: body.secret,
           clear: body.clear,
         });
       } else {
+        const secret = credentialSecret(form);
+        if (!reportCredentialProblems(form, form.kind.value, secret)) return;
         await api("POST", "/api/v1/credentials", {
           name: form.name.value,
           kind: form.kind.value,
-          secret: credentialSecret(form),
+          secret,
         });
       }
       markSaved();
@@ -437,6 +474,7 @@ function openCredentialDialog(item, readOnly = false, initialTab = "") {
     initialTab,
   });
   const form = dialog.form;
+  form.noValidate = true;
   if (editing) {
     form.querySelectorAll("[data-stored-mask]").forEach((field) => {
       field.addEventListener("focus", () => {
