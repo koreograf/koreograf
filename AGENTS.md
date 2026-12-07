@@ -8,6 +8,10 @@ Koreograf is a Rust prototype: one binary with an HTTP API, a browser UI, and a 
 - `git fetch origin`, then `git switch -c <prefix>/<topic> origin/main`. Never commit or push to `main`.
 - Read the Git section before the first change; it has the pull request and review loop.
 
+## Coding rules
+
+Read [`docs/coding-rules.md`](docs/coding-rules.md) before you change code. It states the rules for control flow, function size, results, invariants, unsafe code, macros, and review.
+
 ## Language
 
 - `README.md`, `docs/`, code identifiers, and commit messages are English.
@@ -51,12 +55,12 @@ Domain code lives in `src/features/<domain>/` as `mod.rs`, `routes.rs`, `model.r
 
 ```bash
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 find web -name '*.js' -print0 | xargs -0 -n1 node --check
 ```
 
-- `#![forbid(unsafe_code)]` is set. Do not add `unsafe`. Do not use `unwrap` or `expect` on library paths. Do not enable `missing_docs`.
+- Run the Clippy command from `docs/coding-rules.md`.
+- Do not enable `missing_docs`.
 - The test suite must not require Ansible, Docker, or Helm. Smoke tests in `tests/api/` (`tests/api/main.rs` is the entry point) boot a temporary data directory and call the Axum router in process. They do not render or click the UI.
 - A docs-only change does not need a new test. Say that in the commit or the review note.
 - Do not weaken, skip, or delete a failing test to make the suite green.
@@ -83,4 +87,4 @@ find web -name '*.js' -print0 | xargs -0 -n1 node --check
 
 ## CI
 
-`.github/workflows/ci.yml` runs formatting, Clippy, tests, rustdoc, `node --check`, Shellcheck, Hadolint, pre-commit, `helm template`, and `docker build`. It does not push an image and it does not deploy. Keep new checks in that shape unless asked to publish or roll out.
+`.github/workflows/ci.yml` runs formatting, Clippy, tests, rustdoc, `cargo deny`, `node --check`, Shellcheck, Hadolint, pre-commit, `helm template`, and `docker build`. It does not push an image and it does not deploy. Keep new checks in that shape unless asked to publish or roll out.

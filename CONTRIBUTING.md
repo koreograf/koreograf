@@ -4,7 +4,7 @@ Koreograf is in beta; [docs/beta.md](docs/beta.md) states what that keeps stable
 
 Visible copy lives in `web/i18n/<feature>/de.json` and `web/i18n/<feature>/en.json`; the server merges them into `/i18n/de.json` and `/i18n/en.json`. The API returns a message key. Logs stay English.
 
-Read `docs/ui-style-guide.md` before you change the browser UI. A UI pull request is reviewed against that guide and its pull request checklist.
+Read [`docs/coding-rules.md`](docs/coding-rules.md) before you change Rust code. Read `docs/ui-style-guide.md` before you change the browser UI. A UI pull request is reviewed against that guide and its pull request checklist.
 
 ## Commits
 
@@ -29,7 +29,7 @@ npx playwright test --config web/e2e/playwright.config.js
 
 Tests must not need Ansible, Docker, or Helm. The optional end-to-end harness needs Docker and is not part of `cargo test`; see [docs/harness.md](docs/harness.md). The admin password inside a test is `test-admin-pass` and nowhere else. The Node unit tests use built-ins only. The Playwright smoke test needs `npm ci`, `npx playwright install --with-deps chromium`, and a debug `cargo build`; it starts its own SQLite server with the demo seed.
 
-Every push to a branch and every pull request starts GitHub Actions. The runs check formatting and Clippy, the Rust tests, the Rust docs, the syntax of every file under `web/js`, the Node unit tests, the browser smoke test, Shellcheck, Hadolint, the pre-commit hooks, the Helm chart (`helm lint`, `helm template`, and kubeconform), `renovate.json`, and the pull request title. The `msrv` job runs `cargo +1.89.0 check`, because `rust-toolchain.toml` overrides the rustup default. That version is the minimum in `Cargo.toml`. Pull requests and branch pushes build the image with Rust 1.96, like the Dockerfile, and do not push it. A tag `v*` publishes `ghcr.io/koreograf/koreograf` for `linux/amd64` and `linux/arm64` after that same CI workflow succeeds. The image carries provenance, an SBOM, and a keyless signature. Nothing is deployed.
+Every push to a branch and every pull request starts GitHub Actions. The runs check formatting and Clippy, the Rust tests, the Rust docs, the syntax of every file under `web/js`, the Node unit tests, the browser smoke test, Shellcheck, Hadolint, the pre-commit hooks, the Helm chart (`helm lint`, `helm template`, and kubeconform), `renovate.json`, and the pull request title. A `deny` job runs `cargo deny check` for advisories, licenses, bans, and sources. The `msrv` job runs `cargo +1.89.0 check`, because `rust-toolchain.toml` overrides the rustup default. That version is the minimum in `Cargo.toml`. Pull requests and branch pushes build the image with Rust 1.96, like the Dockerfile, and do not push it. A tag `v*` publishes `ghcr.io/koreograf/koreograf` for `linux/amd64` and `linux/arm64` after that same CI workflow succeeds. The image carries provenance, an SBOM, and a keyless signature. Nothing is deployed.
 
 ## Property tests
 
