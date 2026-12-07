@@ -40,14 +40,14 @@ const SEEDED_ENVIRONMENTS: [SeededEnvironment; 3] = [
         id: "seeded-opentofu",
         tool: "opentofu",
         name: "OpenTofu (curated)",
-        image: "ghcr.io/opentofu/opentofu:1.13.2@sha256:25bdfbe87000b8a88d44c7ef0cca53381da95f6203f7aed1e8cf5b81ecbe18eb",
+        image: "ghcr.io/opentofu/opentofu:1.13.11@sha256:5223c0208298aa2af371ed072cb2401b60823c5508e56060d0b89d60c19a691f",
         description: "Curated OpenTofu execution environment. The image is maintained upstream and pinned by digest.",
     },
     SeededEnvironment {
         id: "seeded-shell",
         tool: "shell",
         name: "Shell (curated)",
-        image: "mcr.microsoft.com/devcontainers/base:bookworm@sha256:99f5250dd2d5f8b11046d5662dd94c1e3c1dae56b560c7caad5ceb7edf349046",
+        image: "mcr.microsoft.com/devcontainers/base:bookworm@sha256:06701e75787b0b948709e803f95b42cabf37607b1c308c57471d6f0252149d87",
         description: "Curated shell environment with bash, curl, jq, and OpenSSH. The image is maintained upstream and pinned by digest.",
     },
 ];
