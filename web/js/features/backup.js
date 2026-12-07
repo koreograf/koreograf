@@ -78,7 +78,7 @@ async function pageBackup() {
     }
     const file = form.file.files[0];
     if (!file) {
-      showFieldError(form.file, t("this_field_needs_a_valid_value"));
+      showFieldError(form.file, t("choose_a_backup_file"));
       form.file.focus();
       return;
     }

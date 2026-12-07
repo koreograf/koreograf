@@ -31,8 +31,8 @@ export function databaseChecksHtml(result) {
   };
   const rows = checks.map((check) => `<tr><td>${h(label(check.id))}</td><td><span class="pill ${check.ok ? "good" : "bad"}">${check.ok ? h("check_passed") : h("check_failed")}</span></td><td>${h(check.key)}</td></tr>`);
   const summary = result && result.all_passed
-    ? `<p class="banner good">${h("all_checks_passed")}</p>`
-    : `<p class="banner bad">${h("fix_the_failed_checks_and_run_them_again")}</p>`;
+    ? `<p class="banner good" role="status">${h("all_checks_passed")}</p>`
+    : `<p class="banner bad" role="alert">${h("fix_the_failed_checks_and_run_them_again")}</p>`;
   return `${summary}${table([t("check"), t("result"), t("reason")], rows)}`;
 }
 
@@ -40,9 +40,9 @@ export function databaseProgressHtml(status) {
   if (!status || (!status.running && !status.done && !status.failed)) return "";
   const rows = (status.tables || []).map((item) => `<tr><td><code>${esc(item.table)}</code></td><td>${esc(String(item.rows))}</td><td>${item.done ? `<span class="pill good">${h("check_passed")}</span>` : `<span class="pill warn">${h("pending")}</span>`}</td></tr>`);
   const heading = status.failed
-    ? `<p class="banner bad">${h("database_migration_failed")}</p>`
+    ? `<p class="banner bad" role="alert">${h("database_migration_failed")}</p>`
     : status.done
-      ? `<p class="banner good">${h("database_migration_done")}</p>`
+      ? `<p class="banner good" role="status">${h("database_migration_done")}</p>`
       : `<p class="banner warn">${h("database_migration_running")}</p>`;
   const total = status.done ? `<p class="small muted">${h("database_migration_verified", { rows: String(status.rows || 0) })}</p>` : "";
   return `${heading}${total}${table([t("table"), t("rows"), t("result")], rows)}`;

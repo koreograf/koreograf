@@ -1810,7 +1810,9 @@ function bindStructuredOutput(job, startedAt) {
       note.setAttribute("role", "status");
       notes.push(note);
     } else if (detail && detail.failed) {
-      notes.push(stNode("p", "banner bad st-detail-note", t("host_detail_load_failed", { host: detail.host })));
+      const note = stNode("p", "banner bad st-detail-note", t("host_detail_load_failed", { host: detail.host }));
+      note.setAttribute("role", "alert");
+      notes.push(note);
     } else if (detail && detail.reason) {
       const note = stNode("p", "small muted st-detail-note", t(detail.reason));
       note.setAttribute("role", "status");

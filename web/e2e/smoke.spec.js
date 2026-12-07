@@ -169,7 +169,7 @@ test("an invalid field in a hidden settings tab reveals and marks the tab", asyn
   await expect(page.locator("#settings-tab-jobs")).toHaveClass(/has-error/);
   await expect(page.locator("#settings-panel-jobs")).toBeVisible();
   await expect(page.locator('[name="job_timeout_secs"]')).toBeFocused();
-  await expect(page.locator("#settings-panel-jobs .field-error")).toHaveText("This field needs a valid value.");
+  await expect(page.locator("#settings-panel-jobs .field-error")).toHaveText("The value must be at least 30.");
   await expect(page.locator("#settings-error")).toBeVisible();
   expect(puts).toEqual([]);
 });
@@ -1983,7 +1983,7 @@ test("a weekly schedule needs a weekday and a positive end count", async ({ page
   const count = dialog.locator('[name="end_count"]');
   await count.fill("-3");
   await expect(count).toHaveAttribute("aria-invalid", "true");
-  await expect(dialog.locator("#schedule-count .field-error")).toHaveText("The count is invalid.");
+  await expect(dialog.locator("#schedule-count .field-error")).toHaveText("The count must be between 1 and 999.");
 
   await dialog.getByRole("button", { name: "Save", exact: true }).click();
   await expect(dialog).toBeVisible();

@@ -14,7 +14,7 @@ function optionSelected(current, value) {
 }
 
 export function savedBanner(notice) {
-  return typeof notice === "string" && notice ? `<p class="banner good">${h(notice)}</p>` : "";
+  return typeof notice === "string" && notice ? `<p class="banner good" role="status">${h(notice)}</p>` : "";
 }
 
 export function settingsBody(form) {

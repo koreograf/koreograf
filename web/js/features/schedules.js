@@ -444,7 +444,7 @@ function scheduleTarget(item) {
 }
 
 export function scheduleNameError(name) {
-  return String(name || "").trim() ? "" : "this_field_needs_a_valid_value";
+  return String(name || "").trim() ? "" : "schedule_name_is_missing";
 }
 
 export function scheduleWeekdayError(frequency, weekdays) {
@@ -454,7 +454,7 @@ export function scheduleWeekdayError(frequency, weekdays) {
 export function scheduleCountError(endKind, count) {
   if (endKind !== "after") return "";
   const value = Number(count);
-  return Number.isInteger(value) && value >= 1 && value <= 999 ? "" : "schedule_count_is_invalid";
+  return Number.isInteger(value) && value >= 1 && value <= 999 ? "" : "schedule_count_must_be_between_1_and_999";
 }
 
 export function schedulePayload(values) {
@@ -590,7 +590,7 @@ export function openScheduleForm(kind, target, existing, redraw, options) {
       const card = document.querySelector("#schedule-card");
       if (card) {
         card.querySelectorAll(":scope > .banner.good").forEach((node) => node.remove());
-        card.insertAdjacentHTML("afterbegin", `<div class="banner good">${h("saved")}</div>`);
+        card.insertAdjacentHTML("afterbegin", `<div class="banner good" role="status">${h("saved")}</div>`);
       }
     },
     onClose: () => {
@@ -610,22 +610,22 @@ export function openScheduleForm(kind, target, existing, redraw, options) {
   const clearWeekdayError = () => {
     const group = dialog.overlay.querySelector("#schedule-weekdays");
     group.removeAttribute("aria-invalid");
+    group.removeAttribute("aria-describedby");
     group.querySelectorAll(".field-error").forEach((node) => node.remove());
-    weekdayBoxes().forEach((box) => box.removeAttribute("aria-invalid"));
+    weekdayBoxes().forEach((box) => {
+      box.removeAttribute("aria-invalid");
+      box.removeAttribute("aria-describedby");
+    });
   };
   const showWeekdayError = (message, focus) => {
     const group = dialog.overlay.querySelector("#schedule-weekdays");
-    group.setAttribute("aria-invalid", "true");
-    let note = group.querySelector(".field-error");
-    if (!note) {
-      note = document.createElement("span");
-      note.className = "field-error";
-      note.setAttribute("aria-live", "polite");
-      group.appendChild(note);
-    }
-    note.textContent = message;
+    showFieldError(group, message);
+    const note = group.querySelector(".field-error");
     const boxes = weekdayBoxes();
-    boxes.forEach((box) => box.setAttribute("aria-invalid", "true"));
+    boxes.forEach((box) => {
+      box.setAttribute("aria-invalid", "true");
+      if (note && note.id) box.setAttribute("aria-describedby", note.id);
+    });
     if (focus && boxes.length) boxes[0].focus();
   };
   const validateParts = (body) => {

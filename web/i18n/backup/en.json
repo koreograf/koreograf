@@ -1,5 +1,6 @@
 {
   "backup_restored_the_previous_installation_is_restore_previous": "Backup restored. The previous installation is restore-previous.zip in the data directory. Sign in again.",
+  "choose_a_backup_file": "Choose a backup file.",
   "confirm_the_backup_restore_with_the_checkbox": "Tick the confirmation checkbox to restore the backup.",
   "download_backup": "Download backup",
   "file": "File",

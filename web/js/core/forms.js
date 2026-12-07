@@ -55,6 +55,19 @@ export const FIELD_ALIAS = {
 
 export const ERROR_FIELD = {
   name_is_missing_or_too_long: "name",
+  that_name_is_already_used_in_this_team: "name",
+  schedule_name_is_missing: "name",
+  display_name_is_missing: "display_name",
+  display_name_needs_at_most_100_characters: "display_name",
+  email_is_invalid: "email",
+  password_needs_at_least_8_characters: "password",
+  current_password_is_wrong: "current_password",
+  username_2_64_characters_a_z_0_9: "username",
+  username_is_invalid: "username",
+  that_username_is_already_used: "username",
+  unknown_user_create_the_account_first: "username",
+  role_is_viewer_operator_or_owner: "role",
+  organization_is_missing: "organization_id",
   ssh_needs_a_key_or_a_password: "private_key",
   source_control_needs_a_key_or_a_password: "private_key",
   network_needs_a_username_or_a_password: "username",
@@ -159,6 +172,69 @@ export function fieldControl(name) {
   return null;
 }
 
+let fieldErrorSerial = 0;
+let invalidForm = null;
+
+function descriptionIds(control) {
+  return String(control.getAttribute("aria-describedby") || "").split(/\s+/).filter(Boolean);
+}
+
+function addDescription(control, id) {
+  const ids = descriptionIds(control);
+  if (ids.includes(id)) return;
+  control.setAttribute("aria-describedby", [...ids, id].join(" "));
+}
+
+function removeDescription(control, id) {
+  const ids = descriptionIds(control).filter((item) => item !== id);
+  if (ids.length) control.setAttribute("aria-describedby", ids.join(" "));
+  else control.removeAttribute("aria-describedby");
+}
+
+function attribute(control, name) {
+  return control && control.getAttribute ? control.getAttribute(name) : null;
+}
+
+export function fieldRuleMessage(control) {
+  if (!control) return t("this_field_needs_a_valid_value");
+  const value = String(control.value ?? "");
+  const type = String(attribute(control, "type") || "").toLowerCase();
+  const required = control.required || attribute(control, "required") !== null || attribute(control, "aria-required") === "true";
+  const filled = type === "checkbox" || type === "radio" ? control.checked : Boolean(value.trim());
+  if (required && !filled) return t("this_field_is_required");
+  const minLength = Number(attribute(control, "minlength"));
+  if (minLength > 0 && [...value].length < minLength) {
+    return t("this_field_needs_at_least_characters", { count: minLength });
+  }
+  const maxLength = Number(attribute(control, "maxlength"));
+  if (maxLength > 0 && [...value].length > maxLength) {
+    return t("this_field_needs_at_most_characters", { count: maxLength });
+  }
+  const min = attribute(control, "min");
+  const max = attribute(control, "max");
+  if ((type === "number" || type === "range") && value !== "" && !Number.isFinite(Number(value))) {
+    return t("this_field_needs_a_whole_number");
+  }
+  if ((type === "number" || type === "range") && value !== "") {
+    const numeric = Number(value);
+    if (min !== null && numeric < Number(min)) return t("this_field_needs_at_least_value", { min });
+    if (max !== null && numeric > Number(max)) return t("this_field_needs_at_most_value", { max });
+  }
+  if ((type === "date" || type === "time") && value !== "") {
+    if (min !== null && value < min) return t("this_field_needs_at_least_value", { min });
+    if (max !== null && value > max) return t("this_field_needs_at_most_value", { max });
+  }
+  if (type === "email" && value.trim()) {
+    const parts = value.trim().split("@");
+    if (parts.length !== 2 || !parts[0] || !parts[1]) return t("this_field_needs_a_valid_email");
+  }
+  if (type === "url" && value.trim()) {
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(value.trim())) return t("this_field_needs_a_valid_web_address");
+  }
+  if (attribute(control, "pattern") !== null) return t("this_field_has_an_unexpected_format");
+  return t("this_field_needs_a_valid_value");
+}
+
 export function showFieldError(control, message) {
   const field = control && control.closest ? control.closest(".field") : null;
   if (!field) return false;
@@ -169,8 +245,10 @@ export function showFieldError(control, message) {
     note.setAttribute("aria-live", "polite");
     field.appendChild(note);
   }
+  if (!note.id) note.id = `field-error-${++fieldErrorSerial}`;
   note.textContent = message;
   control.setAttribute("aria-invalid", "true");
+  addDescription(control, note.id);
   return true;
 }
 
@@ -179,21 +257,32 @@ export function clearControlError(control) {
   const field = control.closest(".field");
   if (!field) return;
   const note = field.querySelector(".field-error");
-  if (note && note.id !== "entrypoint-error") note.textContent = "";
+  if (note) {
+    if (note.id !== "entrypoint-error") note.textContent = "";
+    if (note.id) removeDescription(control, note.id);
+  }
   control.removeAttribute("aria-invalid");
 }
 
-document.addEventListener("submit", () => {
+function resetInvalidForm() {
+  invalidForm = null;
   appState.setNotedInvalid(false);
-}, true);
+}
+
+document.addEventListener("submit", resetInvalidForm, true);
 
 document.addEventListener("invalid", (event) => {
   const control = event.target;
   if (!control || !control.closest || !control.closest(".field")) return;
+  const form = control.form || control.closest("form");
+  if (form !== invalidForm) {
+    invalidForm = form;
+    appState.setNotedInvalid(false);
+  }
   const existing = control.closest(".field").querySelector(".field-error");
-  if (existing && existing.textContent.trim()) return;
   event.preventDefault();
-  showFieldError(control, t("this_field_needs_a_valid_value"));
+  const message = existing && existing.textContent.trim() ? existing.textContent : fieldRuleMessage(control);
+  showFieldError(control, message);
   if (!appState.notedInvalid) {
     appState.setNotedInvalid(true);
     control.focus();
@@ -201,6 +290,7 @@ document.addEventListener("invalid", (event) => {
 }, true);
 
 document.addEventListener("input", (event) => {
+  resetInvalidForm();
   clearControlError(event.target);
 }, true);
 
