@@ -73,6 +73,7 @@
   "diff_is_yes_or_no": "Diff ist ja oder nein.",
   "directory_is_unreachable": "Das Verzeichnis ist nicht erreichbar.",
   "display_name_is_missing": "Anzeigename fehlt.",
+  "display_name_needs_at_most_100_characters": "Anzeigename darf höchstens 100 Zeichen haben.",
   "email_is_invalid": "E-Mail ist ungültig.",
   "empty_password": "Leeres Passwort.",
   "env.var_newline": "Umgebungsvariable {key} enthält einen Zeilenumbruch.",

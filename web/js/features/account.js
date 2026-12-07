@@ -4,6 +4,7 @@ import { confirmDialog } from "../core/dialog.js";
 import { handle, markSaved, roleLabel, route, shell } from "../core/app.js";
 import { esc, h, table } from "../core/dom.js";
 import { authSourceLabel, emailLine, sourceLabel, tokenExpiryCell, tokenScopeCell, when } from "../core/format.js";
+import { DISPLAY_NAME_MAX_LENGTH, PASSWORD_MIN_LENGTH, displayNameError, displayNameHint, passwordHint, showFieldError } from "../core/forms.js";
 import { t } from "../core/i18n.js";
 import { registerRoute } from "../core/router.js";
 
@@ -26,10 +27,10 @@ export function localAccountForm(me) {
     <form class="card form" id="account-form">
       <h2>${h("account")}</h2>
       <p class="small muted">${h("username")}: ${esc(me.username)} · ${esc(authSourceLabel(me.auth_source))}${me.is_admin ? ` · ${h("administrator")}` : ""}</p>
-      <label class="field"><span>${h("display_name")}</span><input name="display_name" value="${esc(me.display_name)}" required></label>
+      <label class="field"><span>${h("display_name")}</span><input name="display_name" value="${esc(me.display_name)}" maxlength="${DISPLAY_NAME_MAX_LENGTH}" required>${displayNameHint()}</label>
       <label class="field"><span>${h("email")}</span><input name="email" type="email" value="${esc(me.email || "")}" autocomplete="email"></label>
       <label class="field"><span>${h("current_password")}</span><input name="current_password" type="password" autocomplete="current-password"></label>
-      <label class="field"><span>${h("new_password")}</span><input name="password" type="password" minlength="8" autocomplete="new-password" placeholder="${h("leave_empty_to_keep_the_password")}"></label>
+      <label class="field"><span>${h("new_password")}</span><input name="password" type="password" minlength="${PASSWORD_MIN_LENGTH}" autocomplete="new-password" placeholder="${h("leave_empty_to_keep_the_password")}">${passwordHint()}</label>
       <button class="btn pill primary" type="submit">${h("save")}</button>
     </form>`;
 }
@@ -158,6 +159,12 @@ async function pageAccount() {
   if (form) {
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
+      const problem = displayNameError(form.display_name.value);
+      if (problem) {
+        showFieldError(form.display_name, t(problem));
+        form.display_name.focus();
+        return;
+      }
       try {
         appState.setMe(await api("PUT", "/api/v1/me", accountPayload(form)));
         markSaved();

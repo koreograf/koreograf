@@ -42,6 +42,21 @@ test("the local account form asks for the current password", async () => {
   assert.match(html, /Aktuelles Passwort/);
 });
 
+test("the local account form shows the display-name and password rules", async () => {
+  const { localAccountForm } = await load();
+  const i18n = await import(pathToFileURL(join(__dirname, "..", "js", "core", "i18n.js")).href);
+  i18n.setCatalog("de", {
+    display_name: "Anzeigename",
+    display_name_at_most_characters: "Höchstens {count} Zeichen.",
+    password_at_least_characters: "Mindestens {count} Zeichen.",
+  });
+  const html = localAccountForm({ username: "ada", display_name: "Ada", email: null, auth_source: "local" });
+  assert.match(html, /name="display_name"[^>]*maxlength="100"/);
+  assert.match(html, /Höchstens 100 Zeichen\./);
+  assert.match(html, /name="password"[^>]*minlength="8"/);
+  assert.match(html, /Mindestens 8 Zeichen\./);
+});
+
 test("the session list marks the current session and only offers End session for the others", async () => {
   const { sessionRows } = await load();
   const i18n = await import(pathToFileURL(join(__dirname, "..", "js", "core", "i18n.js")).href);

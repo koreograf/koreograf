@@ -53,3 +53,44 @@ test("a user update sends a password only when it is filled", async () => {
     password: "newpass12",
   });
 });
+
+test("a display name has a documented maximum", async () => {
+  const { displayNameError, DISPLAY_NAME_MAX_LENGTH } = await import(
+    pathToFileURL(join(__dirname, "..", "js", "core", "forms.js")).href
+  );
+  assert.equal(DISPLAY_NAME_MAX_LENGTH, 100);
+  assert.equal(displayNameError("Ada Lovelace"), "");
+  assert.equal(displayNameError("   "), "display_name_is_missing");
+  assert.equal(displayNameError("x".repeat(100)), "");
+  assert.equal(displayNameError("x".repeat(101)), "display_name_needs_at_most_100_characters");
+});
+
+test("the new user form shows the display-name and password rules", async () => {
+  const { userCreateFields } = await load();
+  const i18n = await import(pathToFileURL(join(__dirname, "..", "js", "core", "i18n.js")).href);
+  i18n.setCatalog("de", {
+    display_name_at_most_characters: "Höchstens {count} Zeichen.",
+    password_at_least_characters: "Mindestens {count} Zeichen.",
+  });
+  const html = userCreateFields();
+  assert.match(html, /name="display_name" maxlength="100"/);
+  assert.match(html, /Höchstens 100 Zeichen\./);
+  assert.match(html, /name="password" type="password" required minlength="8"/);
+  assert.match(html, /Mindestens 8 Zeichen\./);
+});
+
+test("a long display name stays inside the user list card", async () => {
+  const { userRow } = await load();
+  const name = "x".repeat(100);
+  const html = userRow({
+    id: "user-1",
+    display_name: name,
+    username: "ada",
+    auth_source: "local",
+    team_count: 1,
+    created_at: null,
+  });
+  assert.match(html, /class="cell-name"/);
+  assert.ok(html.includes(`title="${name}"`));
+  assert.ok(html.includes(`<a href="#/users?edit=user-1" title="${name}">${name}</a>`));
+});

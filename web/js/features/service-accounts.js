@@ -5,6 +5,7 @@ import { deny, handle, markSaved, roleLabel, route, shell } from "../core/app.js
 import { addLink, esc, h, roleOptions, table } from "../core/dom.js";
 import { editQuery, openEditDialog, rememberEditHash } from "../core/edit.js";
 import { authSourceLabel, sourceLabel, tokenExpiryCell, tokenScopeCell, when } from "../core/format.js";
+import { DISPLAY_NAME_MAX_LENGTH, displayNameError, displayNameHint, showFieldError } from "../core/forms.js";
 import { t } from "../core/i18n.js";
 import { registerRedirect, registerRoute } from "../core/router.js";
 
@@ -56,7 +57,7 @@ function openCreateDialog() {
       <p class="small muted">${h("service_account_hint")}</p>
       <label class="field required"><span>${h("username")}</span><input name="username" required autocomplete="off"></label>
       <p class="small muted">${h("username_2_64_characters_a_z_0_9")}</p>
-      <label class="field required"><span>${h("display_name")}</span><input name="display_name" required></label>
+      <label class="field required"><span>${h("display_name")}</span><input name="display_name" maxlength="${DISPLAY_NAME_MAX_LENGTH}" required>${displayNameHint()}</label>
       <div class="form-section">
         <h2>${h("teams")}</h2>
         <p class="small muted">${h("service_account_teams_hint")}</p>
@@ -65,6 +66,12 @@ function openCreateDialog() {
       </div>`,
     submit: t("create"),
     onSubmit: async ({ form, close }) => {
+      const problem = displayNameError(form.display_name.value);
+      if (problem) {
+        showFieldError(form.display_name, t(problem));
+        form.display_name.focus();
+        return;
+      }
       const created = await api("POST", "/api/v1/service-accounts", serviceAccountCreatePayload(form));
       markSaved();
       close();
@@ -249,7 +256,7 @@ async function pageServiceAccounts() {
     const rows = items.filter((item) => serviceAccountMatches(item, needle)).map((item) => {
       const flags = item.disabled ? ` <span class="pill failed">${h("disabled")}</span>` : "";
       return `<tr>
-        <td><a href="#/service-accounts?edit=${esc(item.id)}">${esc(item.display_name)}</a>${flags}</td>
+        <td class="cell-name" title="${esc(item.display_name)}"><a href="#/service-accounts?edit=${esc(item.id)}" title="${esc(item.display_name)}">${esc(item.display_name)}</a>${flags}</td>
         <td>${esc(item.username)}</td>
         <td>${esc(item.team_count)}</td>
         <td class="small muted">${serviceAccountCreatorCell(item)}</td>

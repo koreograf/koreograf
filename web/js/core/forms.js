@@ -2,6 +2,24 @@ import * as appState from "./state.js";
 import { esc, h } from "./dom.js";
 import { t } from "./i18n.js";
 
+export const DISPLAY_NAME_MAX_LENGTH = 100;
+export const PASSWORD_MIN_LENGTH = 8;
+
+export function displayNameError(value) {
+  const display = String(value ?? "").trim();
+  if (!display) return "display_name_is_missing";
+  if ([...display].length > DISPLAY_NAME_MAX_LENGTH) return "display_name_needs_at_most_100_characters";
+  return "";
+}
+
+export function displayNameHint() {
+  return `<span class="small muted">${h("display_name_at_most_characters", { count: DISPLAY_NAME_MAX_LENGTH })}</span>`;
+}
+
+export function passwordHint() {
+  return `<span class="small muted">${h("password_at_least_characters", { count: PASSWORD_MIN_LENGTH })}</span>`;
+}
+
 export const FIELD_ALIAS = {
   extra_variables: "extra_vars",
   user: "username",
@@ -14,6 +32,8 @@ export const FIELD_ALIAS = {
 
 export const ERROR_FIELD = {
   name_is_missing_or_too_long: "name",
+  display_name_is_missing: "display_name",
+  display_name_needs_at_most_100_characters: "display_name",
   description_is_too_long: "description",
   limit_contains_an_invalid_character: "limit",
   forks_is_a_number_from_1_to_50: "forks",

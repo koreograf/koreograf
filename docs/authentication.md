@@ -98,9 +98,9 @@ A successful sign-in creates a session row with a private UUID `id`, `created_at
 
 An administrator sees every account under **Users** (German: **Benutzerkonten**). `GET /api/users` lists them. `GET /api/users/{id}` returns the account and its memberships. The password hash is never returned.
 
-Every signed-in user opens **My account** (German: **Mein Konto**) from their name in the sidebar. `GET /api/me` returns the account, the real team memberships with organization and role, and the email when one is stored. A local user can change the display name, the email, and the password there. Setting a new password requires the current one, and the form asks for it. An LDAP email is taken from the directory attribute `mail` at sign-in and is not edited here.
+Every signed-in user opens **My account** (German: **Mein Konto**) from their name in the sidebar. `GET /api/me` returns the account, the real team memberships with organization and role, and the email when one is stored. A local user can change the display name, the email, and the password there. Setting a new password requires the current one, and the form asks for it. A display name may have at most 100 characters, and a new password needs at least 8. An LDAP email is taken from the directory attribute `mail` at sign-in and is not edited here.
 
-`PUT /api/users/{id}` changes the display name, the administrator flag, and whether the account is disabled. The username stays as it is, because LDAP matches on it. A local account can take a new password in the same request. An empty password leaves the current one. An LDAP account keeps its password in the directory.
+`PUT /api/users/{id}` changes the display name, the administrator flag, and whether the account is disabled. The username stays as it is, because LDAP matches on it. A local account can take a new password in the same request. An empty password leaves the current one. A display name may have at most 100 characters, and a new password needs at least 8. An LDAP account keeps its password in the directory.
 
 Disabling an account ends that user's sessions. A password change ends the user's other sessions and keeps the current one. The next sign-in, after a correct password, answers `Das Konto ist deaktiviert.` You cannot disable or delete your own account. The last active administrator cannot be demoted, disabled, or deleted.
 

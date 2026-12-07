@@ -2581,3 +2581,106 @@ async fn an_ldap_profile_update_keeps_the_directory_password() {
         "the_password_comes_from_ldap_or_active_directory"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_display_name_stays_within_the_limit() {
+    let harness = TestApp::boot("display-name-limit", Options::default());
+    let app = harness.app.clone();
+    let (status, _, cookie) = call(
+        &app,
+        "POST",
+        "/api/v1/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = cookie.expect("admin cookie");
+    let long = "x".repeat(101);
+
+    let (status, rejected, _) = call(
+        &app,
+        "POST",
+        "/api/v1/users",
+        Some(&cookie),
+        None,
+        Some(json!({
+            "username": "long-display-name",
+            "display_name": long,
+            "password": "long-display-name-1"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    assert_eq!(
+        rejected["error"],
+        "display_name_needs_at_most_100_characters"
+    );
+
+    let (status, created, _) = call(
+        &app,
+        "POST",
+        "/api/v1/users",
+        Some(&cookie),
+        None,
+        Some(json!({
+            "username": "display-name-user",
+            "display_name": "Display Name User",
+            "password": "display-name-user-1"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().expect("user id").to_string();
+
+    let (status, rejected, _) = call(
+        &app,
+        "PUT",
+        &format!("/api/v1/users/{id}"),
+        Some(&cookie),
+        None,
+        Some(json!({
+            "display_name": "x".repeat(101),
+            "is_admin": false,
+            "disabled": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    assert_eq!(
+        rejected["error"],
+        "display_name_needs_at_most_100_characters"
+    );
+
+    let (status, saved, _) = call(
+        &app,
+        "PUT",
+        &format!("/api/v1/users/{id}"),
+        Some(&cookie),
+        None,
+        Some(json!({
+            "display_name": "y".repeat(100),
+            "is_admin": false,
+            "disabled": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    assert_eq!(saved["display_name"], "y".repeat(100));
+
+    let (status, rejected, _) = call(
+        &app,
+        "PUT",
+        "/api/v1/me",
+        Some(&cookie),
+        None,
+        Some(json!({"display_name": long, "email": null})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    assert_eq!(
+        rejected["error"],
+        "display_name_needs_at_most_100_characters"
+    );
+}

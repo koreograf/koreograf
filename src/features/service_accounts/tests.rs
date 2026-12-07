@@ -25,3 +25,9 @@ fn the_display_name_is_trimmed_and_required() {
     assert_eq!(display_name("  Deploy bot  ").unwrap_or(""), "Deploy bot");
     assert!(display_name("   ").is_err());
 }
+
+#[test]
+fn the_display_name_has_a_maximum() {
+    assert!(display_name(&"x".repeat(100)).is_ok());
+    assert!(display_name(&"x".repeat(101)).is_err());
+}

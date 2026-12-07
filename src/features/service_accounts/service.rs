@@ -5,7 +5,7 @@ use uuid::Uuid;
 use crate::db::ServiceAccount;
 use crate::error::{ApiError, AppResult};
 use crate::features::activity;
-use crate::features::identity::{capped_role, new_username, AuthUser, Role};
+use crate::features::identity::{capped_role, new_username, trimmed_display, AuthUser, Role};
 use crate::Shared;
 
 use super::model::ServiceAccountBody;
@@ -19,12 +19,7 @@ pub(super) fn reject_service_principal(user: &AuthUser) -> AppResult<()> {
 }
 
 pub(super) fn display_name(value: &str) -> AppResult<&str> {
-    let display = value.trim();
-    if display.is_empty() {
-        Err(ApiError::bad("display_name_is_missing"))
-    } else {
-        Ok(display)
-    }
+    trimmed_display(value)
 }
 
 pub(super) fn create(
