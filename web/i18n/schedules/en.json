@@ -13,6 +13,8 @@
   "on_a_date": "On a date",
   "once": "Once",
   "pause_schedule": "Pause",
+  "read_only_schedule": "{name} (read only)",
+  "read_only_schedule_hint": "This schedule is read only.",
   "repeat": "Repeat",
   "resume_schedule": "Resume",
   "run_missed_now": "Run now",
