@@ -84,7 +84,8 @@ export function settingsTabAddress(tab) {
 
 export function confirmSettingsReset() {
   return confirmDialog({
-    title: t("discard_the_saved_settings_and_use_the_environment"),
+    title: t("reset_settings_to_the_environment"),
+    body: t("discard_the_saved_settings_and_use_the_environment"),
     confirmLabel: t("reset"),
     danger: true,
     safeFocus: true,

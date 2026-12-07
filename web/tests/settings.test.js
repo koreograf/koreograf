@@ -17,6 +17,8 @@ test("the settings reset focuses cancel and enter does not reset", async () => {
   const overlay = document.querySelector("#confirm-dialog");
   const cancel = overlay.querySelector("[data-dialog-cancel]");
   const submit = overlay.querySelector('button[type="submit"]');
+  assert.match(overlay.innerHTML, /<h2[^>]*>reset_settings_to_the_environment<\/h2>/, "the title is not the reset question");
+  assert.match(overlay.innerHTML, /discard_the_saved_settings_and_use_the_environment/, "the body does not name the effect");
   assert.ok(submit.classList.contains("danger"), "the reset button is not a danger button");
   assert.equal(document.activeElement, cancel, "the safe action did not receive focus");
   cancel.dispatchEvent({ type: "click" });
@@ -30,6 +32,8 @@ test("the reset confirmation names the default execution environments", () => {
   const de = catalog("de")["discard_the_saved_settings_and_use_the_environment"];
   assert.match(en, /default execution environments/i);
   assert.match(de, /Standard-Ausführungsumgebungen/i);
+  assert.equal(catalog("en")["reset_settings_to_the_environment"], "Reset settings to the environment?");
+  assert.equal(catalog("de")["reset_settings_to_the_environment"], "Einstellungen auf die Umgebung zurücksetzen?");
 });
 
 function form(options = {}) {

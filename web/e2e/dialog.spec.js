@@ -151,3 +151,92 @@ test("an open editor and its confirmation close when the route changes", async (
   const stored = await (await page.request.get("/api/v1/templates", { headers })).json();
   expect(stored.some((item) => item.id === template.id)).toBe(true);
 });
+
+test("the settings reset focuses Cancel, names the effect, and Enter keeps the settings", async ({ page }) => {
+  await signInEnglish(page);
+  const resets = [];
+  page.on("request", (request) => {
+    if (request.method() === "PUT" && new URL(request.url()).pathname === "/api/v1/settings") resets.push(request.url());
+  });
+  await page.goto("/#/settings");
+  await page.getByRole("button", { name: "Use environment variables", exact: true }).click();
+  const confirm = page.locator("#confirm-dialog");
+  await expect(confirm.getByRole("heading", { name: "Reset settings to the environment?", exact: true })).toBeVisible();
+  await expect(confirm.getByText(/default execution environments/)).toBeVisible();
+  await expect(confirm.locator("[data-dialog-cancel]")).toHaveText("Cancel");
+  await expect(confirm.locator('button[type="submit"]')).toHaveText("Reset");
+  await expect(confirm.locator("[data-dialog-cancel]")).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await expect(confirm).toHaveCount(0);
+  expect(resets).toHaveLength(0);
+});
+
+test("clearing the cache focuses Cancel and Enter keeps the cache", async ({ page }) => {
+  await signInEnglish(page);
+  const clears = [];
+  page.on("request", (request) => {
+    if (request.method() === "DELETE" && new URL(request.url()).pathname === "/api/v1/cache") clears.push(request.url());
+  });
+  await page.getByRole("tab", { name: "Dashboard", exact: true }).click();
+  await page.getByRole("button", { name: "Clear cache", exact: true }).click();
+  const confirm = page.locator("#confirm-dialog");
+  await expect(confirm.getByRole("heading", { name: "Clear cache", exact: true })).toBeVisible();
+  await expect(confirm.getByText(/OpenTofu state is kept/)).toBeVisible();
+  await expect(confirm.locator("[data-dialog-cancel]")).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await expect(confirm).toHaveCount(0);
+  expect(clears).toHaveLength(0);
+});
+
+test("removing an inventory source focuses Cancel and Enter keeps the source", async ({ page }) => {
+  const suffix = `${test.info().project.name}-${Date.now()}`.replace(/\s+/g, "-");
+  await signInEnglish(page);
+  const headers = await teamHeaders(page);
+  const created = await post(page.request, "/api/v1/inventories", {
+    headers,
+    data: {
+      name: `Focus inventory ${suffix}`,
+      sources: [{ kind: "ini", name: `Focus source ${suffix}`, body: "[all]\nlocalhost ansible_connection=local\n" }],
+    },
+  });
+  expect(created.status()).toBe(201);
+  const inventory = await created.json();
+  const source = inventory.sources[0];
+  await page.goto(`/#/inventories/${inventory.id}`);
+  await page.locator(`[data-drop-source="${source.id}"]`).click();
+  const confirm = page.locator("#confirm-dialog");
+  await expect(confirm.getByRole("heading", { name: "Remove", exact: true })).toBeVisible();
+  await expect(confirm).toContainText(`Remove source "${source.name}"?`);
+  await expect(confirm.locator("[data-dialog-cancel]")).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await expect(confirm).toHaveCount(0);
+  const stored = await (await page.request.get(`/api/v1/inventories/${inventory.id}`, { headers })).json();
+  expect(stored.sources.some((item) => item.id === source.id)).toBe(true);
+});
+
+test("deleting a workflow focuses Cancel and Enter keeps the workflow", async ({ page }) => {
+  const suffix = `${test.info().project.name}-${Date.now()}`.replace(/\s+/g, "-");
+  await signInEnglish(page);
+  const headers = await teamHeaders(page);
+  const created = await post(page.request, "/api/v1/workflows", {
+    headers,
+    data: { name: `Focus workflow ${suffix}`, graph: { nodes: [], edges: [] } },
+  });
+  expect(created.status()).toBe(201);
+  const workflow = await created.json();
+  await page.goto(`/#/workflows/${workflow.id}`);
+  await page.getByRole("tab", { name: "Danger zone", exact: true }).click();
+  await page.locator("#wf-delete").click();
+  const confirm = page.locator("#confirm-dialog");
+  await expect(confirm.getByRole("heading", { name: "Delete", exact: true })).toBeVisible();
+  await expect(confirm).toContainText(`Delete workflow "${workflow.name}"?`);
+  await expect(confirm.locator("[data-dialog-cancel]")).toBeFocused();
+
+  await page.keyboard.press("Enter");
+  await expect(confirm).toHaveCount(0);
+  const stored = await page.request.get(`/api/v1/workflows/${workflow.id}`, { headers });
+  expect(stored.status()).toBe(200);
+});
