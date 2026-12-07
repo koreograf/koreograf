@@ -54,9 +54,11 @@ fn run_entrypoint(command: &[OsString]) -> Result<(), String> {
     }
 
     let bundle = git_ca_bundle()?;
-    let program = &command[0];
+    let Some((program, args)) = command.split_first() else {
+        return Err("Could not start the entrypoint command.".to_string());
+    };
     let mut child = std::process::Command::new(program);
-    child.args(&command[1..]);
+    child.args(args);
     if let Some(path) = bundle {
         child.env("SSL_CERT_FILE", &path);
         child.env("GIT_SSL_CAINFO", &path);
@@ -158,6 +160,10 @@ fn open_dir(path: &Path) -> Result<nix::dir::Dir, String> {
     nix::dir::Dir::from_fd(fd).map_err(|err| format!("Could not read {} ({err}).", path.display()))
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "entrypoint helper; split in a follow-up"
+)]
 fn walk_tree<F>(
     dir: &mut nix::dir::Dir,
     device: Option<u64>,

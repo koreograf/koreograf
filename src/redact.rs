@@ -48,6 +48,12 @@ pub(crate) fn secret_field(key: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::indexing_slicing,
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        reason = "test modules use fixed fixture indices and long arrange blocks"
+    )]
     use serde_json::json;
 
     use super::redact_extra_vars;

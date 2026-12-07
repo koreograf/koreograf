@@ -681,7 +681,7 @@ pub fn job_json(job: &Job, events: Option<&[JobEvent]>, redact: bool) -> serde_j
         "failed_hosts": runner::failed_host_names(&job.failed_hosts),
     });
     if let Some(events) = events {
-        value["events"] = serde_json::json!(events
+        let events = serde_json::json!(events
             .iter()
             .map(|event| serde_json::json!({
                 "id": event.id,
@@ -690,6 +690,9 @@ pub fn job_json(job: &Job, events: Option<&[JobEvent]>, redact: bool) -> serde_j
                 "line": event.line,
             }))
             .collect::<Vec<_>>());
+        if let Some(object) = value.as_object_mut() {
+            object.insert("events".into(), events);
+        }
     }
     value
 }

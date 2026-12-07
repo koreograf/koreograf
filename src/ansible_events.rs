@@ -97,6 +97,7 @@ fn read_host_events(file: std::fs::File, scrub: Vec<String>, host: &str) -> Host
     read_host_events_with_limit(BufReader::new(file), scrub, host, MAX_HOST_SCAN_BYTES)
 }
 
+#[allow(clippy::too_many_lines, reason = "event parser; split in a follow-up")]
 fn read_host_events_with_limit(
     mut reader: impl BufRead,
     scrub: Vec<String>,
@@ -298,7 +299,7 @@ async fn tail_loop(
                 match handle.read(&mut buf).await {
                     Ok(0) => break,
                     Ok(read) => {
-                        pending.extend_from_slice(&buf[..read]);
+                        pending.extend_from_slice(buf.get(..read).unwrap_or_default());
                         while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
                             let mut line: Vec<u8> = pending.drain(..=end).collect();
                             line.pop();
@@ -426,6 +427,7 @@ impl Capture {
     }
 }
 
+#[allow(clippy::too_many_lines, reason = "event parser; split in a follow-up")]
 fn sanitize(raw: &str, scrub: &[String]) -> Option<(String, bool)> {
     let value: Value = serde_json::from_str(raw).ok()?;
     let input = value.as_object()?;
@@ -605,6 +607,12 @@ fn clip(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::indexing_slicing,
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        reason = "test modules use fixed fixture indices and long arrange blocks"
+    )]
     use std::io::Cursor;
 
     use super::*;

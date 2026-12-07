@@ -30,6 +30,10 @@ impl Catalogs {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "catalog loader; split in a follow-up"
+)]
 pub fn load(web_dir: &Path) -> anyhow::Result<Catalogs> {
     let root = web_dir.join("i18n");
     if !root.is_dir() {

@@ -1,3 +1,9 @@
+#![allow(
+    clippy::indexing_slicing,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "test modules use fixed fixture indices and long arrange blocks"
+)]
 use proptest::collection::{btree_set, vec};
 use proptest::prelude::*;
 use proptest::string::string_regex;

@@ -296,6 +296,10 @@ pub async fn check(mode: RunnerMode, container_image: bool) -> Report {
     check_with_paths(mode, container_image, &paths, PROBE_TIMEOUT).await
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "preflight check; split in a follow-up"
+)]
 async fn check_with_paths(
     mode: RunnerMode,
     container_image: bool,
@@ -572,6 +576,12 @@ fn executable(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::indexing_slicing,
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        reason = "test modules use fixed fixture indices and long arrange blocks"
+    )]
     use super::*;
     use std::fs;
 

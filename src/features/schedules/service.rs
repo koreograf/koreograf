@@ -26,6 +26,10 @@ use super::model::{Action, End, Frequency, Input, Rule, Step};
 
 const SCAN_LIMIT: u32 = 200_000;
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "schedule parser; split in a follow-up"
+)]
 pub(crate) fn parse(input: &Input<'_>) -> Result<Rule, &'static str> {
     let timezone: Tz = input
         .timezone
@@ -488,7 +492,8 @@ fn weekly_date(start: NaiveDate, days: &[Weekday], index: u32) -> Option<NaiveDa
         .collect();
     let first_len = u32::try_from(first_week.len()).unwrap_or(0);
     if index < first_len {
-        let delta = i64::from(first_week[index as usize] - start_wd);
+        let day = first_week.get(index as usize).copied()?;
+        let delta = i64::from(day - start_wd);
         return start.checked_add_signed(Duration::days(delta));
     }
     let rest = index - first_len;
@@ -496,7 +501,8 @@ fn weekly_date(start: NaiveDate, days: &[Weekday], index: u32) -> Option<NaiveDa
     let week = i64::from(rest / width);
     let slot = (rest % width) as usize;
     let next_monday = start.checked_add_signed(Duration::days(i64::from(7 - start_wd)))?;
-    next_monday.checked_add_signed(Duration::days(week * 7 + i64::from(nums[slot])))
+    let day = nums.get(slot).copied()?;
+    next_monday.checked_add_signed(Duration::days(week * 7 + i64::from(day)))
 }
 
 fn count_selected(start: NaiveDate, end: NaiveDate, days: &[Weekday]) -> i64 {
@@ -638,6 +644,10 @@ async fn pass(state: &Shared, startup: bool) -> AppResult<()> {
     Ok(())
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "schedule parser; split in a follow-up"
+)]
 async fn one(state: &Shared, item: &Schedule, now: DateTime<Utc>, startup: bool) -> AppResult<()> {
     let rule = rule_from(item).map_err(ApiError::bad)?;
     let count = u32::try_from(item.occurrence_count).unwrap_or(0);

@@ -1,4 +1,11 @@
 #![allow(clippy::panic)]
+// Test crates use fixed fixture indices and long arrange blocks.
+#![allow(
+    clippy::indexing_slicing,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "test crates use fixed fixture indices and long arrange blocks"
+)]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

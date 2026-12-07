@@ -136,7 +136,9 @@ pub fn version_payload() -> serde_json::Value {
         "commit": git_commit().unwrap_or_else(|| "unknown".to_string()),
     });
     if let Some(built) = built_at() {
-        payload["built"] = serde_json::json!(built);
+        if let Some(object) = payload.as_object_mut() {
+            object.insert("built".into(), serde_json::json!(built));
+        }
     }
     payload
 }
@@ -439,6 +441,30 @@ pub fn boot_with(mut cfg: Config, database: DatabaseConfig) -> anyhow::Result<Sh
 
 /// Bind the HTTP server and serve until it stops.
 pub async fn serve(cfg: Config) -> anyhow::Result<()> {
+    let (database, _data_lock) = prepare_storage(&cfg)?;
+    let state = boot_with(cfg, database)?;
+    let mode = runner_mode(&state);
+    let report = preflight::check(mode, state.cfg.container_image).await;
+    tracing::info!("{}", report.log_block());
+    state.set_preflight_report(report);
+    features::schedules::spawn(state.clone()).await;
+    let app = router(state.clone());
+    let listener = tokio::net::TcpListener::bind(&state.cfg.bind).await?;
+    // The first retention pass can touch a large history. Start it only once
+    // the port is open so it cannot delay the first request.
+    state.spawn_log_retention();
+    state.spawn_workflow_run_retention();
+    state.spawn_hook_delivery_retention();
+    log_readiness(&state);
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
+    Ok(())
+}
+
+fn prepare_storage(cfg: &Config) -> anyhow::Result<(DatabaseConfig, std::fs::File)> {
     let database = database_from_env().map_err(anyhow::Error::msg)?;
     tracing::info!(
         engine = database.engine(),
@@ -451,43 +477,32 @@ pub async fn serve(cfg: Config) -> anyhow::Result<()> {
     }
     let data_dir = std::path::absolute(&cfg.data_dir)?;
     std::fs::create_dir_all(&data_dir)?;
-    let _data_lock = datalock::lock_data_directory(&data_dir)?;
+    let lock = datalock::lock_data_directory(&data_dir)?;
     if database.engine() == "sqlite" {
-        features::operations::prepare(&cfg)?;
+        features::operations::prepare(cfg)?;
     }
-    let state = boot_with(cfg, database)?;
-    let mode = match features::operations::load(&state) {
+    Ok((database, lock))
+}
+
+fn runner_mode(state: &Shared) -> RunnerMode {
+    match features::operations::load(state) {
         Ok(effective) => {
             tls::warn_directory(&effective.ldap);
             effective.runner
         }
         Err(_) => state.cfg.runner,
-    };
-    let report = preflight::check(mode, state.cfg.container_image).await;
-    tracing::info!("{}", report.log_block());
-    state.set_preflight_report(report);
-    features::schedules::spawn(state.clone()).await;
-    let bind = state.cfg.bind.clone();
+    }
+}
+
+fn log_readiness(state: &Shared) {
+    let bind = &state.cfg.bind;
     let data_dir = state.cfg.data_dir.display().to_string();
-    let app = router(state.clone());
-    let listener = tokio::net::TcpListener::bind(&bind).await?;
-    // The first retention pass can touch a large history. Start it only once
-    // the port is open so it cannot delay the first request.
-    state.spawn_log_retention();
-    state.spawn_workflow_run_retention();
-    state.spawn_hook_delivery_retention();
     if state.cfg.mcp {
         tracing::info!("MCP over HTTP is enabled at POST /mcp");
     } else {
         tracing::info!("MCP over HTTP is disabled");
     }
     tracing::info!(%bind, %data_dir, "Koreograf is ready");
-    axum::serve(
-        listener,
-        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
-    )
-    .await?;
-    Ok(())
 }
 
 /// Axum router, including the API and the browser UI.
@@ -497,6 +512,12 @@ pub fn router(state: Shared) -> axum::Router {
 
 #[cfg(test)]
 mod version_tests {
+    #![allow(
+        clippy::indexing_slicing,
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        reason = "test modules use fixed fixture indices and long arrange blocks"
+    )]
     use super::{built_at, git_commit, version, version_line, version_payload, version_requested};
 
     #[test]

@@ -33,8 +33,10 @@ pub fn merge_inventory(bodies: &[&str]) -> InventoryData {
     for body in bodies {
         let parsed = parse_inventory(body);
         for host in parsed.hosts {
-            if let Some(&index) = host_index.get(&host.name) {
-                let existing = &mut data.hosts[index];
+            if let Some(existing) = host_index
+                .get(&host.name)
+                .and_then(|index| data.hosts.get_mut(*index))
+            {
                 for group in host.groups {
                     if !existing.groups.iter().any(|item| item == &group) {
                         existing.groups.push(group);
@@ -47,8 +49,10 @@ pub fn merge_inventory(bodies: &[&str]) -> InventoryData {
             }
         }
         for group in parsed.groups {
-            if let Some(&index) = group_index.get(&group.name) {
-                let existing = &mut data.groups[index];
+            if let Some(existing) = group_index
+                .get(&group.name)
+                .and_then(|index| data.groups.get_mut(*index))
+            {
                 for child in group.children {
                     if !existing.children.iter().any(|item| item == &child) {
                         existing.children.push(child);
@@ -640,6 +644,10 @@ impl IniScan {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "inventory parser; split in a follow-up"
+)]
 fn scan_ini(body: &str) -> IniScan {
     let mut section = IniSection::Hosts;
     let mut saw_section = false;
@@ -714,6 +722,10 @@ fn scan_ini(body: &str) -> IniScan {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "inventory parser; split in a follow-up"
+)]
 fn parse_ini(body: &str) -> InventoryData {
     let mut data = InventoryData::default();
     let mut group_index: HashMap<String, usize> = HashMap::new();
@@ -780,8 +792,10 @@ fn parse_ini(body: &str) -> InventoryData {
                     }
                 }
                 ensure_group_at(&mut data.groups, &mut group_index, &group);
-                if let Some(&index) = host_index.get(&name) {
-                    let existing = &mut data.hosts[index];
+                if let Some(existing) = host_index
+                    .get(&name)
+                    .and_then(|index| data.hosts.get_mut(*index))
+                {
                     if !existing.groups.iter().any(|item| item == &group) {
                         existing.groups.push(group.clone());
                     }
@@ -832,10 +846,11 @@ fn set_group_var(
     key: &str,
     value: &str,
 ) {
-    if let Some(&position) = index.get(name) {
-        groups[position]
-            .vars
-            .insert(key.to_string(), value.to_string());
+    if let Some(group) = index
+        .get(name)
+        .and_then(|position| groups.get_mut(*position))
+    {
+        group.vars.insert(key.to_string(), value.to_string());
     }
 }
 
@@ -845,8 +860,10 @@ fn add_child(
     name: &str,
     child: &str,
 ) {
-    if let Some(&position) = index.get(name) {
-        let group = &mut groups[position];
+    if let Some(group) = index
+        .get(name)
+        .and_then(|position| groups.get_mut(*position))
+    {
         if !group.children.iter().any(|item| item == child) {
             group.children.push(child.to_string());
         }
@@ -906,6 +923,10 @@ fn looks_like_yaml_inventory(body: &str) -> bool {
         && (first.ends_with(':') || first.contains(": "))
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "inventory parser; split in a follow-up"
+)]
 fn parse_yaml_inventory(body: &str) -> InventoryData {
     let mut data = InventoryData::default();
     let mut group_index: HashMap<String, usize> = HashMap::new();
@@ -1122,8 +1143,10 @@ fn strip_yaml_comment(line: &str) -> &str {
 }
 
 fn parse_var_block(lines: &[VarLine<'_>], start: usize, indent: usize) -> (Value, usize) {
-    if start < lines.len() && lines[start].indent == indent && is_var_item(lines[start].text) {
-        return parse_var_sequence(lines, start, indent);
+    if let Some(line) = lines.get(start) {
+        if line.indent == indent && is_var_item(line.text) {
+            return parse_var_sequence(lines, start, indent);
+        }
     }
     parse_var_map(lines, start, indent)
 }
@@ -1134,8 +1157,7 @@ fn is_var_item(text: &str) -> bool {
 
 fn parse_var_map(lines: &[VarLine<'_>], mut index: usize, indent: usize) -> (Value, usize) {
     let mut map = serde_json::Map::new();
-    while index < lines.len() {
-        let line = lines[index];
+    while let Some(line) = lines.get(index) {
         if line.indent != indent || is_var_item(line.text) {
             break;
         }
@@ -1152,21 +1174,23 @@ fn parse_var_map(lines: &[VarLine<'_>], mut index: usize, indent: usize) -> (Val
 
 fn parse_var_sequence(lines: &[VarLine<'_>], mut index: usize, indent: usize) -> (Value, usize) {
     let mut items = Vec::new();
-    while index < lines.len() {
-        let line = lines[index];
+    while let Some(line) = lines.get(index) {
         if line.indent != indent || !is_var_item(line.text) {
             break;
         }
-        let rest = line.text[1..].trim_start();
+        let rest = line.text.get(1..).unwrap_or_default().trim_start();
         if rest.is_empty() {
             let next = index + 1;
-            if next < lines.len() && lines[next].indent > indent {
-                let (value, after) = parse_var_block(lines, next, lines[next].indent);
-                items.push(value);
-                index = after;
-            } else {
-                items.push(Value::Null);
-                index = next;
+            match lines.get(next) {
+                Some(next_line) if next_line.indent > indent => {
+                    let (value, after) = parse_var_block(lines, next, next_line.indent);
+                    items.push(value);
+                    index = after;
+                }
+                _ => {
+                    items.push(Value::Null);
+                    index = next;
+                }
             }
             continue;
         }
@@ -1179,8 +1203,11 @@ fn parse_var_sequence(lines: &[VarLine<'_>], mut index: usize, indent: usize) ->
                 text: rest,
             }];
             let mut after = index + 1;
-            while after < lines.len() && lines[after].indent > indent {
-                sub.push(lines[after]);
+            while let Some(next_line) = lines.get(after) {
+                if next_line.indent <= indent {
+                    break;
+                }
+                sub.push(*next_line);
                 after += 1;
             }
             let (value, _) = parse_var_map(&sub, 0, child_indent);
@@ -1201,8 +1228,10 @@ fn parse_var_value(
     rest: &str,
 ) -> (Value, usize) {
     if rest.is_empty() {
-        if index < lines.len() && lines[index].indent > indent {
-            return parse_var_block(lines, index, lines[index].indent);
+        if let Some(line) = lines.get(index) {
+            if line.indent > indent {
+                return parse_var_block(lines, index, line.indent);
+            }
         }
         return (Value::Null, index);
     }
@@ -1210,8 +1239,11 @@ fn parse_var_value(
         let folded = rest.starts_with('>');
         let mut parts = Vec::new();
         let mut after = index;
-        while after < lines.len() && lines[after].indent > indent {
-            parts.push(lines[after].text);
+        while let Some(line) = lines.get(after) {
+            if line.indent <= indent {
+                break;
+            }
+            parts.push(line.text);
             after += 1;
         }
         let text = if folded {
@@ -1254,11 +1286,13 @@ fn split_var_key(text: &str) -> Option<(String, &str)> {
 
 fn parse_var_scalar(text: &str) -> String {
     let value = text.trim();
-    if value.len() >= 2 {
-        let first = value.as_bytes()[0];
-        let last = value.as_bytes()[value.len() - 1];
+    let bytes = value.as_bytes();
+    if let (Some(&first), Some(&last)) = (bytes.first(), bytes.last()) {
         if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
-            return value[1..value.len() - 1].to_string();
+            return value
+                .get(1..value.len() - 1)
+                .unwrap_or_default()
+                .to_string();
         }
     }
     value.to_string()
@@ -1272,8 +1306,10 @@ fn remember_host(
     group: &str,
 ) {
     ensure_group_at(&mut data.groups, group_index, group);
-    if let Some(&position) = host_index.get(name) {
-        let existing = &mut data.hosts[position];
+    if let Some(existing) = host_index
+        .get(name)
+        .and_then(|position| data.hosts.get_mut(*position))
+    {
         if !existing.groups.iter().any(|item| item == group) {
             existing.groups.push(group.to_string());
         }
@@ -1295,10 +1331,11 @@ fn set_var(
     key: &str,
     value: &str,
 ) {
-    if let Some(&position) = index.get(name) {
-        hosts[position]
-            .vars
-            .insert(key.to_string(), value.to_string());
+    if let Some(host) = index
+        .get(name)
+        .and_then(|position| hosts.get_mut(*position))
+    {
+        host.vars.insert(key.to_string(), value.to_string());
     }
 }
 
@@ -1502,7 +1539,9 @@ pub fn source_json(source: &NetboxSource) -> Value {
 
 pub fn source_json_with_collisions(source: &NetboxSource, collisions: &[String]) -> Value {
     let mut value = source_json(source);
-    value["collisions"] = json!(collisions);
+    if let Some(object) = value.as_object_mut() {
+        object.insert("collisions".into(), json!(collisions));
+    }
     value
 }
 
@@ -1567,6 +1606,10 @@ pub fn parse_filters(lines: &[String]) -> Result<Vec<(String, String)>, String> 
     Ok(query)
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "inventory parser; split in a follow-up"
+)]
 pub async fn fetch(
     source: &NetboxSource,
     token: &str,

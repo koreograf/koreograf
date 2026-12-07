@@ -254,6 +254,10 @@ pub fn check(kind: &str, secret: &Value) -> Result<(), String> {
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "credential preparation; split in a follow-up"
+)]
 pub fn prepare(
     kind: &str,
     secret: &Value,
@@ -577,6 +581,10 @@ pub(crate) async fn check_netbox_endpoint(secret: &Value) -> Result<(), String> 
     crate::features::inventories::check_request_endpoint(url).await
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "credential preparation; split in a follow-up"
+)]
 pub(crate) fn backfill_netbox_urls(state: &crate::Shared) -> Result<(), crate::error::ApiError> {
     let (credentials, sources) = {
         let db = state.db()?;
@@ -656,6 +664,10 @@ fn check_login(secret: &Value) -> Result<(), String> {
     Ok(())
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "credential preparation; split in a follow-up"
+)]
 fn ssh_material(
     secret: &Value,
     container: bool,

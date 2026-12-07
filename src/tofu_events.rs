@@ -71,6 +71,7 @@ impl Capture {
     /// One accepted line, or `None` when it is not a bounded JSON UI object.
     /// A recognised line always keeps its human text, even after the
     /// structured budget is spent, so the raw log stays complete.
+    #[allow(clippy::too_many_lines, reason = "event parser; split in a follow-up")]
     pub(crate) fn accept(&mut self, raw: &str) -> Option<Parsed> {
         if raw.len() > MAX_LINE_BYTES {
             return None;
@@ -320,6 +321,12 @@ fn title_case(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #![allow(
+        clippy::indexing_slicing,
+        clippy::too_many_lines,
+        clippy::cognitive_complexity,
+        reason = "test modules use fixed fixture indices and long arrange blocks"
+    )]
     use super::*;
 
     fn capture() -> Capture {

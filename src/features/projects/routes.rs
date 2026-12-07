@@ -94,6 +94,10 @@ pub async fn list_projects(
     )))
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "project handler; split in a follow-up"
+)]
 pub async fn update_project(
     State(state): State<Shared>,
     headers: HeaderMap,
@@ -187,6 +191,10 @@ pub async fn update_project(
     Ok(Json(response))
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "project handler; split in a follow-up"
+)]
 pub async fn create_project(
     State(state): State<Shared>,
     headers: HeaderMap,
@@ -759,6 +767,10 @@ pub async fn replace_template_groups(
     )))
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "project handler; split in a follow-up"
+)]
 fn build_template(
     state: &Shared,
     team: &str,

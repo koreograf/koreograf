@@ -73,77 +73,95 @@ pub async fn login(
         return Ok(throttled(retry));
     }
     if body.password.is_empty() {
-        signin_failed(&state.cfg.data_dir, &username, &source);
-        tracing::warn!(
-            username = %username,
-            client_ip = %source,
-            "sign-in failed"
-        );
-        return Err(ApiError::SignInFailed);
+        return sign_in_failed(&state, &username, &source, None);
     }
     let local = state.store().user_by_username(&username)?;
-    if local
-        .as_ref()
-        .is_some_and(|item| item.auth_source == "service")
-    {
-        signin_failed(&state.cfg.data_dir, &username, &source);
-        tracing::warn!(
-            username = %username,
-            client_ip = %source,
-            reason = "service_account",
-            "sign-in failed"
-        );
-        return Err(ApiError::SignInFailed);
-    }
-    if local_password_ok(local.as_ref(), &body.password) {
-        if let Some(user) = local {
-            if user.disabled {
-                return Err(disabled_sign_in(&state, &username, &source));
-            }
-            signin_succeeded(&state.cfg.data_dir, &username, &source);
-            forget_setup_password(&state, &user);
-            return session_response(&state, &headers, &user, &source);
+    if let Some(user) = local {
+        if user.auth_source == "service" {
+            return sign_in_failed(&state, &username, &source, Some("service_account"));
+        }
+        if local_password_ok(Some(&user), &body.password) {
+            return start_session(&state, &headers, user, &username, &source);
         }
     }
     let directory = crate::features::operations::load(&state)?
         .directory()
         .cloned();
     if let Some(cfg) = directory {
-        match authenticate(&cfg, &username, &body.password).await {
-            Ok(identity) => {
-                let user = provision_ldap(&state, identity)?;
-                if user.disabled {
-                    return Err(disabled_sign_in(&state, &username, &source));
-                }
-                signin_succeeded(&state.cfg.data_dir, &username, &source);
-                return session_response(&state, &headers, &user, &source);
+        return directory_sign_in(&state, &headers, cfg, &username, &body.password, &source).await;
+    }
+    sign_in_failed(&state, &username, &source, None)
+}
+
+fn sign_in_failed(
+    state: &Shared,
+    username: &str,
+    source: &str,
+    reason: Option<&str>,
+) -> Result<Response, ApiError> {
+    signin_failed(&state.cfg.data_dir, username, source);
+    match reason {
+        Some(reason) => tracing::warn!(
+            username = %username,
+            client_ip = %source,
+            reason,
+            "sign-in failed"
+        ),
+        None => tracing::warn!(
+            username = %username,
+            client_ip = %source,
+            "sign-in failed"
+        ),
+    }
+    Err(ApiError::SignInFailed)
+}
+
+fn start_session(
+    state: &Shared,
+    headers: &HeaderMap,
+    user: db::User,
+    username: &str,
+    source: &str,
+) -> Result<Response, ApiError> {
+    if user.disabled {
+        return Err(disabled_sign_in(state, username, source));
+    }
+    signin_succeeded(&state.cfg.data_dir, username, source);
+    forget_setup_password(state, &user);
+    session_response(state, headers, &user, source)
+}
+
+async fn directory_sign_in(
+    state: &Shared,
+    headers: &HeaderMap,
+    cfg: crate::config::LdapConfig,
+    username: &str,
+    password: &str,
+    source: &str,
+) -> Result<Response, ApiError> {
+    match authenticate(&cfg, username, password).await {
+        Ok(identity) => {
+            let user = provision_ldap(state, identity)?;
+            start_session(state, headers, user, username, source)
+        }
+        Err(err) => {
+            tracing::warn!(
+                username = %username,
+                client_ip = %source,
+                error = %err,
+                hint = ldap_failure_hint(&err),
+                "LDAP sign-in failed"
+            );
+            if err == "the_ldap_filter_is_invalid" {
+                return Err(ApiError::unavailable("the_ldap_filter_is_invalid"));
             }
-            Err(err) => {
-                tracing::warn!(
-                    username = %username,
-                    client_ip = %source,
-                    error = %err,
-                    hint = ldap_failure_hint(&err),
-                    "LDAP sign-in failed"
-                );
-                if err == "the_ldap_filter_is_invalid" {
-                    return Err(ApiError::unavailable("the_ldap_filter_is_invalid"));
-                }
-                if directory_unreachable(&err) {
-                    return Err(ApiError::DirectoryUnavailable);
-                }
-                signin_failed(&state.cfg.data_dir, &username, &source);
-                return Err(ApiError::SignInFailed);
+            if directory_unreachable(&err) {
+                return Err(ApiError::DirectoryUnavailable);
             }
+            signin_failed(&state.cfg.data_dir, username, source);
+            Err(ApiError::SignInFailed)
         }
     }
-    signin_failed(&state.cfg.data_dir, &username, &source);
-    tracing::warn!(
-        username = %username,
-        client_ip = %source,
-        "sign-in failed"
-    );
-    Err(ApiError::SignInFailed)
 }
 
 pub async fn logout(

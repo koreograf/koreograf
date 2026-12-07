@@ -4,6 +4,10 @@ use std::process;
 
 use tracing_subscriber::EnvFilter;
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "entrypoint dispatches the command kinds; split in a follow-up"
+)]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();

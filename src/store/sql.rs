@@ -75,10 +75,12 @@ pub(crate) fn rewrite(sql: &str) -> String {
 }
 
 fn quoted_end(bytes: &[u8], start: usize) -> usize {
-    let quote = bytes[start];
+    let Some(&quote) = bytes.get(start) else {
+        return start;
+    };
     let mut i = start + 1;
-    while i < bytes.len() {
-        if bytes[i] == quote {
+    while let Some(&byte) = bytes.get(i) {
+        if byte == quote {
             if bytes.get(i + 1) == Some(&quote) {
                 i += 2;
             } else {
@@ -94,11 +96,11 @@ fn quoted_end(bytes: &[u8], start: usize) -> usize {
 fn block_comment_end(bytes: &[u8], start: usize) -> usize {
     let mut depth = 0;
     let mut i = start;
-    while i < bytes.len() {
-        if bytes[i..].starts_with(b"/*") {
+    while let Some(rest) = bytes.get(i..) {
+        if rest.starts_with(b"/*") {
             depth += 1;
             i += 2;
-        } else if bytes[i..].starts_with(b"*/") {
+        } else if rest.starts_with(b"*/") {
             depth -= 1;
             i += 2;
             if depth == 0 {
