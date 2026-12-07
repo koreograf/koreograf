@@ -650,7 +650,18 @@ pub fn empty_object() -> Value {
     Value::Object(serde_json::Map::new())
 }
 
-pub fn job_json(job: &Job, events: Option<&[JobEvent]>) -> serde_json::Value {
+pub fn job_json(job: &Job, events: Option<&[JobEvent]>, redact: bool) -> serde_json::Value {
+    let mut extra_vars = db::json_object(&job.extra_vars);
+    let mut parameters = db::json_object(&job.parameters);
+    if redact {
+        extra_vars = crate::redact::redact_extra_vars(&extra_vars);
+        if let Some(object) = parameters.as_object_mut() {
+            if let Some(extra) = object.get("extra_vars") {
+                let extra = crate::redact::redact_extra_vars(extra);
+                object.insert("extra_vars".into(), extra);
+            }
+        }
+    }
     let mut value = serde_json::json!({
         "id": job.id,
         "team_id": job.team_id,
@@ -660,13 +671,13 @@ pub fn job_json(job: &Job, events: Option<&[JobEvent]>) -> serde_json::Value {
         "name": job.name,
         "tool": job.tool,
         "status": job.status,
-        "extra_vars": db::json_object(&job.extra_vars),
+        "extra_vars": extra_vars,
         "launched_by": job.launched_by,
         "trigger": job.trigger,
         "started_at": job.started_at,
         "finished_at": job.finished_at,
         "created_at": job.created_at,
-        "parameters": db::json_object(&job.parameters),
+        "parameters": parameters,
         "failed_hosts": runner::failed_host_names(&job.failed_hosts),
     });
     if let Some(events) = events {
