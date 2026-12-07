@@ -19,6 +19,7 @@ use crate::features::projects;
 use crate::store;
 
 const SEEDED_ENVIRONMENTS_KEY: &str = "default_environments";
+pub(crate) const PASSWORD_FILE: &str = "initial-admin-password";
 
 struct SeededEnvironment {
     id: &'static str,
@@ -311,9 +312,29 @@ pub fn seed(backend: &dyn Backend, cfg: &Config) -> AppResult<Option<String>> {
         seed_with(backend, cfg)?
     };
     if let Some(password) = &generated {
-        write_password_file(&cfg.data_dir.join("initial-admin-password"), password)?;
+        write_password_file(&password_file(&cfg.data_dir), password)?;
     }
     Ok(generated)
+}
+
+pub(crate) fn remove_password_file(data_dir: &Path) {
+    let path = password_file(data_dir);
+    match fs::remove_file(&path) {
+        Ok(()) => tracing::info!(
+            path = %path.display(),
+            "Removed the initial admin password file after the admin signed in or changed the password."
+        ),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => tracing::warn!(
+            path = %path.display(),
+            error = %err,
+            "The initial admin password file could not be removed."
+        ),
+    }
+}
+
+fn password_file(data_dir: &Path) -> std::path::PathBuf {
+    data_dir.join(PASSWORD_FILE)
 }
 
 fn seed_with<S: SeedStore + ?Sized>(store: &S, cfg: &Config) -> AppResult<Option<String>> {

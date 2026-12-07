@@ -20,10 +20,10 @@ use super::model::{
 };
 use super::service::{
     authenticate, clear_cookie, client_source, directory_unreachable, disabled_sign_in,
-    ldap_failure_hint, local_password_ok, new_password, new_username, normalize, prepare_token,
-    profile_email, profile_json, provision_ldap, read_cookie, request_cookie_secure, require_admin,
-    session_response, signin_failed, signin_remaining, signin_succeeded, throttled,
-    trimmed_display, PASSWORD_MIN_CHARS,
+    forget_setup_password, ldap_failure_hint, local_password_ok, new_password, new_username,
+    normalize, prepare_token, profile_email, profile_json, provision_ldap, read_cookie,
+    request_cookie_secure, require_admin, session_response, signin_failed, signin_remaining,
+    signin_succeeded, throttled, trimmed_display, PASSWORD_MIN_CHARS,
 };
 
 pub(crate) fn routes() -> Router<Shared> {
@@ -100,6 +100,7 @@ pub async fn login(
                 return Err(disabled_sign_in(&state, &username, &source));
             }
             signin_succeeded(&state.cfg.data_dir, &username, &source);
+            forget_setup_password(&state, &user);
             return session_response(&state, &headers, &user, &source);
         }
     }
@@ -264,6 +265,7 @@ pub async fn update_me(
     )?;
     if password_hash.is_some() {
         end_other_sessions(&state, &headers, &user.id)?;
+        forget_setup_password(&state, &existing);
     }
     let updated = state
         .store()
@@ -440,6 +442,9 @@ pub async fn update_user(
         } else {
             state.store().delete_user_sessions(&id)?;
         }
+    }
+    if password_hash.is_some() {
+        forget_setup_password(&state, &existing);
     }
     let updated = state.store().user_by_id(&id)?.ok_or(ApiError::NotFound)?;
     let memberships = state.store().list_user_memberships(&id)?;

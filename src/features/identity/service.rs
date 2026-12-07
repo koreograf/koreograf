@@ -1161,6 +1161,12 @@ pub(crate) fn trimmed_display(value: &str) -> AppResult<&str> {
     }
 }
 
+pub(super) fn forget_setup_password(state: &Shared, user: &User) {
+    if user.auth_source == "local" && user.username == state.cfg.admin_user {
+        crate::seed::remove_password_file(&state.cfg.data_dir);
+    }
+}
+
 pub(super) fn new_password(existing: &User, password: &str) -> AppResult<Option<String>> {
     if password.is_empty() {
         return Ok(None);

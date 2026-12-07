@@ -55,7 +55,7 @@ docker compose cp koreograf:/var/lib/koreograf/initial-admin-password - | tar -x
 
 Lists open their create and edit forms as overlays, so the list stays in view. A template uses tabs for General, Target, Options, and Variables. `#/templates?new=1` and `#/templates?edit=<id>&tab=target` open the same overlay after a reload, and Back closes it. A workflow is created in a small overlay and then opens in the editor.
 
-Koreograf does not delete that file. After the first sign-in, set a new password of at least 8 characters on the account page (the name in the sidebar), then remove the file. The image has no `rm`, so a one-off `alpine` container on the same volume deletes it:
+Koreograf removes that file after the first successful sign-in of `admin` and after the admin password changes, so read it before you sign in. Set a new password of at least 8 characters on the account page (the name in the sidebar). If the file is still there, the image has no `rm`, so a one-off `alpine` container on the same volume deletes it:
 
 ```bash
 docker run --rm -v koreograf_koreograf-data:/data alpine rm /data/initial-admin-password
@@ -73,7 +73,7 @@ Rust 1.89 is the minimum in `Cargo.toml`. This repository pins 1.96.0 in `rust-t
 cargo run
 ```
 
-The process listens on `0.0.0.0:8080` by default, so the UI answers on every interface; set `KOREOGRAF_BIND=127.0.0.1:8080` to restrict it to localhost. Without `KOREOGRAF_ADMIN_PASSWORD`, the first start writes the password to `data/initial-admin-password` and logs that path. Delete the file after reading it. The process does not remove it.
+The process listens on `0.0.0.0:8080` by default, so the UI answers on every interface; set `KOREOGRAF_BIND=127.0.0.1:8080` to restrict it to localhost. Without `KOREOGRAF_ADMIN_PASSWORD`, the first start writes the password to `data/initial-admin-password` and logs that path. The process removes the file after the first successful sign-in of `admin` or after the admin password changes.
 
 ### Helm
 
@@ -81,7 +81,7 @@ The process listens on `0.0.0.0:8080` by default, so the UI answers on every int
 helm upgrade --install koreograf deploy/helm/koreograf
 ```
 
-If `admin.password` is empty, the first password is in the volume at `/var/lib/koreograf/initial-admin-password`. Delete that file after the first sign-in. Set `existingSecret` when the admin password, the secret key, and the LDAP bind password already live in a Secret. `existingSecretKeys` selects the key names. The chart then skips its own Secret. Tool requirements, the image tag, the non-root defaults, and path projects are in [Installation](docs/installation.md). A copy-paste API session is in [API](docs/api.md#walkthrough).
+If `admin.password` is empty, the first password is in the volume at `/var/lib/koreograf/initial-admin-password`. The process removes that file after the first successful sign-in of `admin` or after the admin password changes. Set `existingSecret` when the admin password, the secret key, and the LDAP bind password already live in a Secret. `existingSecretKeys` selects the key names. The chart then skips its own Secret. Tool requirements, the image tag, the non-root defaults, and path projects are in [Installation](docs/installation.md). A copy-paste API session is in [API](docs/api.md#walkthrough).
 
 ## End-to-end harness
 
