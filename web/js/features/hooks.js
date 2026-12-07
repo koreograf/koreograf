@@ -26,6 +26,14 @@ export function hookTarget(rawTarget) {
   return { kind: rawTarget.slice(0, splitAt), id: rawTarget.slice(splitAt + 1) };
 }
 
+export function hookTargetName(hook, templates, workflows) {
+  const id = hook ? hook.workflow_id || hook.template_id : "";
+  if (!id) return "";
+  const rows = hook.workflow_id ? workflows : templates;
+  const target = rows.find((row) => row.id === id);
+  return target ? target.name : id;
+}
+
 export function hookPayload(form) {
   const target = hookTarget(form.target.value);
   return {
@@ -40,7 +48,11 @@ export function hookPayload(form) {
 
 async function pageHooks() {
   if (!needTeam()) return;
-  const hooks = await api("GET", "/api/v1/hooks");
+  const [hooks, templates, workflows] = await Promise.all([
+    api("GET", "/api/v1/hooks"),
+    api("GET", "/api/v1/templates"),
+    api("GET", "/api/v1/workflows"),
+  ]);
   const deliveryRows = hooks.length
     ? await api("GET", `/api/v1/hooks/${encodeURIComponent(hooks[0].id)}/deliveries`)
     : [];
@@ -62,13 +74,21 @@ async function pageHooks() {
       return `<tr>
         <td>${can("operator") ? `<a href="#/hooks?edit=${esc(hook.id)}">${esc(hook.name)}</a>` : esc(hook.name)}<div class="small muted">${esc(hook.match_alertname)} · ${esc(hookStatusLabel(hook.match_status))}</div></td>
         <td class="mono">${url ? esc(url) : h("token_is_visible_to_operators")}</td>
-        <td>${can("operator") ? `<button class="btn" type="button" data-test="${esc(hook.id)}">${h("test")}</button>` : ""}</td>
+        <td>${can("operator") ? `<button class="btn" type="button" data-test="${esc(hook.id)}">${h("trigger_now")}</button>` : ""}</td>
         <td class="actions danger">${can("operator") ? `<button class="btn danger" type="button" data-delete="${esc(hook.id)}">${h("delete")}</button>` : ""}</td>
       </tr>`;
     });
     document.querySelector("#hook-table").innerHTML = table([t("hook"), t("address"), "", ""], rows);
     document.querySelectorAll("[data-test]").forEach((button) => {
       button.addEventListener("click", async () => {
+        const hook = hooks.find((row) => row.id === button.dataset.test);
+        const target = hookTargetName(hook, templates, workflows);
+        if (!(await confirmDialog({
+          title: t("trigger_now"),
+          body: t("trigger_webhook_body", { name: hook ? hook.name : "", target }),
+          confirmLabel: t("trigger_now"),
+          danger: true,
+        }))) return;
         try {
           const result = await api("POST", `/api/v1/hooks/${encodeURIComponent(button.dataset.test)}/test`);
           if (result.workflow_job_id) go(`#/runs/${result.workflow_job_id}`);

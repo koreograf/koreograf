@@ -25,6 +25,16 @@ test("a webhook target splits the kind from the id", async () => {
   assert.throws(() => hookTarget(""), /create_a_template_or_a_workflow_first/);
 });
 
+test("the webhook target name comes from the workflow or template list", async () => {
+  const { hookTargetName } = await load();
+  const templates = [{ id: "tpl-1", name: "Restart service" }];
+  const workflows = [{ id: "wf-1", name: "Self-heal" }];
+  assert.equal(hookTargetName({ workflow_id: "wf-1", template_id: null }, templates, workflows), "Self-heal");
+  assert.equal(hookTargetName({ workflow_id: null, template_id: "tpl-1" }, templates, workflows), "Restart service");
+  assert.equal(hookTargetName({ workflow_id: "wf-2", template_id: null }, templates, workflows), "wf-2");
+  assert.equal(hookTargetName(null, templates, workflows), "");
+});
+
 test("a webhook payload points at exactly one target", async () => {
   const { hookPayload } = await load();
   const form = {

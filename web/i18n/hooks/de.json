@@ -10,7 +10,8 @@
   "new_webhook": "Webhook anlegen",
   "search_webhooks": "Webhooks suchen",
   "select": "Auswählen",
-  "test": "Test",
   "token_is_visible_to_operators": "Token nur für Operatoren",
+  "trigger_now": "Jetzt auslösen",
+  "trigger_webhook_body": "\"{target}\" jetzt über den Webhook \"{name}\" starten? Das erzeugt einen echten Job.",
   "webhook_2": "+ Webhook"
 }
