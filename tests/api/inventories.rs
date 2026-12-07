@@ -2420,6 +2420,108 @@ async fn broken_ini_bodies_are_rejected_on_the_source_endpoints() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn broken_yaml_inventories_are_rejected_with_the_line_number() {
+    let harness = TestApp::boot("bad-yaml", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().unwrap().to_string();
+
+    let broken = "all: [hosts";
+    let valid = "all:\n  hosts:\n    web-1:\n      ansible_host: 10.0.0.8\n";
+
+    let (status, rejected, _) = call(
+        &app,
+        "POST",
+        "/api/inventories",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"name": "Broken YAML", "body": broken})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
+    assert_eq!(rejected["error"], "inventory_yaml_is_invalid");
+    assert_eq!(rejected["vars"]["line"], "1");
+
+    let (status, created, _) = call(
+        &app,
+        "POST",
+        "/api/inventories",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"name": "Broken YAML source", "sources": [{"kind": "ini", "body": broken}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{created}");
+    assert_eq!(created["error"], "inventory_yaml_is_invalid");
+    assert_eq!(created["vars"]["line"], "1");
+
+    let (status, good, _) = call(
+        &app,
+        "POST",
+        "/api/inventories",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"name": "Good YAML", "sources": [{"kind": "ini", "body": valid}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{good}");
+    let inventory_id = good["id"].as_str().unwrap();
+    let source_id = good["sources"][0]["id"].as_str().unwrap();
+
+    let (status, added, _) = call(
+        &app,
+        "POST",
+        &format!("/api/inventories/{inventory_id}/sources"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"kind": "ini", "body": broken})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{added}");
+    assert_eq!(added["error"], "inventory_yaml_is_invalid");
+    assert_eq!(added["vars"]["line"], "1");
+
+    let (status, updated, _) = call(
+        &app,
+        "PUT",
+        &format!("/api/inventories/{inventory_id}/sources/{source_id}"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"body": broken})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{updated}");
+    assert_eq!(updated["error"], "inventory_yaml_is_invalid");
+    assert_eq!(updated["vars"]["line"], "1");
+
+    let (status, kept, _) = call(
+        &app,
+        "GET",
+        &format!("/api/inventories/{inventory_id}/sources/{source_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{kept}");
+    assert_eq!(kept["body"], valid);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn deleting_an_inventory_keeps_shortcut_credentials_referenced_in_workflows() {
     let harness = TestApp::boot_sqlite("cred-guard", Options::default());
     let state = harness.state.clone();
