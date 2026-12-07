@@ -35,7 +35,7 @@ async function expectFormRules(page, label, selector = ".overlay") {
 }
 
 async function expectInvalidFields(page, scope, label) {
-  const invalid = page.locator(`${scope} [aria-invalid="true"]`);
+  const invalid = page.locator(`${scope} .field [aria-invalid="true"]`);
   const count = await invalid.count();
   expect(count, `${label} has no invalid field`).toBeGreaterThan(0);
   for (let index = 0; index < count; index += 1) {
