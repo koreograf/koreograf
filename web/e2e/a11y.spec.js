@@ -34,6 +34,20 @@ async function expectFormRules(page, label, selector = ".overlay") {
   expect(result.violations, `${label}\n${JSON.stringify(result.violations, null, 2)}`).toEqual([]);
 }
 
+async function expectInvalidFields(page, scope, label) {
+  const invalid = page.locator(`${scope} [aria-invalid="true"]`);
+  const count = await invalid.count();
+  expect(count, `${label} has no invalid field`).toBeGreaterThan(0);
+  for (let index = 0; index < count; index += 1) {
+    const control = invalid.nth(index);
+    const described = await control.getAttribute("aria-describedby");
+    expect(described, `${label} field ${index} has no description`).toBeTruthy();
+    const text = (await page.locator(`#${described.split(/\s+/)[0]}`).textContent()) || "";
+    expect(text.trim(), `${label} field ${index} has an empty description`).not.toEqual("");
+    expect(text, `${label} field ${index} keeps the generic message`).not.toMatch(/valid value|gültigen Wert/i);
+  }
+}
+
 async function closeOverlay(page) {
   const overlay = page.locator(".overlay").first();
   if (!(await overlay.count())) return;
@@ -268,6 +282,61 @@ test("a new account token is announced and moves focus to Copy", async ({ page }
   await expect(banner).toBeVisible();
   await expect(banner.locator("code")).not.toHaveText("");
   await expect(banner.locator("[data-copy]")).toBeFocused();
+});
+
+test("every invalid form field names its rule and links its message", async ({ page }) => {
+  test.setTimeout(120000);
+  await signIn(page);
+  const suffix = Date.now().toString(36);
+  const created = await post(page.request, "/api/v1/users", {
+    data: {
+      username: `rule-user-${suffix}`,
+      display_name: `Rule User ${suffix}`,
+      password: "rule-user-pass",
+      is_admin: false,
+    },
+  });
+  expect(created.status()).toBe(201);
+  const user = await created.json();
+
+  await page.goto(`/#/users?edit=${user.id}`);
+  const userDialog = page.locator("#user-dialog");
+  await userDialog.locator('input[name="password"]').fill("12345");
+  await userDialog.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(userDialog.locator('input[name="password"]')).toHaveAttribute("aria-invalid", "true");
+  await expect(userDialog.locator('input[name="password"]')).toBeFocused();
+  await expectInvalidFields(page, "#user-dialog", "user password");
+  await closeOverlay(page);
+
+  await page.goto("/#/account");
+  const account = page.locator("#account-form");
+  await account.locator('input[name="email"]').fill("x@");
+  await account.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(account.locator('input[name="email"]')).toHaveAttribute("aria-invalid", "true");
+  await expect(account.locator('input[name="email"]')).toBeFocused();
+  await expectInvalidFields(page, "#account-form", "account email");
+
+  await page.goto("/#/settings?tab=jobs");
+  const timeout = page.locator('[name="job_timeout_secs"]');
+  await timeout.fill("99999999999");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(timeout).toHaveAttribute("aria-invalid", "true");
+  await expect(page.locator("#settings-panel-jobs .field-error")).toHaveText("The value must be at most 86400.");
+  await expect(page.locator("#settings-error")).toHaveAttribute("role", "alert");
+  await expectInvalidFields(page, "#settings-panel-jobs", "settings timeout");
+  await page.reload();
+
+  await page.goto("/#/team?new=member");
+  const memberDialog = page.locator("#member-dialog");
+  await memberDialog.locator('input[name="username"]').fill(`missing-${suffix}`);
+  await memberDialog.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(memberDialog.locator('.banner.bad[role="alert"]')).toBeVisible();
+  await expectInvalidFields(page, "#member-dialog", "team member");
+  await closeOverlay(page);
+
+  await page.goto("/#/account");
+  await page.locator("#account-form").getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator('.banner.good[role="status"]')).toContainText("Saved.");
 });
 
 test("a failed template save focuses the first invalid field", async ({ page }) => {

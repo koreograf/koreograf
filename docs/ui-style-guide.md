@@ -89,7 +89,7 @@ A destructive action asks first. Existing dialogs call `confirmDialog({ title, b
 
 ### Fields
 
-Every control sits in a `<label class="field">`. The label text is the first `span`. Add the `required` class and the `required` attribute when the field is required; the class adds the red asterisk. Help text is a `.small.muted` paragraph or span. Field errors use `.field-error`; the script adds it with `aria-live="polite"` and sets `aria-invalid` on the control.
+Every control sits in a `<label class="field">`. The label text is the first `span`. Add the `required` class and the `required` attribute when the field is required; the class adds the red asterisk. Help text is a `.small.muted` paragraph or span. Field errors use `.field-error`; the script adds it with `aria-live="polite"`, sets `aria-invalid` on the control, and points `aria-describedby` at the message. The message names the rule, such as the minimum length or the allowed range, rather than only asking for a valid value.
 
 ```html
 <label class="field required">
@@ -151,11 +151,11 @@ A name column uses `td.cell-name`: the cell stays on one line and ends in an ell
 
 ### Banners
 
-Use `.banner` with `.good`, `.bad`, or `.warn`. A save confirmation is `.banner.good`. A failed request is `.banner.bad` at the top of the dialog body or the page. A persistent caveat is `.banner.warn`.
+Use `.banner` with `.good`, `.bad`, or `.warn`. A save confirmation is `.banner.good` with `role="status"`. A failed request is `.banner.bad` with `role="alert"` at the top of the dialog body or the page. A persistent caveat is `.banner.warn`.
 
 ```html
-<div class="banner good">Saved.</div>
-<div class="banner bad">The name is already in use.</div>
+<div class="banner good" role="status">Saved.</div>
+<div class="banner bad" role="alert">The name is already in use.</div>
 <p class="banner warn">This environment uses a proxy.</p>
 ```
 
@@ -232,7 +232,7 @@ A collection and a detail view stay pages. Create and edit forms open in an over
 - Wide overlay: 920 px (`wide: true`), for the schedule and template forms.
 - Address: `#/credentials?new=1`, `#/credentials?edit=<id>`, and `#/templates?edit=<id>&tab=target`. `?new=` accepts a kind such as `#/team?new=member`. The helpers are `editQuery`, `editAddress`, `rememberEditHash`, and `clearEditHash`. A tab change replaces the address with `replaceState`; opening and closing push or replace it as the helper does.
 - Discard question: while the overlay is dirty, closing with `×`, Cancel, Escape, a backdrop click, a route change, or a team switch asks `discard_unsaved_changes` first. Do not add a second confirmation for the same action.
-- Errors: `handle()` clears old banners and puts one `.banner.bad` at the top of the dialog body. It then marks the field with `.field-error`, sets `aria-invalid`, and focuses the control. In a tabbed dialog the tab also gets `.has-error` and `aria-invalid`, and the dialog switches to that tab. A page whose tab panels hold form fields reveals and marks the tab of an invalid field when the form is submitted.
+- Errors: `handle()` clears old banners and puts one `.banner.bad` with `role="alert"` at the top of the dialog body. It then marks the field with `.field-error`, sets `aria-invalid`, points `aria-describedby` at the message, and focuses the control. In a tabbed dialog the tab also gets `.has-error` and `aria-invalid`, and the dialog switches to that tab. A page whose tab panels hold form fields reveals and marks the tab of an invalid field when the form is submitted.
 - Focus: `makeModal` remembers the opener, focuses the first form control, keeps Tab inside the dialog, closes on Escape, and returns focus to the opener.
 
 Something stays a page when it needs its own address, a deep link to a record, a long log, or a full workspace. Jobs, runs, workflow canvases, and project, inventory, and environment details are pages.

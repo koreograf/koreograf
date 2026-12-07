@@ -179,7 +179,7 @@ export function preflightNoticeHtml(report) {
 }
 
 export function preflightReportHtml(report) {
-  return preflightNoticeHtml(report) || `<div class="banner good">${h("preflight_ready")}</div>`;
+  return preflightNoticeHtml(report) || `<div class="banner good" role="status">${h("preflight_ready")}</div>`;
 }
 
 export function scopeLabel(item) {

@@ -17,7 +17,7 @@ test("the settings banner only shows a non-empty string notice", async () => {
   fc.assert(fc.property(fc.anything(), (notice) => {
     const html = savedBanner(notice);
     if (typeof notice === "string") {
-      assert.equal(html, notice ? `<p class="banner good">${esc(notice)}</p>` : "");
+      assert.equal(html, notice ? `<p class="banner good" role="status">${esc(notice)}</p>` : "");
     } else {
       assert.equal(html, "");
     }

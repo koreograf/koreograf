@@ -1,5 +1,6 @@
 {
   "backup_restored_the_previous_installation_is_restore_previous": "Sicherung eingespielt. Die vorherige Installation liegt als restore-previous.zip im Datenverzeichnis. Bitte neu anmelden.",
+  "choose_a_backup_file": "Wähle eine Sicherungsdatei.",
   "confirm_the_backup_restore_with_the_checkbox": "Setze das Häkchen zur Bestätigung, um die Sicherung einzuspielen.",
   "download_backup": "Sicherung herunterladen",
   "file": "Datei",

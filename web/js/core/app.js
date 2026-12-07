@@ -169,7 +169,7 @@ export function savedBanner() {
   if (!appState.flashKey) return "";
   const key = appState.flashKey;
   appState.setFlashKey("");
-  if (key !== "created") return `<div class="banner good">${h(key)}</div>`;
+  if (key !== "created") return `<div class="banner good" role="status">${h(key)}</div>`;
   const timer = window.setTimeout(() => {
     const banner = document.getElementById("created-banner");
     if (banner) banner.remove();
@@ -202,7 +202,7 @@ export function handle(error) {
   clearErrorBanners();
   main.querySelectorAll(":scope > .banner.good").forEach((node) => node.remove());
   const card = topmostCard();
-  const banner = `<div class="banner bad">${esc(message)}</div>`;
+  const banner = `<div class="banner bad" role="alert">${esc(message)}</div>`;
   if (card) (card.querySelector(".dialog-body") || card).insertAdjacentHTML("afterbegin", banner);
   else main.insertAdjacentHTML("afterbegin", banner);
   const fieldName = (error.vars && error.vars.field) || ERROR_FIELD[error.message] || "";
@@ -223,7 +223,7 @@ export function renderRouteError(error) {
   const message = t(error.message || "error.generic", error.vars);
   shell(t("route_error_title"), `
     <div class="card">
-      <div class="banner bad">${esc(message)}</div>
+      <div class="banner bad" role="alert">${esc(message)}</div>
       <p class="muted">${h("route_error_explanation")}</p>
       <div class="row"><button class="btn primary" type="button" id="route-retry">${h("retry")}</button><a class="btn" href="#/">${h("back_to_overview")}</a></div>
     </div>`);
