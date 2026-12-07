@@ -630,6 +630,8 @@ pub async fn overview(
         None
     };
     let jobs = state.store().recent_jobs(&team, 8)?;
+    let redact = crate::features::identity::team_role(state.store(), &user, &team, Role::Viewer)?
+        == Role::Viewer;
     let deliveries = state.store().list_deliveries(&team, 8)?;
     // The workflow and hook fields stay in the response for API clients and
     // the webhook test button. The overview tiles no longer render them.
@@ -651,7 +653,7 @@ pub async fn overview(
         cache_bytes: cache.collections_bytes + cache.roles_bytes + cache.tofu_bytes,
         jobs: jobs
             .iter()
-            .map(|job| crate::http::job_json(job, None))
+            .map(|job| crate::http::job_json(job, None, redact))
             .collect(),
         deliveries,
         workflow_id: workflow.as_ref().map(|item| item.id.clone()),

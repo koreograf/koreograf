@@ -13,7 +13,7 @@ use crate::crypto;
 use crate::db::{self, Delivery, Hook, Template, Workflow};
 use crate::error::{ApiError, ApiJson, ApiJsonValue, AppResult};
 use crate::features::activity;
-use crate::features::identity::{AuthUser, Role};
+use crate::features::identity::{team_role, AuthUser, Role};
 use crate::features::jobs;
 use crate::features::projects::LaunchBody;
 use crate::http::{
@@ -94,6 +94,27 @@ impl WorkflowResponse {
             last_run_id: last.map(|run| run.id.clone()),
             last_run_status: last.map(|run| run.status.clone()),
             last_run_at: last.map(|run| run.created_at.clone()),
+        }
+    }
+
+    fn redacting_extra_vars(mut self, redact: bool) -> Self {
+        if redact {
+            redact_graph_extra_vars(&mut self.graph);
+        }
+        self
+    }
+}
+
+fn redact_graph_extra_vars(graph: &mut Value) {
+    let Some(nodes) = graph.get_mut("nodes").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for node in nodes {
+        if let Some(extra) = node
+            .get_mut("overrides")
+            .and_then(|overrides| overrides.get_mut("extra_vars"))
+        {
+            *extra = crate::redact::redact_extra_vars(extra);
         }
     }
 }
@@ -177,6 +198,14 @@ impl WorkflowJobResponse {
             nodes,
         })
     }
+
+    fn redacting_extra_vars(mut self, redact: bool) -> Self {
+        if redact {
+            self.extra_vars = crate::redact::redact_extra_vars(&self.extra_vars);
+            redact_graph_extra_vars(&mut self.graph);
+        }
+        self
+    }
 }
 
 #[derive(Serialize)]
@@ -229,6 +258,7 @@ pub(crate) async fn list_workflows(
     let team = team_header(&headers)?;
     gate(&state, &user, &team, Role::Viewer)?;
     let db = state.store();
+    let redact = team_role(db, &user, &team, Role::Viewer)? == Role::Viewer;
     let items = db.list_workflows(&team)?;
     let mut latest: HashMap<String, db::WorkflowJob> = HashMap::new();
     for run in db.list_workflow_jobs(&team, "", 1000)? {
@@ -239,7 +269,9 @@ pub(crate) async fn list_workflows(
     Ok(Json(WorkflowListResponse(
         items
             .iter()
-            .map(|item| WorkflowResponse::new(item, latest.get(&item.id)))
+            .map(|item| {
+                WorkflowResponse::new(item, latest.get(&item.id)).redacting_extra_vars(redact)
+            })
             .collect(),
     )))
 }
@@ -255,8 +287,11 @@ pub(crate) async fn get_workflow(
         return Err(ApiError::NotFound);
     }
     crate::features::identity::authorize(db, &user, &item.team_id, Role::Viewer)?;
+    let redact = team_role(db, &user, &item.team_id, Role::Viewer)? == Role::Viewer;
     let last = db.list_workflow_jobs(&item.team_id, &item.id, 1)?;
-    Ok(Json(WorkflowResponse::new(&item, last.first())))
+    Ok(Json(
+        WorkflowResponse::new(&item, last.first()).redacting_extra_vars(redact),
+    ))
 }
 
 pub(crate) async fn create_workflow(
@@ -397,7 +432,10 @@ pub(crate) async fn get_workflow_job(
     let db = state.store();
     let run = db.workflow_job(&id)?.ok_or(ApiError::NotFound)?;
     crate::features::identity::authorize(db, &user, &run.team_id, Role::Viewer)?;
-    Ok(Json(WorkflowJobResponse::new(db, &run)?))
+    let redact = team_role(db, &user, &run.team_id, Role::Viewer)? == Role::Viewer;
+    Ok(Json(
+        WorkflowJobResponse::new(db, &run)?.redacting_extra_vars(redact),
+    ))
 }
 
 pub(crate) async fn list_workflow_jobs(
@@ -640,6 +678,13 @@ impl HookResponse {
             created_at: hook.created_at.clone(),
         }
     }
+
+    fn redacting_extra_vars(mut self, redact: bool) -> Self {
+        if redact {
+            self.extra_vars = crate::redact::redact_extra_vars(&self.extra_vars);
+        }
+        self
+    }
 }
 
 #[derive(Serialize)]
@@ -678,11 +723,12 @@ pub async fn list_hooks(
     gate(&state, &user, &team, Role::Viewer)?;
     let reveal = can_operate(&state, &user, &team)?;
     let db = state.store();
+    let redact = team_role(db, &user, &team, Role::Viewer)? == Role::Viewer;
     let hooks = db.list_hooks(&team)?;
     Ok(Json(HookListResponse(
         hooks
             .iter()
-            .map(|hook| HookResponse::new(hook, reveal))
+            .map(|hook| HookResponse::new(hook, reveal).redacting_extra_vars(redact))
             .collect(),
     )))
 }

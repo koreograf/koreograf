@@ -340,6 +340,225 @@ async fn viewers_see_secret_extra_vars_redacted_and_operators_keep_them() {
         .unwrap();
     assert_eq!(job["extra_vars"]["db_password"], "[redacted]");
     assert_eq!(job["extra_vars"]["plain"], "visible");
+
+    let (status, viewer_overview, _) = call(
+        &app,
+        "GET",
+        "/api/v1/overview",
+        Some(&viewer),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{viewer_overview}");
+    let overview_job = viewer_overview["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "vars-job")
+        .expect("job in overview");
+    assert_eq!(overview_job["extra_vars"]["db_password"], "[redacted]");
+    assert_eq!(overview_job["extra_vars"]["plain"], "visible");
+    assert_eq!(
+        overview_job["parameters"]["extra_vars"]["db_password"],
+        "[redacted]"
+    );
+    assert_eq!(overview_job["parameters"]["extra_vars"]["plain"], "visible");
+    let viewer_overview_text = viewer_overview.to_string();
+    assert!(
+        !viewer_overview_text.contains("hunter2"),
+        "{viewer_overview_text}"
+    );
+
+    let (status, operator_overview, _) = call(
+        &app,
+        "GET",
+        "/api/v1/overview",
+        Some(&operator),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{operator_overview}");
+    let overview_job = operator_overview["jobs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["id"] == "vars-job")
+        .expect("job in overview");
+    assert_eq!(overview_job["extra_vars"]["db_password"], "hunter2");
+    assert_eq!(
+        overview_job["parameters"]["extra_vars"]["db_password"],
+        "hunter2"
+    );
+
+    let workflow_graph = json!({
+        "nodes": [{
+            "id": "one",
+            "template_id": template_id,
+            "name": "Secret node",
+            "overrides": {
+                "extra_vars": {"db_password": "node-hunter2", "plain": "node-visible"}
+            }
+        }],
+        "edges": []
+    });
+    let (status, workflow, _) = call(
+        &app,
+        "POST",
+        "/api/v1/workflows",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Secret workflow",
+            "description": "",
+            "graph": workflow_graph,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{workflow}");
+    let workflow_id = workflow["id"].as_str().unwrap().to_string();
+
+    harness
+        .execute_sql(&format!(
+            "INSERT INTO workflow_jobs (
+                id, workflow_id, team_id, name, status, extra_vars, launched_by, trigger,
+                created_at, finished_at
+             ) VALUES (
+                'vars-run', '{workflow_id}', '{team}', 'Secret run', 'pending',
+                '{{\"db_password\":\"run-hunter2\",\"plain\":\"run-visible\"}}',
+                'admin', 'manual', '2026-01-01T00:00:00Z', NULL
+             )"
+        ))
+        .await;
+
+    let workflow_node = |value: &Value| {
+        value["graph"]["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|node| node["id"] == "one")
+            .cloned()
+            .expect("workflow node")
+    };
+
+    let (status, viewer_workflow, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/workflows/{workflow_id}"),
+        Some(&viewer),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{viewer_workflow}");
+    let node = workflow_node(&viewer_workflow);
+    assert_eq!(node["overrides"]["extra_vars"]["db_password"], "[redacted]");
+    assert_eq!(node["overrides"]["extra_vars"]["plain"], "node-visible");
+    assert!(!viewer_workflow.to_string().contains("node-hunter2"));
+
+    let (status, operator_workflow, _) = call(
+        &app,
+        "GET",
+        &format!("/api/v1/workflows/{workflow_id}"),
+        Some(&operator),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{operator_workflow}");
+    let node = workflow_node(&operator_workflow);
+    assert_eq!(
+        node["overrides"]["extra_vars"]["db_password"],
+        "node-hunter2"
+    );
+
+    let (status, viewer_run, _) = call(
+        &app,
+        "GET",
+        "/api/v1/workflow-jobs/vars-run",
+        Some(&viewer),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{viewer_run}");
+    assert_eq!(viewer_run["extra_vars"]["db_password"], "[redacted]");
+    assert_eq!(viewer_run["extra_vars"]["plain"], "run-visible");
+    let node = workflow_node(&viewer_run);
+    assert_eq!(node["overrides"]["extra_vars"]["db_password"], "[redacted]");
+    assert!(!viewer_run.to_string().contains("run-hunter2"));
+
+    let (status, operator_run, _) = call(
+        &app,
+        "GET",
+        "/api/v1/workflow-jobs/vars-run",
+        Some(&operator),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{operator_run}");
+    assert_eq!(operator_run["extra_vars"]["db_password"], "run-hunter2");
+    let node = workflow_node(&operator_run);
+    assert_eq!(
+        node["overrides"]["extra_vars"]["db_password"],
+        "node-hunter2"
+    );
+
+    let (status, hook, _) = call(
+        &app,
+        "POST",
+        "/api/v1/hooks",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Secret hook",
+            "match_alertname": "SecretAlert",
+            "template_id": template_id,
+            "extra_vars": {"db_password": "hook-hunter2", "plain": "hook-visible"}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{hook}");
+
+    let hook_extra = |value: &Value| {
+        value
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == "Secret hook")
+            .cloned()
+            .expect("hook in list")
+    };
+
+    let (status, viewer_hooks, _) = call(
+        &app,
+        "GET",
+        "/api/v1/hooks",
+        Some(&viewer),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{viewer_hooks}");
+    let listed = hook_extra(&viewer_hooks);
+    assert_eq!(listed["extra_vars"]["db_password"], "[redacted]");
+    assert_eq!(listed["extra_vars"]["plain"], "hook-visible");
+    assert!(!viewer_hooks.to_string().contains("hook-hunter2"));
+
+    let (status, operator_hooks, _) = call(
+        &app,
+        "GET",
+        "/api/v1/hooks",
+        Some(&operator),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{operator_hooks}");
+    let listed = hook_extra(&operator_hooks);
+    assert_eq!(listed["extra_vars"]["db_password"], "hook-hunter2");
 }
 
 #[tokio::test(flavor = "multi_thread")]
