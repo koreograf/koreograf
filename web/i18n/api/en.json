@@ -212,6 +212,7 @@
   "the_backup_has_an_unknown_format": "The backup has an unknown format.",
   "the_backup_is_empty_or_too_large": "The backup is empty or too large.",
   "the_backup_is_from_a_newer_koreograf": "The backup comes from a newer Koreograf. Upgrade this installation before restoring it.",
+  "the_backup_is_too_large": "The backup is larger than {limit}.",
   "the_become_method_is_invalid": "The become method is invalid.",
   "the_cache_holds_dependencies_and_keeps_the_opentofu_state": "The cache holds collections, roles, and OpenTofu providers. OpenTofu state stays.",
   "the_certificate_store_could_not_be_built": "The certificate store could not be built.",

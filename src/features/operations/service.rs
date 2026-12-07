@@ -1207,9 +1207,11 @@ fn prepare_incoming(data_dir: &Path, bytes: &[u8]) -> AppResult<Incoming> {
         koreograf: manifest.koreograf,
         includes: manifest.includes,
     };
-    let conn = Connection::open(&incoming.path)?;
+    let conn = Connection::open(&incoming.path)
+        .map_err(|_| ApiError::bad("the_database_in_the_backup_is_damaged"))?;
     checked_database(&conn)?;
-    let version = db::schema_version(&conn)?;
+    let version = db::schema_version(&conn)
+        .map_err(|_| ApiError::bad("the_database_in_the_backup_is_damaged"))?;
     if version > db::SCHEMA_VERSION {
         return Err(ApiError::bad("the_backup_is_from_a_newer_koreograf"));
     }
@@ -1486,12 +1488,16 @@ pub(crate) fn busy(c: &Connection) -> AppResult<bool> {
 }
 
 fn checked_database(c: &Connection) -> AppResult<()> {
-    let status: String = c.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    let status: String = c
+        .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+        .map_err(|_| ApiError::bad("the_database_in_the_backup_is_damaged"))?;
     if status != "ok" {
         return Err(ApiError::bad("the_database_in_the_backup_is_damaged"));
     }
     for table in REQUIRED_TABLES {
-        if !has_table(c, table)? {
+        let present = has_table(c, table)
+            .map_err(|_| ApiError::bad("the_database_in_the_backup_is_damaged"))?;
+        if !present {
             return Err(ApiError::bad(
                 "the_backup_does_not_contain_a_koreograf_database",
             ));

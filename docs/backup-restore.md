@@ -19,7 +19,7 @@ An administrator opens **Backup** in the sidebar. In the German UI the link is *
 - The import refuses a database with a schema newer than this build. Older databases are migrated when they can be read.
 - Stored path-project sources and `KOREOGRAF_PROJECT_ROOTS` that do not exist in the container are listed in the log and on the Overview page as paths that need a mount or a change. `KOREOGRAF_PATH_MAP=/home/user/projects=/projects` rewrites matching path-project sources once during the import and stores the mapping in the database. There is no guessing; a path that is not in the map stays unchanged.
 - Files written into the data directory belong to uid 10001 when the container starts as root through the entrypoint. In the published image the server itself already runs as uid 10001.
-- The file is secret: it contains users, hooks, and the key for every credential. The upload and total backup limit is 256 MiB; a download that would exceed it fails instead of producing a backup that restore refuses.
+- The file is secret: it contains users, hooks, and the key for every credential. The upload and total backup limit is 256 MiB; a larger upload answers 413 with the limit, a corrupt database in the zip answers 400 before anything is replaced, and a download that would exceed the limit fails instead of producing a backup that restore refuses.
 
 `GET /api/admin/backup` and `POST /api/admin/backup` are limited to the local administrator. A read-only API token, personal or service-account, cannot download the backup, because the zip holds `secret.key`; that request answers 403 `token_is_read_only`. `GET /api/admin/backup?tofu_state=true` includes the OpenTofu state.
 

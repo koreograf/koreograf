@@ -1,8 +1,12 @@
 import * as appState from "../core/state.js";
 import { deny, handle, renderLogin, shell } from "../core/app.js";
 import { h } from "../core/dom.js";
+import { showFieldError } from "../core/forms.js";
 import { t } from "../core/i18n.js";
 import { registerRoute } from "../core/router.js";
+
+export const MAX_BACKUP_BYTES = 256 * 1024 * 1024;
+export const MAX_BACKUP_LABEL = "256 MiB";
 
 export function backupDownloadUrl(includeTofuState) {
   return includeTofuState ? "/api/v1/admin/backup?tofu_state=true" : "/api/v1/admin/backup";
@@ -24,8 +28,8 @@ async function pageBackup() {
     <form class="card form danger-zone" id="backup-restore">
       <h2>${h("restore_backup")}</h2>
       <p>${h("this_replaces_organizations_teams_users_projects_inventories_credentials")}</p>
-      <label class="field"><span>${h("file")}</span><input name="file" type="file" accept=".zip,application/zip" required></label>
-      <label class="row"><input name="confirm" type="checkbox" required> ${h("the_current_installation_will_be_replaced")}</label>
+      <label class="field"><span>${h("file")}</span><input name="file" type="file" accept=".zip,application/zip" required><span class="small muted">${h("the_backup_file_may_be_at_most", { limit: MAX_BACKUP_LABEL })}</span></label>
+      <label class="field check"><input name="confirm" type="checkbox" required><span>${h("the_current_installation_will_be_replaced")}</span></label>
       <button class="btn pill danger" type="submit">${h("restore_backup")}</button>
     </form>
   </div>`);
@@ -66,8 +70,24 @@ async function pageBackup() {
   document.querySelector("#backup-restore").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
+    if (!form.confirm.checked) {
+      const message = t("confirm_the_backup_restore_with_the_checkbox");
+      showFieldError(form.confirm, message);
+      form.confirm.focus();
+      return;
+    }
     const file = form.file.files[0];
-    if (!file || !form.confirm.checked) return;
+    if (!file) {
+      showFieldError(form.file, t("this_field_needs_a_valid_value"));
+      form.file.focus();
+      return;
+    }
+    if (file.size > MAX_BACKUP_BYTES) {
+      const message = t("the_backup_is_too_large", { limit: MAX_BACKUP_LABEL });
+      showFieldError(form.file, message);
+      handle(Object.assign(new Error("the_backup_is_too_large"), { vars: { limit: MAX_BACKUP_LABEL } }));
+      return;
+    }
     const button = form.querySelector("button[type=submit]");
     button.disabled = true;
     try {
