@@ -158,7 +158,8 @@ async fn owner_can_edit_an_execution_environment() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
-    assert_eq!(rejected["error"], "the_image_name_is_invalid");
+    assert_eq!(rejected["error"], "image_is_not_a_reference");
+    assert_eq!(rejected["vars"]["field"], "image");
     let (status, rejected, _) = call(
         &app,
         "PUT",
@@ -176,6 +177,110 @@ async fn owner_can_edit_an_execution_environment() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{rejected}");
     assert_eq!(rejected["error"], "the_network_name_is_invalid");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn environment_images_must_be_oci_references() {
+    let harness = TestApp::boot("env-image", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().unwrap().to_string();
+    let environment = |name: &str, image: &str| {
+        json!({
+            "name": name,
+            "image": image,
+            "tool": "ansible",
+            "pull_policy": "if_not_present"
+        })
+    };
+    let invalid = [
+        "./execution-environment",
+        "../execution-environment",
+        "image with space",
+        "/var/lib/koreograf/ee.tar",
+        "https://quay.io/example/ee",
+        "quay.io/Example/ee:1",
+        "quay.io/example/",
+    ];
+    for (index, image) in invalid.iter().enumerate() {
+        let (status, error, _) = call(
+            &app,
+            "POST",
+            "/api/environments",
+            Some(&cookie),
+            Some(&team),
+            Some(environment(&format!("Bad {index}"), image)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{image}: {error}");
+        assert_eq!(error["error"], "image_is_not_a_reference", "{image}");
+        assert_eq!(error["vars"]["field"], "image", "{image}");
+    }
+
+    let valid = [
+        "quay.io/example/ee:1",
+        "localhost:5000/team/ee:latest",
+        "library/alpine:3.20",
+        "ghcr.io/example/ee@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    ];
+    let mut first_id = String::new();
+    for (index, image) in valid.iter().enumerate() {
+        let (status, created, _) = call(
+            &app,
+            "POST",
+            "/api/environments",
+            Some(&cookie),
+            Some(&team),
+            Some(environment(&format!("Valid {index}"), image)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{image}: {created}");
+        assert_eq!(created["image"], *image);
+        if index == 0 {
+            first_id = created["id"].as_str().unwrap().to_string();
+        }
+    }
+
+    for (index, image) in invalid.iter().enumerate() {
+        let (status, error, _) = call(
+            &app,
+            "PUT",
+            &format!("/api/environments/{first_id}"),
+            Some(&cookie),
+            Some(&team),
+            Some(environment(&format!("Bad {index}"), image)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{image}: {error}");
+        assert_eq!(error["error"], "image_is_not_a_reference", "{image}");
+        assert_eq!(error["vars"]["field"], "image", "{image}");
+    }
+    let digest = "ghcr.io/example/ee:1@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let (status, updated, _) = call(
+        &app,
+        "PUT",
+        &format!("/api/environments/{first_id}"),
+        Some(&cookie),
+        Some(&team),
+        Some(environment("Valid", digest)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["image"], digest);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

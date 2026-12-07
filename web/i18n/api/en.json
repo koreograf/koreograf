@@ -95,6 +95,7 @@
   "hook.needs_target": "A hook needs a template or a workflow.",
   "hook.one_target": "A hook has either a template or a workflow.",
   "host_not_in_ansible_events": "No task detail was recorded for this host.",
+  "image_is_not_a_reference": "The image must be an OCI reference such as registry.example.com/team/image:tag.",
   "invalid_query_parameter": "The value of {field} is invalid.",
   "inventory_body_is_too_large": "The inventory body is larger than {max_bytes} bytes.",
   "inventory_has_too_many_groups": "The inventory has more groups than the limit of {max}.",

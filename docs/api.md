@@ -232,14 +232,14 @@ Every inventory source that uses a NetBox credential uses the same credential ro
 | Field | Required | Notes |
 | --- | --- | --- |
 | `name` | yes | |
-| `image` | yes | Must contain the binaries for `tool` |
+| `image` | yes | An OCI reference `registry/repository[:tag][@digest]` with a lowercase repository that must contain the binaries for `tool` |
 | `tool` | on create | `ansible`, `opentofu`, or `shell`. An existing legacy `any` row may be saved unchanged |
 | `pull_policy` | no | `if_not_present` (default), `always`, or `never` |
 | `network` | no | Empty keeps the container default |
 | `description` | no | |
 | `scope` | no | `team` (default), `organization`, or `global` |
 
-`GET /api/v1/environments` and `GET /api/v1/environments/{id}` include `tool`. A new environment without one of the three tools answers 400 `choose_a_tool_for_the_environment`. A legacy `any` environment keeps that tool only when the image is unchanged; a create or an image change needs one of the three. A template may only use an environment whose tool is `any` or matches the template's tool. The API rejects a mismatch with `the_execution_environment_is_for_another_tool`.
+`GET /api/v1/environments` and `GET /api/v1/environments/{id}` include `tool`. An image that is not an OCI reference answers 400 `image_is_not_a_reference` with `vars.field` set to `image`. A new environment without one of the three tools answers 400 `choose_a_tool_for_the_environment`. A legacy `any` environment keeps that tool only when the image is unchanged; a create or an image change needs one of the three. A template may only use an environment whose tool is `any` or matches the template's tool. The API rejects a mismatch with `the_execution_environment_is_for_another_tool`.
 
 On the first start the database gets one global environment per tool and the matching defaults, unless `KOREOGRAF_SEED_ENVIRONMENTS` is off. The step is idempotent and records that it ran, so a renamed or deleted seeded environment is not created again. A launch that needs a container and finds no default answers 400 `no_default_execution_environment` with `vars.tool`.
 
