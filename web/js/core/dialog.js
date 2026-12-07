@@ -64,15 +64,16 @@ export function focusOpener() {
 }
 
 export function focusReturn(node) {
-  if (!node) return;
-  if (document.contains(node)) {
-    node.focus();
-  } else if (node.getAttribute && node.getAttribute("href")) {
-    const href = node.getAttribute("href");
+  const target = typeof node === "function" ? node() : node;
+  if (!target) return;
+  if (document.contains(target)) {
+    target.focus();
+  } else if (target.getAttribute && target.getAttribute("href")) {
+    const href = target.getAttribute("href");
     const match = [...document.querySelectorAll("a[href]")].find((item) => item.getAttribute("href") === href);
     if (match) match.focus();
-  } else if (node.id) {
-    const match = document.getElementById(node.id);
+  } else if (target.id) {
+    const match = document.getElementById(target.id);
     if (match) match.focus();
   }
 }

@@ -45,6 +45,12 @@ test("overlays restore focus to the trigger", async () => {
   focusReturn(trigger);
   assert.equal(document.activeElement, replacement, "focusReturn does not focus the matching control after a rerender");
 
+  const late = element({ "data-run-node": "node-1", tag: "button" });
+  document.body.appendChild(late);
+  document.activeElement = document.body;
+  focusReturn(() => late);
+  assert.equal(document.activeElement, late, "focusReturn does not resolve a late opener");
+
   document.activeElement = main;
   assert.equal(focusOpener(), main, "focusOpener ignores a focused control");
   document.dispatchEvent({ type: "click", target: trigger });

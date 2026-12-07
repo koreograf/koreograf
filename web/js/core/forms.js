@@ -227,7 +227,7 @@ export function descriptionField(value) {
 
 export function secretControl(name, label, widget, stored, required = false) {
   const clear = stored
-    ? `<label class="field check"><input type="checkbox" data-clear="${esc(name)}"><span>${h("remove")}</span></label>`
+    ? `<label class="field check"><input type="checkbox" data-clear="${esc(name)}" aria-label="${h("remove_field", { field: label })}"><span>${h("remove")}</span></label>`
     : "";
   return `<label class="field${required ? " required" : ""}"><span>${h(label)}</span>${widget}</label>${clear}`;
 }

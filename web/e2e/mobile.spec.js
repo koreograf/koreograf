@@ -841,7 +841,7 @@ test("keeps the remove checkbox beside its label and hides the vault hint off An
   expect(saved.status()).toBe(200);
   await goTo(page, "Settings");
   await page.getByRole("tab", { name: "Assistant", exact: true }).click();
-  const remove = page.getByRole("checkbox", { name: "Remove", exact: true });
+  const remove = page.getByRole("checkbox", { name: "Remove API key", exact: true });
   await expect(remove).toBeVisible();
   const row = page.locator("label.field.check").filter({ hasText: "Remove" });
   await expectTouchTarget(row, "remove secret row");

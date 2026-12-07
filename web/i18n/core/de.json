@@ -187,6 +187,7 @@
   "red_hat_insights": "Red Hat Insights",
   "rejected": "Abgelehnt",
   "remove": "Entfernen",
+  "remove_field": "{field} entfernen",
   "remove_membership_body": "{name} aus {team} entfernen?",
   "remove_tag_name": "Tag {name} entfernen",
   "request.failed": "Die Anfrage ist fehlgeschlagen.",

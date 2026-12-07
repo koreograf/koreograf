@@ -141,7 +141,7 @@ async function pageAccount() {
     </tr>`;
   });
   const secret = revealed ? `
-      <div class="banner good">
+      <div class="banner good" role="status">
         <p>${h("api_tokens_hint")}</p>
         <p><code>${esc(revealed)}</code> <button class="btn compact" type="button" data-copy="${esc(revealed)}">${h("copy")}</button></p>
       </div>` : "";
@@ -225,6 +225,8 @@ async function pageAccount() {
         const created = await api("POST", "/api/v1/me/tokens", payload);
         revealToken = created.secret;
         await route();
+        const copy = document.querySelector("[data-copy]");
+        if (copy) copy.focus();
       } catch (error) { handle(error); }
     });
   }

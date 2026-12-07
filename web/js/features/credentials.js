@@ -210,7 +210,7 @@ function credentialFields(kind, current) {
     return [credHint(hint), text("url", "api_address"), secret("token", "token", "password")].join("");
   }
   const listed = [...stored].map((name) =>
-    `<label class="field check"><input type="checkbox" data-clear="${esc(name)}"><span>${esc(name)} ${h("remove")}</span></label>`
+    `<label class="field check"><input type="checkbox" data-clear="${esc(name)}" aria-label="${h("remove_field", { field: name })}"><span>${esc(name)} ${h("remove")}</span></label>`
   ).join("");
   const keep = stored.size ? credHint("leave_empty_to_keep_the_stored_value") : "";
   return `${keep}${listed}${credArea("env", "key_value_one_variable_per_line")}`;
