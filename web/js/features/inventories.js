@@ -104,6 +104,29 @@ function netboxFilterRow(filter = {}) {
   </div>`;
 }
 
+function filterRowKey(row) {
+  const select = row.querySelector("[data-filter-key]");
+  if (!select) return "";
+  if (select.value !== "__custom") return select.value.trim();
+  const custom = row.querySelector("[data-filter-key-custom]");
+  return custom ? custom.value.trim() : "";
+}
+
+export function markEmptyFilters(card) {
+  let valid = true;
+  card.querySelectorAll("[data-filter-row]").forEach((row) => {
+    const value = row.querySelector("[data-filter-value]");
+    if (!value) return;
+    if (filterRowKey(row) && !value.value.trim()) {
+      value.setAttribute("aria-invalid", "true");
+      valid = false;
+    } else {
+      value.removeAttribute("aria-invalid");
+    }
+  });
+  return valid;
+}
+
 function netboxGroupingFields(selected) {
   return `<div class="check-grid">${NETBOX_GROUPINGS.map(([key, label]) => `
     <label class="check-row"><input type="checkbox" name="group_by" value="${esc(key)}"${selected.includes(key) ? " checked" : ""}><span>${h(label)}</span></label>`).join("")}</div>`;
@@ -169,8 +192,8 @@ export function mountSourceDraft(container, projects, kind, preset, options = {}
   card.innerHTML = `<div class="spread"><h2>${esc(title)}</h2><button class="btn ghost" type="button" data-remove-draft>${h(editing ? "cancel" : "remove")}</button></div>
     <div class="form"><p class="small muted">${h("fields_marked_with_a_star_are_required")}</p>${fields}
       <label class="field"><span>${h("source_name")}</span><input name="source_name" value="${esc(data.name || "")}" placeholder="${esc(title)}"></label>
-      ${editing ? `<div class="row"><button class="btn pill primary" type="button" data-save-draft>${h("save_source")}</button></div>
-      <p class="small muted" data-source-error aria-live="polite"></p>` : ""}
+      ${editing ? `<div class="row"><button class="btn pill primary" type="button" data-save-draft>${h("save_source")}</button></div>` : ""}
+      <p class="small muted" data-source-error aria-live="polite"></p>
     </div>`;
   container.appendChild(card);
   card.addEventListener("input", () => { card.dataset.dirty = "1"; });
@@ -217,22 +240,22 @@ export function mountSourceDraft(container, projects, kind, preset, options = {}
       rows.insertAdjacentHTML("beforeend", netboxFilterRow({ key: "status", value: "" }));
       card.dataset.dirty = "1";
     });
+    rows.addEventListener("input", (event) => {
+      if (event.target.matches("[data-filter-value], [data-filter-key-custom]")) markEmptyFilters(card);
+    });
     rows.addEventListener("change", (event) => {
       if (!event.target.matches("[data-filter-key]")) return;
       const row = event.target.closest("[data-filter-row]");
       const custom = row.querySelector("[data-filter-key-custom]");
       custom.hidden = event.target.value !== "__custom";
       if (!custom.hidden) custom.focus();
+      markEmptyFilters(card);
     });
     rows.addEventListener("click", (event) => {
       const button = event.target.closest("[data-remove-filter]");
       if (!button) return;
-      const row = button.closest("[data-filter-row]");
-      if (rows.querySelectorAll("[data-filter-row]").length > 1) {
-        row.remove();
-      } else {
-        row.querySelector("[data-filter-value]").value = "";
-      }
+      button.closest("[data-filter-row]").remove();
+      markEmptyFilters(card);
       card.dataset.dirty = "1";
     });
   }
@@ -261,6 +284,10 @@ export function mountSourceDraft(container, projects, kind, preset, options = {}
     const preview = card.querySelector("[data-netbox-preview]");
     const resultBox = card.querySelector("[data-netbox-preview-result]");
     preview.addEventListener("click", async () => {
+      if (!markEmptyFilters(card)) {
+        status.textContent = t("filter_value_is_required");
+        return;
+      }
       const draft = readSourceDraft(card);
       preview.disabled = true;
       status.textContent = t("previewing");
@@ -466,6 +493,7 @@ async function openInventoryDialog(item) {
         <button class="btn pill" type="button" data-add-kind="project">${h("project_2")}</button>
         <button class="btn pill" type="button" data-add-kind="netbox">${h("netbox_2")}</button>
       </div>
+      <p class="small muted">${h("inventory_can_be_saved_without_source")}</p>
       <div id="source-drafts"></div>
     </div>`;
   const dialog = openEditDialog({
@@ -480,7 +508,15 @@ async function openInventoryDialog(item) {
         close();
         await route();
       } else {
-        const drafts = [...dialog.overlay.querySelectorAll("#source-drafts [data-kind]")].map(readSourceDraft);
+        const cards = [...dialog.overlay.querySelectorAll("#source-drafts [data-kind]")];
+        const invalid = cards.find((card) => !markEmptyFilters(card));
+        if (invalid) {
+          invalid.querySelector("[data-source-error]").textContent = t("filter_value_is_required");
+          const control = invalid.querySelector("[aria-invalid=\"true\"]");
+          if (control) control.focus();
+          return;
+        }
+        const drafts = cards.map(readSourceDraft);
         const created = await api("POST", "/api/v1/inventories", { name: form.name.value, sources: drafts });
         markSaved();
         close();
@@ -849,6 +885,12 @@ async function pageInventory(id) {
           const invalid = [...card.querySelectorAll("input, select, textarea")].find((control) => !control.checkValidity());
           if (invalid) {
             invalid.reportValidity();
+            return;
+          }
+          if (!markEmptyFilters(card)) {
+            errorNote.textContent = t("filter_value_is_required");
+            const control = card.querySelector("[aria-invalid=\"true\"]");
+            if (control) control.focus();
             return;
           }
           errorNote.textContent = "";

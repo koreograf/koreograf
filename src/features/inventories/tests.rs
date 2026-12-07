@@ -526,6 +526,29 @@ db
     );
 }
 
+#[test]
+fn rejects_broken_yaml_lines_with_their_line_number() {
+    assert_eq!(find_yaml_error("all: [hosts"), Some(1));
+    assert_eq!(
+        find_yaml_error("all:\n  hosts:\n    web-1: [\n      ansible_host: 10\n"),
+        Some(4)
+    );
+    assert_eq!(
+        find_yaml_error("all:\n  hosts:\n    web-1:\n      ansible_host: 10.0.0.8\n"),
+        None
+    );
+    assert_eq!(
+        find_yaml_error(
+            "all:\n  hosts:\n    web-1:\n      motd: !unsafe \"{{ lookup('pipe', 'id') }}\"\n"
+        ),
+        None
+    );
+    assert_eq!(
+        find_yaml_error("[web]\nweb-1 ansible_host=10.0.0.5\n"),
+        None
+    );
+}
+
 #[derive(Clone)]
 struct LogBuf(Arc<Mutex<Vec<u8>>>);
 

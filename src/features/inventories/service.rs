@@ -370,7 +370,13 @@ pub fn validate_static_inventory(body: &str) -> AppResult<()> {
     if is_plugin_file(body) {
         return Ok(());
     }
-    if is_yaml_inventory(body) {
+    if looks_like_yaml_inventory(body) {
+        if let Some(line) = find_yaml_error(body) {
+            return Err(ApiError::bad_vars(
+                "inventory_yaml_is_invalid",
+                [("line", line.to_string())],
+            ));
+        }
         let data = parse_yaml_inventory(body);
         return check_static_counts(data.hosts.len(), data.groups.len());
     }
@@ -382,6 +388,26 @@ pub fn validate_static_inventory(body: &str) -> AppResult<()> {
         ));
     }
     check_static_counts(scan.hosts, scan.groups)
+}
+
+/// Find the first line of a YAML inventory that cannot be parsed.
+///
+/// Returns the 1-based line number. Only a body that starts like a YAML
+/// mapping is checked, so INI text keeps its own scanner.
+pub fn find_yaml_error(body: &str) -> Option<usize> {
+    if !looks_like_yaml_inventory(body) {
+        return None;
+    }
+    match serde_yaml_ng::from_str::<serde_yaml_ng::Value>(body) {
+        Ok(_) => None,
+        Err(error) => {
+            let line = error
+                .location()
+                .map(|location| location.line())
+                .unwrap_or(1);
+            Some(line.min(body.lines().count().max(1)))
+        }
+    }
 }
 
 fn check_static_counts(hosts: usize, groups: usize) -> AppResult<()> {
@@ -865,6 +891,19 @@ fn is_yaml_inventory(body: &str) -> bool {
         && !first.starts_with('-')
         && first.ends_with(':')
         && lines.iter().any(|line| line.ends_with("hosts:"))
+}
+
+fn looks_like_yaml_inventory(body: &str) -> bool {
+    if is_yaml_inventory(body) {
+        return true;
+    }
+    let lines = significant_lines(body);
+    let Some(first) = lines.first() else {
+        return false;
+    };
+    !first.starts_with('[')
+        && !first.starts_with('-')
+        && (first.ends_with(':') || first.contains(": "))
 }
 
 fn parse_yaml_inventory(body: &str) -> InventoryData {

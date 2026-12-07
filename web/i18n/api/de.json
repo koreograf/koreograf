@@ -104,6 +104,7 @@
   "inventory_ini_is_invalid": "Das INI-Inventar hat einen Syntaxfehler auf Zeile {line}.",
   "inventory_is_in_use": "Dieses Inventar wird noch verwendet von: {names}.",
   "inventory_is_required": "Ein Ansible-Auftrag braucht ein Inventar. Verbinde eines, bevor du startest.",
+  "inventory_yaml_is_invalid": "Das YAML-Inventar hat einen Syntaxfehler auf Zeile {line}.",
   "job_is_not_running": "Der Auftrag ist bereits beendet. Nur ein wartender oder laufender Auftrag kann abgebrochen werden.",
   "json_body_invalid": "Der JSON-Inhalt ist nicht gültig.",
   "json_body_required": "Die Anfrage braucht einen JSON-Inhalt.",

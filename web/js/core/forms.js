@@ -99,6 +99,7 @@ export const ERROR_FIELD = {
   plugin_files_are_not_copied_as_text_add: "path",
   the_manual_source_is_empty: "body",
   inventory_ini_is_invalid: "body",
+  inventory_yaml_is_invalid: "body",
   schedule_date_is_too_far_in_the_past: "start_date",
   schedule_time_does_not_exist: "start_time",
   schedule_end_date_is_invalid: "end_date",

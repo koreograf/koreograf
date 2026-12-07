@@ -9,7 +9,14 @@ const test = require("node:test");
 const load = () => import(pathToFileURL(join(__dirname, "..", "js", "features", "inventories.js")).href);
 
 function control(value, checked = false) {
-  return { value, checked };
+  return {
+    value,
+    checked,
+    attributes: {},
+    setAttribute(name, item) { this.attributes[name] = String(item); },
+    removeAttribute(name) { delete this.attributes[name]; },
+    getAttribute(name) { return this.attributes[name] ?? null; },
+  };
 }
 
 function sourceCard(kind, values = {}) {
@@ -39,13 +46,14 @@ function sourceCard(kind, values = {}) {
 }
 
 function filterRow(key, value) {
+  const controls = {
+    "[data-filter-key]": control(key),
+    "[data-filter-key-custom]": control(""),
+    "[data-filter-value]": control(value),
+  };
   return {
     querySelector(selector) {
-      return {
-        "[data-filter-key]": control(key),
-        "[data-filter-key-custom]": control(""),
-        "[data-filter-value]": control(value),
-      }[selector];
+      return controls[selector];
     },
   };
 }
@@ -154,6 +162,19 @@ test("a NetBox source draft keeps the filters and defaults", async () => {
     validate_certs: true,
     virtual_machines: false,
   });
+});
+
+test("an empty NetBox filter value is marked invalid and kept", async () => {
+  const { markEmptyFilters } = await load();
+  const empty = filterRow("status", "");
+  const filled = filterRow("site", "berlin");
+  const skipped = filterRow("", "ignored");
+  const card = sourceCard("netbox", { filters: [empty, filled, skipped] });
+  assert.equal(markEmptyFilters(card), false);
+  assert.equal(empty.querySelector("[data-filter-value]").getAttribute("aria-invalid"), "true");
+  assert.equal(filled.querySelector("[data-filter-value]").getAttribute("aria-invalid"), null);
+  assert.equal(skipped.querySelector("[data-filter-value]").getAttribute("aria-invalid"), null);
+  assert.equal(markEmptyFilters(sourceCard("netbox", { filters: [filterRow("status", "active")] })), true);
 });
 
 test("a project source draft carries the project and inventory file", async () => {
