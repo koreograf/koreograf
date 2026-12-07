@@ -153,6 +153,27 @@ test("a signed-out deep link returns after sign-in", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
 });
 
+test("an invalid field in a hidden settings tab reveals and marks the tab", async ({ page }) => {
+  await signInEnglish(page);
+  await page.goto("/#/settings?tab=jobs");
+  await page.locator('[name="job_timeout_secs"]').fill("10");
+  await page.getByRole("tab", { name: "Directory", exact: true }).click();
+  await expect(page.locator("#settings-panel-directory")).toBeVisible();
+  const puts = [];
+  page.on("request", (request) => {
+    if (request.method() === "PUT" && new URL(request.url()).pathname === "/api/v1/settings") puts.push(request.url());
+  });
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.locator("#settings-tab-jobs")).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator("#settings-tab-jobs")).toHaveAttribute("aria-invalid", "true");
+  await expect(page.locator("#settings-tab-jobs")).toHaveClass(/has-error/);
+  await expect(page.locator("#settings-panel-jobs")).toBeVisible();
+  await expect(page.locator('[name="job_timeout_secs"]')).toBeFocused();
+  await expect(page.locator("#settings-panel-jobs .field-error")).toHaveText("This field needs a valid value.");
+  await expect(page.locator("#settings-error")).toBeVisible();
+  expect(puts).toEqual([]);
+});
+
 test("an unknown hash route names the page and links to the overview", async ({ page }) => {
   await signInEnglish(page);
   await page.goto("/#/does-not-exist");
