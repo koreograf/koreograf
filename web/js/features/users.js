@@ -4,6 +4,7 @@ import { confirmDialog, discardDialog } from "../core/dialog.js";
 import { deny, handle, markSaved, roleLabel, route, shell } from "../core/app.js";
 import { addLink, esc, h, roleLegend, roleOptions, table } from "../core/dom.js";
 import { editQuery, openEditDialog, rememberEditHash } from "../core/edit.js";
+import { DISPLAY_NAME_MAX_LENGTH, PASSWORD_MIN_LENGTH, displayNameError, displayNameHint, passwordHint, showFieldError } from "../core/forms.js";
 import { authSourceLabel, emailLine, sourceLabel, when } from "../core/format.js";
 import { t } from "../core/i18n.js";
 import { registerRedirect, registerRoute } from "../core/router.js";
@@ -11,6 +12,21 @@ import { registerRedirect, registerRoute } from "../core/router.js";
 export function userMatches(item, needle) {
   if (!needle) return true;
   return `${item.display_name} ${item.username} ${item.email || ""} ${item.auth_source}`.toLowerCase().includes(needle);
+}
+
+export function userRow(item) {
+  const flags = [
+    item.is_admin ? `<span class="pill">${h("administrator")}</span>` : "",
+    item.disabled ? `<span class="pill failed">${h("disabled")}</span>` : "",
+  ].filter(Boolean).join(" ");
+  const created = when(item.created_at);
+  return `<tr>
+    <td class="cell-name" title="${esc(item.display_name)}"><a href="#/users?edit=${esc(item.id)}" title="${esc(item.display_name)}">${esc(item.display_name)}</a> ${flags}</td>
+    <td>${esc(item.username)}</td>
+    <td>${esc(authSourceLabel(item.auth_source))}</td>
+    <td>${esc(item.team_count)}</td>
+    <td class="small muted">${esc(created)}</td>
+  </tr>`;
 }
 
 export function userCreatePayload(form) {
@@ -32,18 +48,28 @@ export function userPayload(form) {
   return payload;
 }
 
+export function userCreateFields() {
+  return `
+    <label class="field required"><span>${h("username")}</span><input name="username" required autocomplete="off"></label>
+    <p class="small muted">${h("username_2_64_characters_a_z_0_9")}</p>
+    <label class="field required"><span>${h("display_name")}</span><input name="display_name" maxlength="${DISPLAY_NAME_MAX_LENGTH}" required>${displayNameHint()}</label>
+    <label class="field required"><span>${h("password")}</span><input name="password" type="password" required minlength="${PASSWORD_MIN_LENGTH}" autocomplete="new-password">${passwordHint()}</label>
+    <label class="row"><input name="is_admin" type="checkbox"> ${h("administrator")}</label>`;
+}
+
 function openUserCreateDialog() {
   openEditDialog({
     id: "user-dialog",
     title: t("new_user"),
-    body: `
-      <label class="field required"><span>${h("username")}</span><input name="username" required autocomplete="off"></label>
-      <p class="small muted">${h("username_2_64_characters_a_z_0_9")}</p>
-      <label class="field required"><span>${h("display_name")}</span><input name="display_name" required></label>
-      <label class="field required"><span>${h("password")}</span><input name="password" type="password" required minlength="8" autocomplete="new-password"></label>
-      <label class="row"><input name="is_admin" type="checkbox"> ${h("administrator")}</label>`,
+    body: userCreateFields(),
     submit: t("create"),
     onSubmit: async ({ form, close }) => {
+      const problem = displayNameError(form.display_name.value);
+      if (problem) {
+        showFieldError(form.display_name, t(problem));
+        form.display_name.focus();
+        return;
+      }
       await api("POST", "/api/v1/users", userCreatePayload(form));
       markSaved();
       close();
@@ -68,7 +94,7 @@ function openUserDialog(item, teams, initialTab = "") {
   });
   const service = item.auth_source === "service";
   const passwordField = item.auth_source === "local"
-    ? `<label class="field"><span>${h("new_password")}</span><input name="password" type="password" minlength="8" autocomplete="new-password" placeholder="${h("leave_empty_to_keep_the_password")}"></label>`
+    ? `<label class="field"><span>${h("new_password")}</span><input name="password" type="password" minlength="${PASSWORD_MIN_LENGTH}" autocomplete="new-password" placeholder="${h("leave_empty_to_keep_the_password")}">${passwordHint()}</label>`
     : service
       ? `<p class="small muted">${h("a_service_account_has_no_password")}</p>`
       : `<p class="small muted">${h("the_password_comes_from_ldap_or_active_directory")}</p>`;
@@ -79,7 +105,7 @@ function openUserDialog(item, teams, initialTab = "") {
   const account = `
     <p class="small muted">${h("username")}: ${esc(item.username)} · ${esc(authSourceLabel(item.auth_source))}</p>
     <p class="small">${h("email")}: ${emailLine(item.email)}</p>
-    <label class="field required"><span>${h("display_name")}</span><input name="display_name" value="${esc(item.display_name)}" required></label>
+    <label class="field required"><span>${h("display_name")}</span><input name="display_name" value="${esc(item.display_name)}" maxlength="${DISPLAY_NAME_MAX_LENGTH}" required>${displayNameHint()}</label>
     <label class="row"><input name="is_admin" type="checkbox"${item.is_admin ? " checked" : ""}${service ? " disabled" : ""}> ${h("administrator")}</label>
     ${service ? `<p class="small muted">${h("a_service_account_is_never_an_administrator")}</p>` : ""}
     <label class="row"><input name="account_disabled" type="checkbox"${item.disabled ? " checked" : ""}${self ? " disabled" : ""}> ${h("disable_account")}</label>
@@ -109,6 +135,12 @@ function openUserDialog(item, teams, initialTab = "") {
     submit: t("save"),
     danger: self ? "" : `<button class="btn danger" type="button" data-user-delete>${h("delete")}</button>`,
     onSubmit: async ({ form, close }) => {
+      const problem = displayNameError(form.display_name.value);
+      if (problem) {
+        showFieldError(form.display_name, t(problem));
+        form.display_name.focus();
+        return;
+      }
       await api("PUT", `/api/v1/users/${encodeURIComponent(item.id)}`, userPayload(form));
       if (self) appState.setMe(await api("GET", "/api/v1/me"));
       markSaved();
@@ -200,20 +232,7 @@ async function pageUsers() {
   const draw = () => {
     const needle = document.querySelector("#user-search").value.trim().toLowerCase();
     const shown = items.filter((item) => userMatches(item, needle));
-    const rows = shown.map((item) => {
-      const flags = [
-        item.is_admin ? `<span class="pill">${h("administrator")}</span>` : "",
-        item.disabled ? `<span class="pill failed">${h("disabled")}</span>` : "",
-      ].filter(Boolean).join(" ");
-      const created = when(item.created_at);
-      return `<tr>
-        <td><a href="#/users?edit=${esc(item.id)}">${esc(item.display_name)}</a> ${flags}</td>
-        <td>${esc(item.username)}</td>
-        <td>${esc(authSourceLabel(item.auth_source))}</td>
-        <td>${esc(item.team_count)}</td>
-        <td class="small muted">${esc(created)}</td>
-      </tr>`;
-    });
+    const rows = shown.map(userRow);
     document.querySelector("#user-table").innerHTML = table(
       [t("name"), t("username"), t("source"), t("teams"), t("created")],
       rows

@@ -73,6 +73,7 @@
   "diff_is_yes_or_no": "Diff is yes or no.",
   "directory_is_unreachable": "The directory is unreachable.",
   "display_name_is_missing": "Display name is missing.",
+  "display_name_needs_at_most_100_characters": "Display name needs at most 100 characters.",
   "email_is_invalid": "Email is invalid.",
   "empty_password": "Empty password.",
   "env.var_newline": "Environment variable {key} contains a line break.",

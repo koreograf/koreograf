@@ -23,7 +23,7 @@ use super::service::{
     ldap_failure_hint, local_password_ok, new_password, new_username, normalize, prepare_token,
     profile_email, profile_json, provision_ldap, read_cookie, request_cookie_secure, require_admin,
     session_response, signin_failed, signin_remaining, signin_succeeded, throttled,
-    trimmed_display,
+    trimmed_display, PASSWORD_MIN_CHARS,
 };
 
 pub(crate) fn routes() -> Router<Shared> {
@@ -371,7 +371,7 @@ pub async fn create_user(
     ApiJson(body): ApiJson<UserBody>,
 ) -> Result<(StatusCode, Json<AccountResponse>), ApiError> {
     require_admin(&user)?;
-    if body.password.len() < 8 {
+    if body.password.chars().count() < PASSWORD_MIN_CHARS {
         return Err(ApiError::bad("password_needs_at_least_8_characters"));
     }
     let display = trimmed_display(&body.display_name)?;

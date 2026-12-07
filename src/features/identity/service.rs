@@ -1147,10 +1147,15 @@ pub(super) fn require_admin(user: &AuthUser) -> AppResult<()> {
     }
 }
 
-pub(super) fn trimmed_display(value: &str) -> AppResult<&str> {
+pub(crate) const DISPLAY_NAME_MAX_CHARS: usize = 100;
+pub(super) const PASSWORD_MIN_CHARS: usize = 8;
+
+pub(crate) fn trimmed_display(value: &str) -> AppResult<&str> {
     let display = value.trim();
     if display.is_empty() {
         Err(ApiError::bad("display_name_is_missing"))
+    } else if display.chars().count() > DISPLAY_NAME_MAX_CHARS {
+        Err(ApiError::bad("display_name_needs_at_most_100_characters"))
     } else {
         Ok(display)
     }
@@ -1165,7 +1170,7 @@ pub(super) fn new_password(existing: &User, password: &str) -> AppResult<Option<
             "the_password_comes_from_ldap_or_active_directory",
         ));
     }
-    if password.len() < 8 {
+    if password.chars().count() < PASSWORD_MIN_CHARS {
         return Err(ApiError::bad("password_needs_at_least_8_characters"));
     }
     Ok(Some(hash_password(password)))
