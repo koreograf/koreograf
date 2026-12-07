@@ -10,11 +10,13 @@ use crate::features::identity as auth;
 use crate::features::identity::{AuthUser, Role};
 use crate::Shared;
 
-use super::model::{ChatBody, LlmError, LlmSetup, PendingActionResponse};
+use super::model::{
+    ChatBody, ChatContext, ChatMessage, LlmConfig, LlmError, LlmSetup, PendingActionResponse,
+};
 use super::service::{
     api_text, chat_context, collect_secrets, config_for, conversation, drop_pending, http_status,
     is_context_kind, request_credential, run_tools, take_pending, within_rate_limit, write_request,
-    RunError,
+    Credential, RunError, SecretSet,
 };
 
 pub(crate) fn routes() -> Router<Shared> {
@@ -68,10 +70,6 @@ pub async fn status(State(state): State<Shared>, _user: AuthUser) -> Response {
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "assistant handler; split in a follow-up (#885)"
-)]
 pub async fn chat(
     State(state): State<Shared>,
     user: AuthUser,
@@ -106,26 +104,23 @@ pub async fn chat(
         .filter(|value| !value.is_empty())
         .map(str::to_string);
     let secrets = collect_secrets(&state, &user, &teams, &credential);
-    let page_context = match body.context.as_ref() {
-        Some(reference) => {
-            let kind = reference.kind.trim().to_ascii_lowercase();
-            if !is_context_kind(&kind) {
-                return failure(StatusCode::BAD_REQUEST, "assistant_context_is_unknown");
-            }
-            match chat_context(&state, &credential, reference, team.as_deref(), &secrets).await {
-                Ok(context) => Some(context),
-                Err(_) => {
-                    return failure(StatusCode::NOT_FOUND, "assistant_context_is_unavailable");
-                }
-            }
-        }
-        None => None,
+    let page_context = match chat_page_context(
+        &state,
+        &credential,
+        team.as_deref(),
+        body.context.as_ref(),
+        &secrets,
+    )
+    .await
+    {
+        Ok(context) => context,
+        Err((status, key)) => return failure(status, key),
     };
     let messages = match conversation(&user, &teams, &body, page_context.as_deref()) {
         Ok(messages) => messages,
         Err(key) => return failure(StatusCode::BAD_REQUEST, key),
     };
-    match run_tools(
+    chat_reply(
         &state,
         &user,
         &credential,
@@ -135,7 +130,38 @@ pub async fn chat(
         &secrets,
     )
     .await
-    {
+}
+
+async fn chat_page_context(
+    state: &Shared,
+    credential: &Credential,
+    team: Option<&str>,
+    context: Option<&ChatContext>,
+    secrets: &SecretSet,
+) -> Result<Option<String>, (StatusCode, &'static str)> {
+    let Some(reference) = context else {
+        return Ok(None);
+    };
+    let kind = reference.kind.trim().to_ascii_lowercase();
+    if !is_context_kind(&kind) {
+        return Err((StatusCode::BAD_REQUEST, "assistant_context_is_unknown"));
+    }
+    match chat_context(state, credential, reference, team, secrets).await {
+        Ok(context) => Ok(Some(context)),
+        Err(_) => Err((StatusCode::NOT_FOUND, "assistant_context_is_unavailable")),
+    }
+}
+
+async fn chat_reply(
+    state: &Shared,
+    user: &AuthUser,
+    credential: &Credential,
+    team: Option<&str>,
+    config: &LlmConfig,
+    messages: Vec<ChatMessage>,
+    secrets: &SecretSet,
+) -> Response {
+    match run_tools(state, user, credential, team, config, messages, secrets).await {
         Ok(outcome) => Json(ChatResponse {
             answer: outcome.answer,
             pending_action: outcome.pending,

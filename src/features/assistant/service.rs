@@ -185,10 +185,6 @@ struct ToolCall {
     arguments: Value,
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "assistant handler; split in a follow-up (#885)"
-)]
 async fn request_chat(
     config: &LlmConfig,
     messages: &[Value],
@@ -198,6 +194,16 @@ async fn request_chat(
         .timeout(Duration::from_secs(config.timeout_secs))
         .build()
         .map_err(|_| LlmError::Unreachable)?;
+    let body = chat_body(config, messages, tools);
+    let mut request = client.post(config.request_url()).json(&body);
+    if config.has_api_key() {
+        request = request.bearer_auth(&config.api_key);
+    }
+    let payload = send_chat(request).await?;
+    parse_chat_reply(&payload)
+}
+
+fn chat_body(config: &LlmConfig, messages: &[Value], tools: Option<&Value>) -> Value {
     let mut body = json!({
         "model": config.model,
         "messages": messages,
@@ -210,10 +216,10 @@ async fn request_chat(
             object.insert("tool_choice".into(), json!("auto"));
         }
     }
-    let mut request = client.post(config.request_url()).json(&body);
-    if config.has_api_key() {
-        request = request.bearer_auth(&config.api_key);
-    }
+    body
+}
+
+async fn send_chat(request: reqwest::RequestBuilder) -> Result<Value, LlmError> {
     let response = match request.send().await {
         Ok(response) => response,
         Err(_) => {
@@ -233,10 +239,10 @@ async fn request_chat(
         );
         return Err(LlmError::Upstream);
     }
-    let payload: Value = response
-        .json()
-        .await
-        .map_err(|_| LlmError::InvalidResponse)?;
+    response.json().await.map_err(|_| LlmError::InvalidResponse)
+}
+
+fn parse_chat_reply(payload: &Value) -> Result<ChatReply, LlmError> {
     let message = payload
         .get("choices")
         .and_then(Value::as_array)
@@ -251,7 +257,16 @@ async fn request_chat(
         .unwrap_or("")
         .trim()
         .to_string();
-    let calls = message
+    let calls = parse_tool_calls(&message);
+    Ok(ChatReply {
+        message,
+        content,
+        calls,
+    })
+}
+
+fn parse_tool_calls(message: &Value) -> Vec<ToolCall> {
+    message
         .get("tool_calls")
         .and_then(Value::as_array)
         .map(|items| {
@@ -278,12 +293,7 @@ async fn request_chat(
                 })
                 .collect()
         })
-        .unwrap_or_default();
-    Ok(ChatReply {
-        message,
-        content,
-        calls,
-    })
+        .unwrap_or_default()
 }
 
 pub(super) enum RunError {
@@ -296,10 +306,6 @@ pub(super) struct ToolOutcome {
     pub(super) pending: Option<PendingActionResponse>,
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "assistant handler; split in a follow-up (#885)"
-)]
 pub(super) async fn run_tools(
     state: &Shared,
     user: &AuthUser,
@@ -325,64 +331,19 @@ pub(super) async fn run_tools(
                 pending: None,
             });
         }
-        if reply
-            .calls
-            .iter()
-            .filter(|call| is_write(&call.name))
-            .count()
-            > 1
-        {
-            return Err(RunError::Key(
-                StatusCode::BAD_REQUEST,
-                "assistant_action_is_ambiguous",
-            ));
-        }
+        ensure_single_write(&reply.calls)?;
         for call in reply.calls {
             if is_write(&call.name) {
-                let action_team = tool_team(&call.arguments, team).ok_or(RunError::Key(
-                    StatusCode::BAD_REQUEST,
-                    "assistant_write_needs_a_team",
-                ))?;
-                if auth::authorize(state.store(), user, &action_team, Role::Operator).is_err() {
-                    return Err(RunError::Key(
-                        StatusCode::FORBIDDEN,
-                        "assistant_write_is_forbidden",
-                    ));
-                }
-                let Some(name) =
-                    action_target(state, credential, &call.name, &call.arguments, &action_team)
-                        .await
-                else {
-                    return Err(RunError::Key(
-                        StatusCode::BAD_REQUEST,
-                        "assistant_target_not_found",
-                    ));
-                };
-                let id = store_pending(user, &action_team, &call.name, &call.arguments, &name);
-                let arguments = pending_arguments(&call.arguments, &action_team, secrets);
-                let team_name = state
-                    .store()
-                    .team_by_id(&action_team)
-                    .ok()
-                    .flatten()
-                    .map(|team| team.name)
-                    .unwrap_or_else(|| action_team.clone());
-                tracing::info!(
-                    user = %user.username,
-                    tool = %call.name,
-                    target = %name,
-                    "assistant write needs confirmation"
-                );
-                return Ok(ToolOutcome {
-                    answer: reply.content,
-                    pending: Some(PendingActionResponse {
-                        id,
-                        tool: call.name,
-                        target: name,
-                        team: team_name,
-                        arguments,
-                    }),
-                });
+                return write_outcome(
+                    state,
+                    user,
+                    credential,
+                    team,
+                    &call,
+                    &reply.content,
+                    secrets,
+                )
+                .await;
             }
             let result = read_tool(
                 state,
@@ -407,10 +368,70 @@ pub(super) async fn run_tools(
     ))
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "assistant handler; split in a follow-up (#885)"
-)]
+fn ensure_single_write(calls: &[ToolCall]) -> Result<(), RunError> {
+    if calls.iter().filter(|call| is_write(&call.name)).count() > 1 {
+        return Err(RunError::Key(
+            StatusCode::BAD_REQUEST,
+            "assistant_action_is_ambiguous",
+        ));
+    }
+    Ok(())
+}
+
+async fn write_outcome(
+    state: &Shared,
+    user: &AuthUser,
+    credential: &Credential,
+    team: Option<&str>,
+    call: &ToolCall,
+    answer: &str,
+    secrets: &SecretSet,
+) -> Result<ToolOutcome, RunError> {
+    let action_team = tool_team(&call.arguments, team).ok_or(RunError::Key(
+        StatusCode::BAD_REQUEST,
+        "assistant_write_needs_a_team",
+    ))?;
+    if auth::authorize(state.store(), user, &action_team, Role::Operator).is_err() {
+        return Err(RunError::Key(
+            StatusCode::FORBIDDEN,
+            "assistant_write_is_forbidden",
+        ));
+    }
+    let Some(name) =
+        action_target(state, credential, &call.name, &call.arguments, &action_team).await
+    else {
+        return Err(RunError::Key(
+            StatusCode::BAD_REQUEST,
+            "assistant_target_not_found",
+        ));
+    };
+    let id = store_pending(user, &action_team, &call.name, &call.arguments, &name);
+    let arguments = pending_arguments(&call.arguments, &action_team, secrets);
+    let team_name = state
+        .store()
+        .team_by_id(&action_team)
+        .ok()
+        .flatten()
+        .map(|team| team.name)
+        .unwrap_or_else(|| action_team.clone());
+    tracing::info!(
+        user = %user.username,
+        tool = %call.name,
+        target = %name,
+        "assistant write needs confirmation"
+    );
+    Ok(ToolOutcome {
+        answer: answer.to_string(),
+        pending: Some(PendingActionResponse {
+            id,
+            tool: call.name.clone(),
+            target: name,
+            team: team_name,
+            arguments,
+        }),
+    })
+}
+
 async fn read_tool(
     state: &Shared,
     credential: &Credential,
@@ -421,113 +442,21 @@ async fn read_tool(
 ) -> Result<String, &'static str> {
     let call_team = tool_team(arguments, team);
     let id = arguments.get("id").and_then(Value::as_str).unwrap_or("");
-    let result = match name {
-        "whoami" => {
-            api_json(
-                state,
-                credential,
-                Method::GET,
-                "/api/me",
-                call_team.as_deref(),
-            )
-            .await
-        }
-        "version" => {
-            api_json(
-                state,
-                credential,
-                Method::GET,
-                "/api/version",
-                call_team.as_deref(),
-            )
-            .await
-        }
-        "list_projects" => {
-            api_json(
-                state,
-                credential,
-                Method::GET,
-                "/api/projects",
-                call_team.as_deref(),
-            )
-            .await
-        }
-        "list_inventories" => {
-            api_json(
-                state,
-                credential,
-                Method::GET,
-                "/api/inventories",
-                call_team.as_deref(),
-            )
-            .await
-        }
-        "list_credentials" => {
-            api_json(
-                state,
-                credential,
-                Method::GET,
-                "/api/credentials",
-                call_team.as_deref(),
-            )
-            .await
-        }
-        "list_templates" => {
-            api_json(
-                state,
-                credential,
-                Method::GET,
-                "/api/templates",
-                call_team.as_deref(),
-            )
-            .await
-        }
-        "list_workflows" => {
-            api_json(
-                state,
-                credential,
-                Method::GET,
-                "/api/workflows",
-                call_team.as_deref(),
-            )
-            .await
-        }
-        "list_schedules" => {
-            api_json(
-                state,
-                credential,
-                Method::GET,
-                "/api/schedules",
-                call_team.as_deref(),
-            )
-            .await
-        }
-        "list_jobs" => {
-            let path = jobs_path(arguments);
-            api_json(state, credential, Method::GET, &path, call_team.as_deref()).await
-        }
-        "get_job" => {
-            let path = format!("/api/jobs/{}", encode_segment(id));
-            api_json(state, credential, Method::GET, &path, call_team.as_deref()).await
-        }
-        "job_output" => {
-            let path = format!("/api/jobs/{}/output", encode_segment(id));
-            api_text(
-                state,
-                credential,
-                Method::GET,
-                &path,
-                call_team.as_deref(),
-                None,
-            )
-            .await
-            .map(Value::String)
-        }
-        "get_workflow_job" => {
-            let path = format!("/api/workflow-jobs/{}", encode_segment(id));
-            api_json(state, credential, Method::GET, &path, call_team.as_deref()).await
-        }
-        _ => return Err("assistant_tool_is_unknown"),
+    let result = if name == "job_output" {
+        let path = format!("/api/jobs/{}/output", encode_segment(id));
+        api_text(
+            state,
+            credential,
+            Method::GET,
+            &path,
+            call_team.as_deref(),
+            None,
+        )
+        .await
+        .map(Value::String)
+    } else {
+        let path = read_path(name, id, arguments).ok_or("assistant_tool_is_unknown")?;
+        api_json(state, credential, Method::GET, &path, call_team.as_deref()).await
     };
     result
         .map(|value| {
@@ -538,6 +467,24 @@ async fn read_tool(
             truncate_chars(&text, MAX_TOOL_RESULT_CHARS)
         })
         .map_err(|_| "assistant_tool_failed")
+}
+
+fn read_path(name: &str, id: &str, arguments: &Value) -> Option<String> {
+    let path = match name {
+        "whoami" => "/api/me".to_string(),
+        "version" => "/api/version".to_string(),
+        "list_projects" => "/api/projects".to_string(),
+        "list_inventories" => "/api/inventories".to_string(),
+        "list_credentials" => "/api/credentials".to_string(),
+        "list_templates" => "/api/templates".to_string(),
+        "list_workflows" => "/api/workflows".to_string(),
+        "list_schedules" => "/api/schedules".to_string(),
+        "list_jobs" => jobs_path(arguments),
+        "get_job" => format!("/api/jobs/{}", encode_segment(id)),
+        "get_workflow_job" => format!("/api/workflow-jobs/{}", encode_segment(id)),
+        _ => return None,
+    };
+    Some(path)
 }
 
 fn jobs_path(arguments: &Value) -> String {
@@ -608,10 +555,6 @@ pub(super) fn is_context_kind(kind: &str) -> bool {
 /// Loads the page the user is looking at through the caller's own API session
 /// and team. The reference carries only a type and an id; every word of the
 /// resulting block comes from the API after redaction.
-#[allow(
-    clippy::too_many_lines,
-    reason = "assistant handler; split in a follow-up (#885)"
-)]
 pub(super) async fn chat_context(
     state: &Shared,
     credential: &Credential,
@@ -625,64 +568,56 @@ pub(super) async fn chat_context(
         .as_deref()
         .map(str::trim)
         .filter(|value| !value.is_empty());
-    let path = match (kind.as_str(), id) {
-        ("job", Some(id)) => {
-            return job_context(state, credential, id, team, secrets)
-                .await
-                .map(|body| context_block("job", &body));
+    match (kind.as_str(), id) {
+        ("job", Some(id)) => job_context(state, credential, id, team, secrets)
+            .await
+            .map(|body| context_block("job", &body)),
+        ("template", Some(id)) => template_context(state, credential, id, team, secrets).await,
+        (_, Some(id)) if is_context_kind(&kind) => {
+            single_context(state, credential, &kind, id, team, secrets).await
         }
-        ("workflow", Some(id)) => format!("/api/workflows/{}", encode_segment(id)),
-        ("run", Some(id)) => format!("/api/workflow-jobs/{}", encode_segment(id)),
-        ("inventory", Some(id)) => format!("/api/inventories/{}", encode_segment(id)),
-        ("project", Some(id)) => format!("/api/projects/{}", encode_segment(id)),
-        ("environment", Some(id)) => format!("/api/environments/{}", encode_segment(id)),
-        ("host", Some(id)) => {
-            let (inventory, name) = id.split_once('/').ok_or(())?;
+        (known, None) => list_context(state, credential, known, team, secrets).await,
+        (_, Some(_)) => Err(()),
+    }
+}
+
+fn context_path(kind: &str, id: &str) -> Option<String> {
+    let path = match kind {
+        "workflow" => format!("/api/workflows/{}", encode_segment(id)),
+        "run" => format!("/api/workflow-jobs/{}", encode_segment(id)),
+        "inventory" => format!("/api/inventories/{}", encode_segment(id)),
+        "project" => format!("/api/projects/{}", encode_segment(id)),
+        "environment" => format!("/api/environments/{}", encode_segment(id)),
+        "host" => {
+            let (inventory, name) = id.split_once('/')?;
             format!(
                 "/api/inventories/{}/hosts/{}",
                 encode_segment(inventory),
                 encode_segment(name)
             )
         }
-        ("group", Some(id)) => {
-            let (inventory, name) = id.split_once('/').ok_or(())?;
+        "group" => {
+            let (inventory, name) = id.split_once('/')?;
             format!(
                 "/api/inventories/{}/groups/{}",
                 encode_segment(inventory),
                 encode_segment(name)
             )
         }
-        ("template", Some(id)) => {
-            return template_context(state, credential, id, team, secrets).await;
-        }
-        (_, Some(_)) => return Err(()),
-        (known, None) if is_context_kind(known) => {
-            let path = match known {
-                "job" => "/api/jobs",
-                "workflow" => "/api/workflows",
-                "run" => "/api/workflow-jobs",
-                "template" => "/api/templates",
-                "inventory" => "/api/inventories",
-                "project" => "/api/projects",
-                "environment" => "/api/environments",
-                _ => return Err(()),
-            };
-            let value = api_json(state, credential, Method::GET, path, team)
-                .await
-                .map_err(|_| ())?;
-            let body = truncate_chars(
-                &redact_value(&value, secrets).to_string(),
-                MAX_CONTEXT_LIST_CHARS,
-            );
-            return Ok(context_block(
-                known,
-                &format!(
-                    "The user is viewing the {known} list. The list from the API (already redacted):\n{body}"
-                ),
-            ));
-        }
-        (_, None) => return Err(()),
+        _ => return None,
     };
+    Some(path)
+}
+
+async fn single_context(
+    state: &Shared,
+    credential: &Credential,
+    kind: &str,
+    id: &str,
+    team: Option<&str>,
+    secrets: &SecretSet,
+) -> Result<String, ()> {
+    let path = context_path(kind, id).ok_or(())?;
     let value = api_json(state, credential, Method::GET, &path, team)
         .await
         .map_err(|_| ())?;
@@ -691,8 +626,40 @@ pub(super) async fn chat_context(
         MAX_CONTEXT_CHARS,
     );
     Ok(context_block(
-        &kind,
+        kind,
         &format!("This {kind} came from the API (already redacted):\n{body}"),
+    ))
+}
+
+async fn list_context(
+    state: &Shared,
+    credential: &Credential,
+    kind: &str,
+    team: Option<&str>,
+    secrets: &SecretSet,
+) -> Result<String, ()> {
+    let path = match kind {
+        "job" => "/api/jobs",
+        "workflow" => "/api/workflows",
+        "run" => "/api/workflow-jobs",
+        "template" => "/api/templates",
+        "inventory" => "/api/inventories",
+        "project" => "/api/projects",
+        "environment" => "/api/environments",
+        _ => return Err(()),
+    };
+    let value = api_json(state, credential, Method::GET, path, team)
+        .await
+        .map_err(|_| ())?;
+    let body = truncate_chars(
+        &redact_value(&value, secrets).to_string(),
+        MAX_CONTEXT_LIST_CHARS,
+    );
+    Ok(context_block(
+        kind,
+        &format!(
+            "The user is viewing the {kind} list. The list from the API (already redacted):\n{body}"
+        ),
     ))
 }
 
@@ -1393,10 +1360,6 @@ fn encode_segment(value: &str) -> String {
     out
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "assistant handler; split in a follow-up (#885)"
-)]
 fn tool_specs() -> Value {
     let team = json!({"type": "object", "properties": {"team_id": {"type": "string"}}});
     let id = json!({
@@ -1425,89 +1388,105 @@ fn tool_specs() -> Value {
             "team_id": {"type": "string"}
         }
     });
-    let tool = |name: &str, description: &str, parameters: Value| {
-        json!({"type": "function", "function": {
-            "name": name,
-            "description": description,
-            "parameters": parameters,
-        }})
-    };
-    json!([
-        tool("whoami", "Return the signed-in account.", team.clone()),
-        tool("version", "Return the server version.", team.clone()),
-        tool(
+    let mut specs = read_tool_specs(&team, &id, &jobs);
+    specs.extend(write_tool_specs(&id, &launch));
+    Value::Array(specs)
+}
+
+fn read_tool_specs(team: &Value, id: &Value, jobs: &Value) -> Vec<Value> {
+    vec![
+        tool_spec("whoami", "Return the signed-in account.", team.clone()),
+        tool_spec("version", "Return the server version.", team.clone()),
+        tool_spec(
             "list_projects",
             "List the projects of the selected team.",
-            team.clone()
+            team.clone(),
         ),
-        tool(
+        tool_spec(
             "list_inventories",
             "List the inventories of the selected team.",
-            team.clone()
+            team.clone(),
         ),
-        tool(
+        tool_spec(
             "list_credentials",
             "List credentials. Secrets stay hidden by the API.",
-            team.clone()
+            team.clone(),
         ),
-        tool(
+        tool_spec(
             "list_templates",
             "List the templates of the selected team.",
-            team.clone()
+            team.clone(),
         ),
-        tool(
+        tool_spec(
             "list_workflows",
             "List the workflows of the selected team.",
-            team.clone()
+            team.clone(),
         ),
-        tool(
+        tool_spec(
             "list_schedules",
             "List the schedules of the selected team.",
-            team.clone()
+            team.clone(),
         ),
-        tool("list_jobs", "List jobs with optional filters.", jobs),
-        tool("get_job", "Return one job by id.", id.clone()),
-        tool(
+        tool_spec(
+            "list_jobs",
+            "List jobs with optional filters.",
+            jobs.clone(),
+        ),
+        tool_spec("get_job", "Return one job by id.", id.clone()),
+        tool_spec(
             "job_output",
             "Return the redacted output of one job.",
-            id.clone()
+            id.clone(),
         ),
-        tool(
+        tool_spec(
             "get_workflow_job",
             "Return one workflow job by id.",
-            id.clone()
+            id.clone(),
         ),
-        tool(
+    ]
+}
+
+fn write_tool_specs(id: &Value, launch: &Value) -> Vec<Value> {
+    vec![
+        tool_spec(
             "launch_template",
             "Ask to launch a template. The user confirms first.",
-            launch.clone()
+            launch.clone(),
         ),
-        tool(
+        tool_spec(
             "launch_workflow",
             "Ask to launch a workflow. The user confirms first.",
-            launch
+            launch.clone(),
         ),
-        tool(
+        tool_spec(
             "cancel_job",
             "Ask to cancel a job. The user confirms first.",
-            id.clone()
+            id.clone(),
         ),
-        tool(
+        tool_spec(
             "relaunch_job",
             "Ask to relaunch a job. The user confirms first.",
-            id.clone()
+            id.clone(),
         ),
-        tool(
+        tool_spec(
             "sync_project",
             "Ask to sync a project. The user confirms first.",
-            id.clone()
+            id.clone(),
         ),
-        tool(
+        tool_spec(
             "sync_inventory",
             "Ask to sync an inventory. The user confirms first.",
-            id
+            id.clone(),
         ),
-    ])
+    ]
+}
+
+fn tool_spec(name: &str, description: &str, parameters: Value) -> Value {
+    json!({"type": "function", "function": {
+        "name": name,
+        "description": description,
+        "parameters": parameters,
+    }})
 }
 
 fn env_string(key: &str) -> String {
