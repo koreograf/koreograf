@@ -42,7 +42,7 @@ FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad
 # Renovate updates DOCKER_VERSION and TINI_VERSION but not the checksums.
 # Copy DOCKER_SHA256_* and TINI_SHA256_* from the release download. A stale
 # checksum fails the build.
-ARG DOCKER_VERSION=29.9.3
+ARG DOCKER_VERSION=29.10.1
 ARG DOCKER_SHA256_AMD64=3fb5d1f13014c18cc54945bc177c58a9056a482dada031e17d12cf2e6922c973
 ARG DOCKER_SHA256_ARM64=1b27fd739378ef938401e81ce5afb73b7ad7432d4f598814a9ff5f826bb464d2
 ARG TINI_VERSION=0.19.0
