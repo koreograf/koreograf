@@ -49,5 +49,30 @@ test("a member role select names the member it belongs to", async () => {
   const html = roleSelect({ username: "bob", display_name: "Bob", role: "viewer" });
   assert.match(html, /aria-label="Rolle von Bob"/);
   assert.match(html, /data-member-role="bob"/);
+  assert.match(html, /data-member-name="Bob"/);
   assert.match(html, /data-current="viewer"/);
+});
+
+test("a self removal prompt warns about losing access", async () => {
+  const i18n = await import(pathToFileURL(join(__dirname, "..", "js", "core", "i18n.js")).href);
+  const state = await import(pathToFileURL(join(__dirname, "..", "js", "core", "state.js")).href);
+  i18n.setCatalog("de", {
+    remove: "Entfernen",
+    remove_member: "Mitglied entfernen",
+    remove_member_body: "{name} aus dem Team entfernen?",
+    remove_member_self: "{name} aus dem Team entfernen? Das ist deine eigene Mitgliedschaft.",
+  });
+  state.setMe({ id: "self-1" });
+  try {
+    const { memberRemoval } = await load();
+    const other = memberRemoval({ user_id: "member-1", display_name: "Bob" });
+    const self = memberRemoval({ user_id: "self-1", display_name: "Ada" });
+    assert.equal(other.title, "Mitglied entfernen");
+    assert.equal(other.body, "Bob aus dem Team entfernen?");
+    assert.equal(other.confirmLabel, "Entfernen");
+    assert.match(self.body, /eigene Mitgliedschaft/);
+  } finally {
+    state.setMe(null);
+    i18n.setCatalog("de");
+  }
 });

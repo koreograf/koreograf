@@ -4,12 +4,16 @@
   "ldap_group_group": "LDAP group: {group}",
   "ldap_or_ad_group": "LDAP or AD group",
   "member": "+ Member",
+  "member_role_changed": "Role of {name} is now {role}.",
   "members": "Members",
   "move_organization": "Move organization",
   "new_organization_named_after_the_team": "New organization named after the team",
   "new_team_2": "New team",
   "no_team_selected": "No team selected.",
   "organization_name_2": "Organization: {name}",
+  "remove_member": "Remove member",
+  "remove_member_body": "Remove {name} from the team?",
+  "remove_member_self": "Remove {name} from the team? This is your own membership, so you lose access to this team.",
   "save_team": "Save team",
   "team_2": "+ Team"
 }
