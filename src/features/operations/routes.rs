@@ -24,6 +24,8 @@ use crate::error::{ApiError, ApiJson, AppResult};
 use crate::features::activity;
 use crate::features::identity as auth;
 use crate::features::identity::{AuthUser, Role};
+use crate::features::jobs::store::{DashboardActivity, GlanceHosts, GlanceJobs};
+use crate::features::workflows::store::GlanceWorkflowRuns;
 use crate::http::{gate, team_header};
 use crate::preflight;
 use crate::runner;
@@ -756,25 +758,13 @@ fn glance_job(job: db::Job) -> GlanceJob {
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "operations handler; split in a follow-up (#885)"
-)]
 fn overview_glance(state: &Shared, team: &str) -> AppResult<(OverviewGlance, OverviewCounts)> {
     let cutoff = days_before(HOST_STALE_AFTER_DAYS);
     let failed_cutoff = utc_before(SignedDuration::from_hours(WORKFLOW_FAILED_WINDOW_HOURS));
     let job_cutoff = utc_before(SignedDuration::from_hours(JOB_ATTENTION_WINDOW_HOURS));
-    let crate::features::jobs::store::GlanceJobs {
-        running,
-        pending,
-        global_running,
-        oldest_pending_at,
-        failed_24h,
-        successful_24h,
-        finished_24h,
-        items: busy_jobs,
-        failed_items,
-    } = state.store().glance_jobs(team, &job_cutoff, 8)?;
+    let jobs = state.store().glance_jobs(team, &job_cutoff, 8)?;
+    let running = jobs.running;
+    let global_running = jobs.global_running;
     let hosts = state.store().glance_hosts(team, &cutoff, 8)?;
     let schedules = state.store().list_team_schedules(team)?;
     let projects = state.store().list_projects(team)?;
@@ -788,13 +778,59 @@ fn overview_glance(state: &Shared, team: &str) -> AppResult<(OverviewGlance, Ove
     let workflows = state
         .store()
         .glance_workflow_runs(team, &failed_cutoff, 10)?;
+    let (global_limit, team_limit) = concurrency_limits(state);
+    let recent_templates = overview_recent_templates(state, team, &templates)?;
+    Ok((
+        OverviewGlance {
+            jobs: glance_job_summary(jobs),
+            concurrency: glance_concurrency(running, global_running, global_limit, team_limit),
+            schedules: glance_schedules(&schedules),
+            hosts: glance_hosts(hosts),
+            syncs: glance_syncs(projects, inventories),
+            workflows: glance_workflows(&workflows),
+            recent_templates,
+        },
+        counts,
+    ))
+}
 
-    let global_limit = crate::config::effective_max_concurrent_jobs(state.cfg.max_concurrent_jobs);
-    let team_limit = crate::config::effective_max_concurrent_jobs_per_team(
+fn concurrency_limits(state: &Shared) -> (usize, usize) {
+    let global = crate::config::effective_max_concurrent_jobs(state.cfg.max_concurrent_jobs);
+    let team = crate::config::effective_max_concurrent_jobs_per_team(
         state.cfg.max_concurrent_jobs_per_team,
     )
-    .min(global_limit);
+    .min(global);
+    (global, team)
+}
 
+fn glance_job_summary(jobs: GlanceJobs) -> GlanceJobSummary {
+    GlanceJobSummary {
+        running: rows(jobs.running),
+        pending: rows(jobs.pending),
+        oldest_pending_at: jobs.oldest_pending_at,
+        failed_24h: rows(jobs.failed_24h),
+        successful_24h: rows(jobs.successful_24h),
+        finished_24h: rows(jobs.finished_24h),
+        items: jobs.items.into_iter().map(glance_job).collect(),
+        failed_items: jobs.failed_items.into_iter().map(glance_job).collect(),
+    }
+}
+
+fn glance_concurrency(
+    running: i64,
+    global_running: i64,
+    global_limit: usize,
+    team_limit: usize,
+) -> GlanceConcurrency {
+    GlanceConcurrency {
+        team_running: rows(running),
+        team_limit: rows(i64::try_from(team_limit).unwrap_or(i64::MAX)),
+        global_running: rows(global_running),
+        global_limit: rows(i64::try_from(global_limit).unwrap_or(i64::MAX)),
+    }
+}
+
+fn glance_schedules(schedules: &[(db::Schedule, String)]) -> GlanceScheduleSummary {
     let mut missed: Vec<&(db::Schedule, String)> = schedules
         .iter()
         .filter(|(item, _)| item.missed_at.is_some())
@@ -809,12 +845,12 @@ fn overview_glance(state: &Shared, team: &str) -> AppResult<(OverviewGlance, Ove
         .first()
         .and_then(|(item, _)| item.next_run_at.clone());
     let missed_count = rows(i64::try_from(missed.len()).unwrap_or(i64::MAX));
-    let mut schedule_items: Vec<GlanceSchedule> = Vec::new();
+    let mut items: Vec<GlanceSchedule> = Vec::new();
     for (item, target_name) in missed.iter().take(5).chain(upcoming.iter().take(5)) {
-        if schedule_items.len() >= 8 || schedule_items.iter().any(|entry| entry.id == item.id) {
+        if items.len() >= 8 || items.iter().any(|entry| entry.id == item.id) {
             continue;
         }
-        schedule_items.push(GlanceSchedule {
+        items.push(GlanceSchedule {
             id: item.id.clone(),
             name: item.name.clone(),
             target_name: target_name.clone(),
@@ -822,8 +858,34 @@ fn overview_glance(state: &Shared, team: &str) -> AppResult<(OverviewGlance, Ove
             missed_at: item.missed_at.clone(),
         });
     }
+    GlanceScheduleSummary {
+        next_run_at,
+        missed_count,
+        items,
+    }
+}
 
-    let project_items = projects
+fn glance_hosts(hosts: GlanceHosts) -> GlanceHostSummary {
+    GlanceHostSummary {
+        failed: rows(hosts.failed),
+        stale: rows(hosts.stale),
+        stale_after_days: rows(HOST_STALE_AFTER_DAYS),
+        items: hosts
+            .items
+            .into_iter()
+            .map(|host| GlanceHost {
+                inventory_id: host.inventory_id,
+                inventory_name: host.inventory_name,
+                host: host.host,
+                result: host.result,
+                ts: host.ts,
+            })
+            .collect(),
+    }
+}
+
+fn glance_syncs(projects: Vec<db::Project>, inventories: Vec<db::Inventory>) -> GlanceSyncSummary {
+    let projects = projects
         .into_iter()
         .filter(|item| item.last_sync_status == "failed")
         .map(|item| GlanceSync {
@@ -833,7 +895,7 @@ fn overview_glance(state: &Shared, team: &str) -> AppResult<(OverviewGlance, Ove
             last_sync_at: item.last_sync_at,
         })
         .collect();
-    let inventory_items = inventories
+    let inventories = inventories
         .into_iter()
         .filter(|item| item.last_sync_status == "failed")
         .map(|item| GlanceSync {
@@ -843,75 +905,30 @@ fn overview_glance(state: &Shared, team: &str) -> AppResult<(OverviewGlance, Ove
             last_sync_at: item.last_sync_at,
         })
         .collect();
+    GlanceSyncSummary {
+        projects,
+        inventories,
+    }
+}
 
-    let recent_templates = overview_recent_templates(state, team, &templates)?;
-
-    let workflow_items = workflows
-        .items
-        .iter()
-        .map(|run| GlanceWorkflowRun {
-            id: run.id.clone(),
-            workflow_id: run.workflow_id.clone(),
-            name: run.name.clone(),
-            status: run.status.clone(),
-            created_at: run.created_at.clone(),
-            finished_at: run.finished_at.clone(),
-        })
-        .collect();
-
-    Ok((
-        OverviewGlance {
-            jobs: GlanceJobSummary {
-                running: rows(running),
-                pending: rows(pending),
-                oldest_pending_at,
-                failed_24h: rows(failed_24h),
-                successful_24h: rows(successful_24h),
-                finished_24h: rows(finished_24h),
-                items: busy_jobs.into_iter().map(glance_job).collect(),
-                failed_items: failed_items.into_iter().map(glance_job).collect(),
-            },
-            concurrency: GlanceConcurrency {
-                team_running: rows(running),
-                team_limit: rows(i64::try_from(team_limit).unwrap_or(i64::MAX)),
-                global_running: rows(global_running),
-                global_limit: rows(i64::try_from(global_limit).unwrap_or(i64::MAX)),
-            },
-            schedules: GlanceScheduleSummary {
-                next_run_at,
-                missed_count,
-                items: schedule_items,
-            },
-            hosts: GlanceHostSummary {
-                failed: rows(hosts.failed),
-                stale: rows(hosts.stale),
-                stale_after_days: rows(HOST_STALE_AFTER_DAYS),
-                items: hosts
-                    .items
-                    .into_iter()
-                    .map(|host| GlanceHost {
-                        inventory_id: host.inventory_id,
-                        inventory_name: host.inventory_name,
-                        host: host.host,
-                        result: host.result,
-                        ts: host.ts,
-                    })
-                    .collect(),
-            },
-            syncs: GlanceSyncSummary {
-                projects: project_items,
-                inventories: inventory_items,
-            },
-            workflows: GlanceWorkflowSummary {
-                running: rows(workflows.running),
-                failed: rows(workflows.failed),
-                failed_window_hours: rows(WORKFLOW_FAILED_WINDOW_HOURS),
-                items: workflow_items,
-            },
-            recent_templates,
-        },
-        counts,
-    ))
+fn glance_workflows(workflows: &GlanceWorkflowRuns) -> GlanceWorkflowSummary {
+    GlanceWorkflowSummary {
+        running: rows(workflows.running),
+        failed: rows(workflows.failed),
+        failed_window_hours: rows(WORKFLOW_FAILED_WINDOW_HOURS),
+        items: workflows
+            .items
+            .iter()
+            .map(|run| GlanceWorkflowRun {
+                id: run.id.clone(),
+                workflow_id: run.workflow_id.clone(),
+                name: run.name.clone(),
+                status: run.status.clone(),
+                created_at: run.created_at.clone(),
+                finished_at: run.finished_at.clone(),
+            })
+            .collect(),
+    }
 }
 
 #[derive(Clone, Default)]
@@ -977,10 +994,6 @@ fn average(total: u64, count: u64) -> u64 {
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "operations handler; split in a follow-up (#885)"
-)]
 pub async fn dashboard(
     State(state): State<Shared>,
     headers: HeaderMap,
@@ -1012,6 +1025,61 @@ pub async fn dashboard(
         .store()
         .dashboard_activity(&team, &from, &to, &stamps)?;
     let cache = cacheinfo::team_cache(&state.cfg.data_dir, &team);
+    let (buckets, totals, by_template) = summarize_activity(activity, bucket_count);
+    let series = dashboard_series(&buckets, first, today, hourly);
+    Ok(Json(DashboardResponse {
+        range_days: days,
+        timezone: timezone.iana_name().unwrap_or("UTC").to_string(),
+        from,
+        to,
+        series,
+        totals,
+        by_template,
+        cache: DashboardCacheResponse {
+            collections: cache.collections.len(),
+            roles: cache.roles.len(),
+            tofu_bytes: cache.tofu_bytes,
+        },
+    }))
+}
+
+fn bucket_mut(buckets: &mut [DashboardDay], bucket: i64) -> Option<&mut DashboardDay> {
+    usize::try_from(bucket)
+        .ok()
+        .and_then(|index| buckets.get_mut(index))
+}
+
+fn apply_status(
+    day: &mut DashboardDay,
+    totals: &mut DashboardTotalsResponse,
+    status: &str,
+    runs: u64,
+) {
+    match status {
+        "successful" => {
+            day.successful += runs;
+            totals.successful += runs;
+        }
+        "failed" => {
+            day.failed += runs;
+            totals.failed += runs;
+        }
+        "canceled" => {
+            day.canceled += runs;
+            totals.canceled += runs;
+        }
+        _ => {}
+    }
+}
+
+fn summarize_activity(
+    activity: DashboardActivity,
+    bucket_count: usize,
+) -> (
+    Vec<DashboardDay>,
+    DashboardTotalsResponse,
+    Vec<DashboardTemplateResponse>,
+) {
     let mut buckets = vec![DashboardDay::default(); bucket_count];
     let mut totals = DashboardTotalsResponse {
         started: 0,
@@ -1025,10 +1093,7 @@ pub async fn dashboard(
     let mut duration_sum = 0_u64;
     let mut duration_count = 0_u64;
     for item in activity.started {
-        let Some(day) = usize::try_from(item.bucket)
-            .ok()
-            .and_then(|index| buckets.get_mut(index))
-        else {
+        let Some(day) = bucket_mut(&mut buckets, item.bucket) else {
             continue;
         };
         let count = rows(item.jobs);
@@ -1036,28 +1101,11 @@ pub async fn dashboard(
         totals.started += count;
     }
     for item in activity.finished {
-        let Some(day) = usize::try_from(item.bucket)
-            .ok()
-            .and_then(|index| buckets.get_mut(index))
-        else {
+        let Some(day) = bucket_mut(&mut buckets, item.bucket) else {
             continue;
         };
         let runs = rows(item.runs);
-        match item.status.as_str() {
-            "successful" => {
-                day.successful += runs;
-                totals.successful += runs;
-            }
-            "failed" => {
-                day.failed += runs;
-                totals.failed += runs;
-            }
-            "canceled" => {
-                day.canceled += runs;
-                totals.canceled += runs;
-            }
-            _ => {}
-        }
+        apply_status(day, &mut totals, &item.status, runs);
         totals.finished += runs;
         duration_sum += rows(item.seconds);
         duration_count += rows(item.timed);
@@ -1072,6 +1120,12 @@ pub async fn dashboard(
         }
     }
     totals.mean_duration = average(duration_sum, duration_count);
+    (buckets, totals, template_ranking(templates))
+}
+
+fn template_ranking(
+    templates: HashMap<String, DashboardTemplate>,
+) -> Vec<DashboardTemplateResponse> {
     let mut by_template: Vec<DashboardTemplateResponse> = templates
         .into_iter()
         .map(|(name, entry)| DashboardTemplateResponse {
@@ -1087,7 +1141,16 @@ pub async fn dashboard(
             .then(b.runs.cmp(&a.runs))
             .then(a.name.cmp(&b.name))
     });
-    let series = buckets
+    by_template
+}
+
+fn dashboard_series(
+    buckets: &[DashboardDay],
+    first: Date,
+    today: Date,
+    hourly: bool,
+) -> Vec<DashboardSeriesResponse> {
+    buckets
         .iter()
         .enumerate()
         .map(|(offset, day)| DashboardSeriesResponse {
@@ -1104,21 +1167,7 @@ pub async fn dashboard(
             failed: day.failed,
             canceled: day.canceled,
         })
-        .collect();
-    Ok(Json(DashboardResponse {
-        range_days: days,
-        timezone: timezone.iana_name().unwrap_or("UTC").to_string(),
-        from,
-        to,
-        series,
-        totals,
-        by_template,
-        cache: DashboardCacheResponse {
-            collections: cache.collections.len(),
-            roles: cache.roles.len(),
-            tofu_bytes: cache.tofu_bytes,
-        },
-    }))
+        .collect()
 }
 
 pub async fn cache(
@@ -1431,10 +1480,6 @@ pub async fn database_check(
     }))
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "operations handler; split in a follow-up (#885)"
-)]
 pub async fn database_migrate(
     State(state): State<Shared>,
     user: AuthUser,
@@ -1444,50 +1489,7 @@ pub async fn database_migrate(
     if state.engine() != "sqlite" {
         return Err(ApiError::bad("database_already_on_postgresql"));
     }
-    let target = {
-        let mut runtime = migration_lock(&state)?;
-        if runtime.status.running || runtime.maintenance_since.is_some() {
-            return Err(ApiError::conflict_vars(
-                "database_migration_already_running",
-                [("field", "id")],
-            ));
-        }
-        let Some(pending) = runtime.pending.as_ref() else {
-            return Err(ApiError::bad("run_the_checks_again"));
-        };
-        if pending.id != body.id {
-            return Err(ApiError::bad("run_the_checks_again"));
-        }
-        {
-            let procs = state
-                .procs
-                .lock()
-                .map_err(|_| ApiError::Internal("job state is damaged".into()))?;
-            if !procs.is_empty() {
-                return Err(ApiError::conflict_vars(
-                    "finish_or_cancel_running_jobs",
-                    [("field", "id")],
-                ));
-            }
-        }
-        let target = match runtime.pending.take() {
-            Some(pending) => pending.config,
-            None => return Err(ApiError::bad("run_the_checks_again")),
-        };
-        let started_at = db::now();
-        let audit = super::service::audit_entry(&user.username, &target);
-        runtime.status = MigrationStatus {
-            running: true,
-            started_at: Some(started_at.clone()),
-            target_host: target.target(),
-            url: super::service::target_url(&target),
-            tables: MigrationStatus::empty_tables(),
-            audit: Some(audit.clone()),
-            ..MigrationStatus::default()
-        };
-        runtime.maintenance_since = Some(started_at);
-        target
-    };
+    let target = start_migration(&state, &user, &body.id)?;
     tracing::info!(
         audit = %super::service::audit_line(&super::service::audit_entry(&user.username, &target)),
         "database migration started"
@@ -1503,79 +1505,129 @@ pub async fn database_migrate(
     ))
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "operations handler; split in a follow-up (#885)"
-)]
+fn start_migration(state: &Shared, user: &AuthUser, id: &str) -> AppResult<crate::PostgresConfig> {
+    let mut runtime = migration_lock(state)?;
+    if runtime.status.running || runtime.maintenance_since.is_some() {
+        return Err(ApiError::conflict_vars(
+            "database_migration_already_running",
+            [("field", "id")],
+        ));
+    }
+    let Some(pending) = runtime.pending.as_ref() else {
+        return Err(ApiError::bad("run_the_checks_again"));
+    };
+    if pending.id != id {
+        return Err(ApiError::bad("run_the_checks_again"));
+    }
+    {
+        let procs = state
+            .procs
+            .lock()
+            .map_err(|_| ApiError::Internal("job state is damaged".into()))?;
+        if !procs.is_empty() {
+            return Err(ApiError::conflict_vars(
+                "finish_or_cancel_running_jobs",
+                [("field", "id")],
+            ));
+        }
+    }
+    let target = match runtime.pending.take() {
+        Some(pending) => pending.config,
+        None => return Err(ApiError::bad("run_the_checks_again")),
+    };
+    let started_at = db::now();
+    let audit = super::service::audit_entry(&user.username, &target);
+    runtime.status = MigrationStatus {
+        running: true,
+        started_at: Some(started_at.clone()),
+        target_host: target.target(),
+        url: super::service::target_url(&target),
+        tables: MigrationStatus::empty_tables(),
+        audit: Some(audit.clone()),
+        ..MigrationStatus::default()
+    };
+    runtime.maintenance_since = Some(started_at);
+    Ok(target)
+}
+
 async fn run_migration(state: Shared, target: crate::PostgresConfig, user: String) {
     let snapshot = state
         .cfg
         .data_dir
         .join(format!("migration-{}.db", Uuid::new_v4()));
-    let result = async {
-        state.store().export_sqlite(&snapshot)?;
-        super::service::check_source(&snapshot)
-            .map_err(|_| ApiError::bad("database_migration_failed"))?;
-        let client = crate::backend::connect_client(&target)
-            .await
-            .map_err(|_| ApiError::bad("database_migration_failed"))?;
-        super::service::precheck(&client)
-            .await
-            .map_err(|_| ApiError::bad("database_migration_failed"))?;
-        let progress_state = state.clone();
-        super::service::copy_source(&client, &snapshot, move |table, rows| {
-            if let Ok(mut runtime) = progress_state.migration.lock() {
-                if let Some(item) = runtime
-                    .status
-                    .tables
-                    .iter_mut()
-                    .find(|item| item.table == table)
-                {
-                    item.rows = rows;
-                    item.done = true;
-                }
-                runtime.status.rows += rows;
-            }
-        })
-        .await
-        .map_err(|_| ApiError::bad("database_migration_failed"))
-    }
-    .await;
+    let result = copy_database(&state, &target, &snapshot).await;
     remove_snapshot(&snapshot);
     let host = target.target();
     match result {
-        Ok(rows) => {
-            if let Ok(mut runtime) = state.migration.lock() {
-                runtime.status.running = false;
-                runtime.status.done = true;
-                runtime.status.failed = false;
-                runtime.status.rows = rows;
-                runtime.status.finished_at = Some(db::now());
-                runtime.status.error = None;
-            }
-            tracing::info!(
-                user = %user,
-                target = %host,
-                rows,
-                "database migration finished; restart with the new database URL"
-            );
-        }
-        Err(_) => {
-            if let Ok(mut runtime) = state.migration.lock() {
-                runtime.status.running = false;
-                runtime.status.done = false;
-                runtime.status.failed = true;
-                runtime.status.finished_at = Some(db::now());
-                runtime.status.error = Some("database_migration_failed");
-                runtime.maintenance_since = None;
-            }
-            tracing::error!(
-                user = %user,
-                target = %host,
-                "database migration failed; Koreograf stays on SQLite"
-            );
-        }
+        Ok(rows) => finish_migration(&state, &user, &host, rows),
+        Err(_) => fail_migration(&state, &user, &host),
     }
+}
+
+async fn copy_database(
+    state: &Shared,
+    target: &crate::PostgresConfig,
+    snapshot: &std::path::Path,
+) -> AppResult<i64> {
+    state.store().export_sqlite(snapshot)?;
+    super::service::check_source(snapshot)
+        .map_err(|_| ApiError::bad("database_migration_failed"))?;
+    let client = crate::backend::connect_client(target)
+        .await
+        .map_err(|_| ApiError::bad("database_migration_failed"))?;
+    super::service::precheck(&client)
+        .await
+        .map_err(|_| ApiError::bad("database_migration_failed"))?;
+    let progress_state = state.clone();
+    super::service::copy_source(&client, snapshot, move |table, rows| {
+        if let Ok(mut runtime) = progress_state.migration.lock() {
+            if let Some(item) = runtime
+                .status
+                .tables
+                .iter_mut()
+                .find(|item| item.table == table)
+            {
+                item.rows = rows;
+                item.done = true;
+            }
+            runtime.status.rows += rows;
+        }
+    })
+    .await
+    .map_err(|_| ApiError::bad("database_migration_failed"))
+}
+
+fn finish_migration(state: &Shared, user: &str, host: &str, rows: i64) {
+    if let Ok(mut runtime) = state.migration.lock() {
+        runtime.status.running = false;
+        runtime.status.done = true;
+        runtime.status.failed = false;
+        runtime.status.rows = rows;
+        runtime.status.finished_at = Some(db::now());
+        runtime.status.error = None;
+    }
+    tracing::info!(
+        user = %user,
+        target = %host,
+        rows,
+        "database migration finished; restart with the new database URL"
+    );
+}
+
+fn fail_migration(state: &Shared, user: &str, host: &str) {
+    if let Ok(mut runtime) = state.migration.lock() {
+        runtime.status.running = false;
+        runtime.status.done = false;
+        runtime.status.failed = true;
+        runtime.status.finished_at = Some(db::now());
+        runtime.status.error = Some("database_migration_failed");
+        runtime.maintenance_since = None;
+    }
+    tracing::error!(
+        user = %user,
+        target = %host,
+        "database migration failed; Koreograf stays on SQLite"
+    );
 }
 
 fn remove_snapshot(snapshot: &std::path::Path) {
