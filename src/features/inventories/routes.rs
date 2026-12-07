@@ -442,10 +442,6 @@ pub async fn preview_netbox(
     }))
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "inventory parser; split in a follow-up (#885)"
-)]
 pub async fn sync_inventory(
     State(state): State<Shared>,
     headers: HeaderMap,
@@ -463,47 +459,7 @@ pub async fn sync_inventory(
         let sources = db.list_inventory_sources(&id)?;
         (item.name, sources)
     };
-    let mut fresh = Vec::new();
-    for source in &sources {
-        let fetched = match source.kind.as_str() {
-            "project" => {
-                refresh_project(&state, &team, &source.source_json).map(|(body, vars_json)| {
-                    NetboxResult {
-                        body,
-                        vars_json,
-                        collisions: Vec::new(),
-                        dropped_vars: Vec::new(),
-                    }
-                })
-            }
-            "netbox" => {
-                refresh_netbox(&state, &source.credential_id, &team, &source.source_json).await
-            }
-            _ => continue,
-        };
-        match fetched {
-            Ok(fetched) => fresh.push((source.id.clone(), fetched)),
-            Err(err) => {
-                if let Err(write) = state.store().set_inventory_sync_failed(&id, &user.username) {
-                    tracing::warn!(inventory = %id, error = %write, "sync failure status");
-                }
-                activity::note(
-                    &state,
-                    &team,
-                    &user.username,
-                    "sync",
-                    "inventory",
-                    &id,
-                    &name,
-                    "failed",
-                );
-                return Err(err);
-            }
-        }
-    }
-    if fresh.is_empty() {
-        return Err(ApiError::bad("this_inventory_has_no_external_source"));
-    }
+    let fresh = sync_sources(&state, &team, &user, &id, &name, &sources).await?;
     let collisions: Vec<String> = fresh
         .iter()
         .flat_map(|(_, fetched)| fetched.collisions.clone())
@@ -1052,10 +1008,6 @@ pub async fn delete_source(
     Ok(Json(response))
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "inventory parser; split in a follow-up (#885)"
-)]
 pub async fn sync_source(
     State(state): State<Shared>,
     headers: HeaderMap,
@@ -1073,39 +1025,13 @@ pub async fn sync_source(
             .unwrap_or_default();
         (name, source)
     };
-    let fetched = match source.kind.as_str() {
-        "project" => {
-            refresh_project(&state, &team, &source.source_json).map(|(body, vars_json)| {
-                NetboxResult {
-                    body,
-                    vars_json,
-                    collisions: Vec::new(),
-                    dropped_vars: Vec::new(),
-                }
-            })
-        }
-        "netbox" => refresh_netbox(&state, &source.credential_id, &team, &source.source_json).await,
-        _ => return Err(ApiError::bad("this_inventory_has_no_external_source")),
-    };
-    let fetched = match fetched {
+    if !matches!(source.kind.as_str(), "project" | "netbox") {
+        return Err(ApiError::bad("this_inventory_has_no_external_source"));
+    }
+    let fetched = match fetch_inventory_source(&state, &team, &source).await {
         Ok(fetched) => fetched,
         Err(err) => {
-            if let Err(write) = state
-                .store()
-                .set_inventory_sync_failed(&inventory_id, &user.username)
-            {
-                tracing::warn!(inventory = %inventory_id, error = %write, "sync failure status");
-            }
-            activity::note(
-                &state,
-                &team,
-                &user.username,
-                "sync",
-                "inventory",
-                &inventory_id,
-                &name,
-                "failed",
-            );
+            note_sync_failed(&state, &team, &user, &inventory_id, &name);
             return Err(err);
         }
     };
@@ -1133,6 +1059,71 @@ pub async fn sync_source(
     response.collisions = Some(fetched.collisions);
     response.dropped_vars = Some(fetched.dropped_vars);
     Ok(Json(response))
+}
+
+async fn sync_sources(
+    state: &Shared,
+    team: &str,
+    user: &AuthUser,
+    id: &str,
+    name: &str,
+    sources: &[InventorySource],
+) -> AppResult<Vec<(String, NetboxResult)>> {
+    let mut fresh = Vec::new();
+    for source in sources {
+        if !matches!(source.kind.as_str(), "project" | "netbox") {
+            continue;
+        }
+        match fetch_inventory_source(state, team, source).await {
+            Ok(fetched) => fresh.push((source.id.clone(), fetched)),
+            Err(err) => {
+                note_sync_failed(state, team, user, id, name);
+                return Err(err);
+            }
+        }
+    }
+    if fresh.is_empty() {
+        return Err(ApiError::bad("this_inventory_has_no_external_source"));
+    }
+    Ok(fresh)
+}
+
+async fn fetch_inventory_source(
+    state: &Shared,
+    team: &str,
+    source: &InventorySource,
+) -> AppResult<NetboxResult> {
+    match source.kind.as_str() {
+        "project" => refresh_project(state, team, &source.source_json).map(|(body, vars_json)| {
+            NetboxResult {
+                body,
+                vars_json,
+                collisions: Vec::new(),
+                dropped_vars: Vec::new(),
+            }
+        }),
+        "netbox" => refresh_netbox(state, &source.credential_id, team, &source.source_json).await,
+        _ => Err(ApiError::bad("this_inventory_has_no_external_source")),
+    }
+}
+
+fn note_sync_failed(state: &Shared, team: &str, user: &AuthUser, inventory_id: &str, name: &str) {
+    if let Err(write) = state
+        .store()
+        .set_inventory_sync_failed(inventory_id, &user.username)
+    {
+        tracing::warn!(inventory = %inventory_id, error = %write, "sync failure status");
+    }
+    activity::note(
+        state,
+        team,
+        &user.username,
+        "sync",
+        "inventory",
+        inventory_id,
+        name,
+        "failed",
+    );
 }
 
 #[derive(Deserialize)]
@@ -1373,10 +1364,6 @@ fn owned_source(
     Ok(source)
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "inventory parser; split in a follow-up (#885)"
-)]
 async fn resolve_source(
     state: &Shared,
     team: &str,
@@ -1384,89 +1371,103 @@ async fn resolve_source(
     user: &AuthUser,
 ) -> AppResult<ResolvedSource> {
     match input.kind.as_str() {
-        "ini" => {
-            if input.body.trim().is_empty() {
-                return Err(ApiError::bad("the_manual_source_is_empty"));
-            }
-            check_static_ini(&input.body)?;
-            Ok(ResolvedSource {
-                name: source_label(&input.name, "manual")?,
-                kind: "ini".into(),
-                source_json: "{}".into(),
-                body: input.body.clone(),
-                credential_id: None,
-                vars_json: "[]".into(),
-            })
-        }
-        "project" => {
-            let path = input.path.trim();
-            runner::check_relative(path).map_err(ApiError::from)?;
-            if path.is_empty() {
-                return Err(ApiError::bad("path_is_missing"));
-            }
-            let project = visible_project(state, input.project_id.trim(), team)?;
-            let root = project_dir(state, &project)?;
-            let text = read_project_file(&root, path)?;
-            let found = classify_inventory(path, &text)
-                .ok_or_else(|| ApiError::bad("the_file_is_not_an_inventory"))?;
-            if found.format == "plugin" {
-                return Err(ApiError::bad("plugin_files_are_not_copied_as_text_add"));
-            }
-            let name = if input.name.trim().is_empty() {
-                let stem = file_stem(path);
-                if stem.trim().is_empty() {
-                    "project".into()
-                } else {
-                    stem
-                }
-            } else {
-                require_name(&input.name)?
-            };
-            let vars_json =
-                inventory::encode_inventory_vars(&inventory::read_inventory_vars(&root, path));
-            Ok(ResolvedSource {
-                name,
-                kind: "project".into(),
-                source_json: project_source_json(&project.id, path),
-                body: text,
-                credential_id: None,
-                vars_json,
-            })
-        }
-        "netbox" => {
-            let name = source_label(&input.name, "netbox")?;
-            let access = netbox_access(
-                state,
-                team,
-                &input.credential_id,
-                &input.token,
-                &input.api_endpoint,
-            )
-            .await?;
-            ensure_certificate_override(state, user, team, true, input.validate_certs, None)?;
-            let parsed = netbox_source_fields(NetboxFields {
-                api_endpoint: &access.api_endpoint,
-                validate_certs: input.validate_certs,
-                group_by: &input.group_by,
-                group_names_raw: input.group_names_raw,
-                load_config_context: input.load_config_context,
-                max_hosts: input.max_hosts,
-                query_filters: &input.query_filters,
-                virtual_machines: input.virtual_machines,
-            })
-            .await?;
-            let fetched = fetch_netbox(state, &parsed, &access.token).await?;
-            Ok(ResolvedSource {
-                credential_id: Some(access.credential_id),
-                name,
-                kind: "netbox".into(),
-                source_json: source_json_with_collisions(&parsed, &fetched.collisions).to_string(),
-                body: fetched.body,
-                vars_json: "[]".into(),
-            })
-        }
+        "ini" => resolve_ini_source(input),
+        "project" => resolve_project_source(state, team, input),
+        "netbox" => resolve_netbox_source(state, team, input, user).await,
         _ => Err(ApiError::bad("a_source_is_manual_project_or_netbox")),
     }
+}
+
+fn resolve_ini_source(input: &SourceInput) -> AppResult<ResolvedSource> {
+    if input.body.trim().is_empty() {
+        return Err(ApiError::bad("the_manual_source_is_empty"));
+    }
+    check_static_ini(&input.body)?;
+    Ok(ResolvedSource {
+        name: source_label(&input.name, "manual")?,
+        kind: "ini".into(),
+        source_json: "{}".into(),
+        body: input.body.clone(),
+        credential_id: None,
+        vars_json: "[]".into(),
+    })
+}
+
+fn resolve_project_source(
+    state: &Shared,
+    team: &str,
+    input: &SourceInput,
+) -> AppResult<ResolvedSource> {
+    let path = input.path.trim();
+    runner::check_relative(path).map_err(ApiError::from)?;
+    if path.is_empty() {
+        return Err(ApiError::bad("path_is_missing"));
+    }
+    let project = visible_project(state, input.project_id.trim(), team)?;
+    let root = project_dir(state, &project)?;
+    let text = read_project_file(&root, path)?;
+    let found = classify_inventory(path, &text)
+        .ok_or_else(|| ApiError::bad("the_file_is_not_an_inventory"))?;
+    if found.format == "plugin" {
+        return Err(ApiError::bad("plugin_files_are_not_copied_as_text_add"));
+    }
+    let name = if input.name.trim().is_empty() {
+        let stem = file_stem(path);
+        if stem.trim().is_empty() {
+            "project".into()
+        } else {
+            stem
+        }
+    } else {
+        require_name(&input.name)?
+    };
+    let vars_json = inventory::encode_inventory_vars(&inventory::read_inventory_vars(&root, path));
+    Ok(ResolvedSource {
+        name,
+        kind: "project".into(),
+        source_json: project_source_json(&project.id, path),
+        body: text,
+        credential_id: None,
+        vars_json,
+    })
+}
+
+async fn resolve_netbox_source(
+    state: &Shared,
+    team: &str,
+    input: &SourceInput,
+    user: &AuthUser,
+) -> AppResult<ResolvedSource> {
+    let name = source_label(&input.name, "netbox")?;
+    let access = netbox_access(
+        state,
+        team,
+        &input.credential_id,
+        &input.token,
+        &input.api_endpoint,
+    )
+    .await?;
+    ensure_certificate_override(state, user, team, true, input.validate_certs, None)?;
+    let parsed = netbox_source_fields(NetboxFields {
+        api_endpoint: &access.api_endpoint,
+        validate_certs: input.validate_certs,
+        group_by: &input.group_by,
+        group_names_raw: input.group_names_raw,
+        load_config_context: input.load_config_context,
+        max_hosts: input.max_hosts,
+        query_filters: &input.query_filters,
+        virtual_machines: input.virtual_machines,
+    })
+    .await?;
+    let fetched = fetch_netbox(state, &parsed, &access.token).await?;
+    Ok(ResolvedSource {
+        credential_id: Some(access.credential_id),
+        name,
+        kind: "netbox".into(),
+        source_json: source_json_with_collisions(&parsed, &fetched.collisions).to_string(),
+        body: fetched.body,
+        vars_json: "[]".into(),
+    })
 }
 
 fn source_label(raw: &str, fallback: &str) -> AppResult<String> {
@@ -2201,10 +2202,6 @@ pub async fn update_inventory(
     Ok(Json(response))
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "inventory parser; split in a follow-up (#885)"
-)]
 pub async fn create_inventory(
     State(state): State<Shared>,
     headers: HeaderMap,
@@ -2226,38 +2223,8 @@ pub async fn create_inventory(
         .await;
     }
     check_static_ini(&body.body)?;
-    let item = Inventory {
-        id: Uuid::new_v4().to_string(),
-        team_id: team.clone(),
-        name,
-        body: body.body.clone(),
-        created_at: db::now(),
-        source_kind: "ini".into(),
-        source_json: "{}".into(),
-        credential_id: None,
-        last_sync_at: String::new(),
-        last_sync_status: String::new(),
-        last_sync_by: String::new(),
-        vars_json: "[]".into(),
-        admin_saved: user.is_admin,
-    };
-    let source = if body.body.trim().is_empty() {
-        None
-    } else {
-        Some(db::InventorySource {
-            id: Uuid::new_v4().to_string(),
-            inventory_id: item.id.clone(),
-            name: "manual".into(),
-            kind: "ini".into(),
-            source_json: "{}".into(),
-            credential_id: None,
-            body: body.body,
-            position: 0,
-            created_at: item.created_at.clone(),
-            vars_json: "[]".into(),
-        })
-    };
-    let sources: Vec<db::InventorySource> = source.into_iter().collect();
+    let item = new_static_inventory(&team, name, &body.body, user.is_admin);
+    let sources = static_sources(&item, &body.body);
     let db = state.store();
     db.insert_inventory(&item, &sources, false)?;
     let response = inventory_detail(db, &item)?;
@@ -2272,6 +2239,44 @@ pub async fn create_inventory(
         "success",
     );
     Ok((StatusCode::CREATED, Json(response)))
+}
+
+fn new_static_inventory(team: &str, name: String, body: &str, is_admin: bool) -> Inventory {
+    Inventory {
+        id: Uuid::new_v4().to_string(),
+        team_id: team.to_string(),
+        name,
+        body: body.to_string(),
+        created_at: db::now(),
+        source_kind: "ini".into(),
+        source_json: "{}".into(),
+        credential_id: None,
+        last_sync_at: String::new(),
+        last_sync_status: String::new(),
+        last_sync_by: String::new(),
+        vars_json: "[]".into(),
+        admin_saved: is_admin,
+    }
+}
+
+fn static_sources(item: &Inventory, body: &str) -> Vec<InventorySource> {
+    let source = if body.trim().is_empty() {
+        None
+    } else {
+        Some(InventorySource {
+            id: Uuid::new_v4().to_string(),
+            inventory_id: item.id.clone(),
+            name: "manual".into(),
+            kind: "ini".into(),
+            source_json: "{}".into(),
+            credential_id: None,
+            body: body.to_string(),
+            position: 0,
+            created_at: item.created_at.clone(),
+            vars_json: "[]".into(),
+        })
+    };
+    source.into_iter().collect()
 }
 
 fn inventory_summary(c: &dyn Backend, item: &Inventory) -> AppResult<InventorySummaryResponse> {

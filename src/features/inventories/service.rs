@@ -644,10 +644,6 @@ impl IniScan {
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "inventory parser; split in a follow-up (#885)"
-)]
 fn scan_ini(body: &str) -> IniScan {
     let mut section = IniSection::Hosts;
     let mut saw_section = false;
@@ -659,59 +655,21 @@ fn scan_ini(body: &str) -> IniScan {
             continue;
         }
         if line.starts_with('[') {
-            let Some(inner) = line
-                .strip_prefix('[')
-                .and_then(|rest| rest.strip_suffix(']'))
-            else {
+            let Ok((name, next)) = scan_ini_header(line) else {
                 return IniScan::error(index + 1);
             };
-            let (name, next) = if let Some(name) = inner.strip_suffix(":vars") {
-                (name, IniSection::Vars)
-            } else if let Some(name) = inner.strip_suffix(":children") {
-                (name, IniSection::Children)
-            } else {
-                (inner, IniSection::Hosts)
-            };
-            let name = name.trim();
-            if name.is_empty() {
-                return IniScan::error(index + 1);
-            }
-            groups.insert(name.to_string());
+            groups.insert(name);
             section = next;
             saw_section = true;
             continue;
         }
         match section {
             IniSection::Vars => {}
-            IniSection::Children => {
-                for part in host_line_tokens(line) {
-                    for child in part.split(',') {
-                        let child = child.trim();
-                        if !child.is_empty() {
-                            groups.insert(child.to_string());
-                        }
-                    }
-                }
-            }
+            IniSection::Children => scan_ini_children(&mut groups, line),
             IniSection::Hosts => {
-                let mut parts = host_line_tokens(line).into_iter();
-                let Some(name) = parts.next() else {
-                    continue;
-                };
-                if name.contains('=') {
+                if scan_ini_host(&mut hosts, &mut groups, saw_section, line).is_err() {
                     return IniScan::error(index + 1);
                 }
-                for part in parts {
-                    if let Some((key, _)) = part.split_once('=') {
-                        if key.is_empty() {
-                            return IniScan::error(index + 1);
-                        }
-                    }
-                }
-                if !saw_section {
-                    groups.insert("ungrouped".to_string());
-                }
-                hosts.insert(name);
             }
         }
     }
@@ -722,10 +680,63 @@ fn scan_ini(body: &str) -> IniScan {
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "inventory parser; split in a follow-up (#885)"
-)]
+fn scan_ini_header(line: &str) -> Result<(String, IniSection), ()> {
+    let inner = line
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .ok_or(())?;
+    let (name, next) = if let Some(name) = inner.strip_suffix(":vars") {
+        (name, IniSection::Vars)
+    } else if let Some(name) = inner.strip_suffix(":children") {
+        (name, IniSection::Children)
+    } else {
+        (inner, IniSection::Hosts)
+    };
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(());
+    }
+    Ok((name.to_string(), next))
+}
+
+fn scan_ini_children(groups: &mut HashSet<String>, line: &str) {
+    for part in host_line_tokens(line) {
+        for child in part.split(',') {
+            let child = child.trim();
+            if !child.is_empty() {
+                groups.insert(child.to_string());
+            }
+        }
+    }
+}
+
+fn scan_ini_host(
+    hosts: &mut HashSet<String>,
+    groups: &mut HashSet<String>,
+    saw_section: bool,
+    line: &str,
+) -> Result<(), ()> {
+    let mut parts = host_line_tokens(line).into_iter();
+    let Some(name) = parts.next() else {
+        return Ok(());
+    };
+    if name.contains('=') {
+        return Err(());
+    }
+    for part in parts {
+        if let Some((key, _)) = part.split_once('=') {
+            if key.is_empty() {
+                return Err(());
+            }
+        }
+    }
+    if !saw_section {
+        groups.insert("ungrouped".to_string());
+    }
+    hosts.insert(name);
+    Ok(())
+}
+
 fn parse_ini(body: &str) -> InventoryData {
     let mut data = InventoryData::default();
     let mut group_index: HashMap<String, usize> = HashMap::new();
@@ -737,82 +748,114 @@ fn parse_ini(body: &str) -> InventoryData {
         if line.is_empty() {
             continue;
         }
-        if line.starts_with('[') && line.ends_with(']') && line.len() >= 2 {
-            let inner = &line[1..line.len() - 1];
-            if let Some(name) = inner.strip_suffix(":vars") {
-                group = name.trim().to_string();
-                section = IniSection::Vars;
-                ensure_group_at(&mut data.groups, &mut group_index, &group);
-            } else if let Some(name) = inner.strip_suffix(":children") {
-                group = name.trim().to_string();
-                section = IniSection::Children;
-                ensure_group_at(&mut data.groups, &mut group_index, &group);
-            } else {
-                group = inner.trim().to_string();
-                section = IniSection::Hosts;
-                ensure_group_at(&mut data.groups, &mut group_index, &group);
-            }
+        if let Some((name, next)) = parse_ini_header(line) {
+            group = name;
+            section = next;
+            ensure_group_at(&mut data.groups, &mut group_index, &group);
             continue;
         }
         match section {
-            IniSection::Vars => {
-                for part in host_line_tokens(line) {
-                    if let Some((key, value)) = part.split_once('=') {
-                        if !key.is_empty() {
-                            set_group_var(&mut data.groups, &group_index, &group, key, value);
-                        }
-                    }
-                }
-            }
+            IniSection::Vars => parse_ini_vars(&mut data, &group_index, &group, line),
             IniSection::Children => {
-                for part in host_line_tokens(line) {
-                    for child in part.split(',') {
-                        let child = child.trim();
-                        if !child.is_empty() {
-                            ensure_group_at(&mut data.groups, &mut group_index, child);
-                            add_child(&mut data.groups, &group_index, &group, child);
-                        }
-                    }
-                }
+                parse_ini_children(&mut data, &mut group_index, &group, line);
             }
             IniSection::Hosts => {
-                let mut parts = host_line_tokens(line).into_iter();
-                let Some(name) = parts.next() else {
-                    continue;
-                };
-                if name.contains('=') {
-                    continue;
-                }
-                let mut vars = BTreeMap::new();
-                for part in parts {
-                    if let Some((key, value)) = part.split_once('=') {
-                        if !key.is_empty() {
-                            vars.insert(key.to_string(), value.to_string());
-                        }
-                    }
-                }
-                ensure_group_at(&mut data.groups, &mut group_index, &group);
-                if let Some(existing) = host_index
-                    .get(&name)
-                    .and_then(|index| data.hosts.get_mut(*index))
-                {
-                    if !existing.groups.iter().any(|item| item == &group) {
-                        existing.groups.push(group.clone());
-                    }
-                    existing.vars.extend(vars);
-                } else {
-                    host_index.insert(name.clone(), data.hosts.len());
-                    data.hosts.push(InventoryHost {
-                        name,
-                        groups: vec![group.clone()],
-                        vars,
-                        masked: Vec::new(),
-                    });
-                }
+                parse_ini_host(&mut data, &mut group_index, &mut host_index, &group, line);
             }
         }
     }
     data
+}
+
+fn parse_ini_header(line: &str) -> Option<(String, IniSection)> {
+    if !line.starts_with('[') || !line.ends_with(']') || line.len() < 2 {
+        return None;
+    }
+    let inner = line
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))?;
+    let (name, section) = if let Some(name) = inner.strip_suffix(":vars") {
+        (name, IniSection::Vars)
+    } else if let Some(name) = inner.strip_suffix(":children") {
+        (name, IniSection::Children)
+    } else {
+        (inner, IniSection::Hosts)
+    };
+    Some((name.trim().to_string(), section))
+}
+
+fn parse_ini_vars(
+    data: &mut InventoryData,
+    group_index: &HashMap<String, usize>,
+    group: &str,
+    line: &str,
+) {
+    for part in host_line_tokens(line) {
+        if let Some((key, value)) = part.split_once('=') {
+            if !key.is_empty() {
+                set_group_var(&mut data.groups, group_index, group, key, value);
+            }
+        }
+    }
+}
+
+fn parse_ini_children(
+    data: &mut InventoryData,
+    group_index: &mut HashMap<String, usize>,
+    group: &str,
+    line: &str,
+) {
+    for part in host_line_tokens(line) {
+        for child in part.split(',') {
+            let child = child.trim();
+            if !child.is_empty() {
+                ensure_group_at(&mut data.groups, group_index, child);
+                add_child(&mut data.groups, group_index, group, child);
+            }
+        }
+    }
+}
+
+fn parse_ini_host(
+    data: &mut InventoryData,
+    group_index: &mut HashMap<String, usize>,
+    host_index: &mut HashMap<String, usize>,
+    group: &str,
+    line: &str,
+) {
+    let mut parts = host_line_tokens(line).into_iter();
+    let Some(name) = parts.next() else {
+        return;
+    };
+    if name.contains('=') {
+        return;
+    }
+    let mut vars = BTreeMap::new();
+    for part in parts {
+        if let Some((key, value)) = part.split_once('=') {
+            if !key.is_empty() {
+                vars.insert(key.to_string(), value.to_string());
+            }
+        }
+    }
+    ensure_group_at(&mut data.groups, group_index, group);
+    if let Some(existing) = host_index
+        .get(&name)
+        .and_then(|index| data.hosts.get_mut(*index))
+    {
+        if !existing.groups.iter().any(|item| item == group) {
+            existing.groups.push(group.to_string());
+        }
+        existing.vars.extend(vars);
+    } else {
+        host_index.insert(name.clone(), data.hosts.len());
+        data.hosts.push(InventoryHost {
+            name,
+            groups: vec![group.to_string()],
+            vars,
+            masked: Vec::new(),
+        });
+    }
 }
 
 fn ensure_group(groups: &mut Vec<InventoryGroup>, name: &str) {
@@ -923,123 +966,182 @@ fn looks_like_yaml_inventory(body: &str) -> bool {
         && (first.ends_with(':') || first.contains(": "))
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "inventory parser; split in a follow-up (#885)"
-)]
-fn parse_yaml_inventory(body: &str) -> InventoryData {
-    let mut data = InventoryData::default();
-    let mut group_index: HashMap<String, usize> = HashMap::new();
-    let mut host_index: HashMap<String, usize> = HashMap::new();
-    let mut group_stack: Vec<(usize, String)> = Vec::new();
-    let mut host: Option<String> = None;
-    let mut host_indent: Option<usize> = None;
-    let mut var_stack: Vec<(usize, String)> = Vec::new();
-    let mut hosts_indent: Option<usize> = None;
-    let mut vars_indent: Option<usize> = None;
-    let mut children_indent: Option<usize> = None;
-    for raw in body.lines() {
-        let Some(code) = raw.split('#').next() else {
-            continue;
-        };
-        if code.trim().is_empty() || code.trim() == "---" {
-            continue;
+struct YamlInventoryParser {
+    data: InventoryData,
+    group_index: HashMap<String, usize>,
+    host_index: HashMap<String, usize>,
+    group_stack: Vec<(usize, String)>,
+    host: Option<String>,
+    host_indent: Option<usize>,
+    var_stack: Vec<(usize, String)>,
+    hosts_indent: Option<usize>,
+    vars_indent: Option<usize>,
+    children_indent: Option<usize>,
+}
+
+impl YamlInventoryParser {
+    fn new() -> Self {
+        Self {
+            data: InventoryData::default(),
+            group_index: HashMap::new(),
+            host_index: HashMap::new(),
+            group_stack: Vec::new(),
+            host: None,
+            host_indent: None,
+            var_stack: Vec::new(),
+            hosts_indent: None,
+            vars_indent: None,
+            children_indent: None,
         }
-        let indent = code.chars().take_while(|ch| *ch == ' ').count();
-        let line = code.trim();
-        if line.starts_with('-') {
-            continue;
+    }
+
+    fn parse(mut self, body: &str) -> InventoryData {
+        for raw in body.lines() {
+            let Some(code) = raw.split('#').next() else {
+                continue;
+            };
+            if code.trim().is_empty() || code.trim() == "---" {
+                continue;
+            }
+            let indent = code.chars().take_while(|ch| *ch == ' ').count();
+            let line = code.trim();
+            if line.starts_with('-') {
+                continue;
+            }
+            let Some((key, value)) = line.split_once(':') else {
+                continue;
+            };
+            let key = yaml_key_text(key.trim());
+            let value = yaml_text(value.trim());
+            if key.is_empty() {
+                continue;
+            }
+            self.line(indent, &key, value);
         }
-        let Some((key, value)) = line.split_once(':') else {
-            continue;
-        };
-        let key = yaml_key_text(key.trim());
-        let value = yaml_text(value.trim());
-        if key.is_empty() {
-            continue;
+        self.data
+    }
+
+    fn line(&mut self, indent: usize, key: &str, value: &str) {
+        self.close_blocks(indent);
+        let group = self.group();
+        if self.open_block(indent, key, value, &group) {
+            return;
         }
-        if hosts_indent.is_some_and(|level| indent <= level) {
-            host = None;
-            host_indent = None;
-            var_stack.clear();
-            hosts_indent = None;
+        if self.hosts_indent.is_some() {
+            self.host_line(indent, key, value, &group);
+            return;
         }
-        if vars_indent.is_some_and(|level| indent <= level) {
-            vars_indent = None;
+        if self.vars_indent.is_some() {
+            if !value.is_empty() {
+                set_group_var(&mut self.data.groups, &self.group_index, &group, key, value);
+            }
+            return;
         }
-        if children_indent.is_some_and(|level| indent <= level) {
-            children_indent = None;
+        if self.children_indent.is_some() {
+            if value.is_empty() {
+                ensure_group_at(&mut self.data.groups, &mut self.group_index, key);
+                add_child(&mut self.data.groups, &self.group_index, &group, key);
+                self.group_stack.push((indent, key.to_string()));
+            }
+            return;
         }
-        while group_stack
+        if value.is_empty() {
+            ensure_group_at(&mut self.data.groups, &mut self.group_index, key);
+            self.group_stack.push((indent, key.to_string()));
+        }
+    }
+
+    fn close_blocks(&mut self, indent: usize) {
+        if self.hosts_indent.is_some_and(|level| indent <= level) {
+            self.host = None;
+            self.host_indent = None;
+            self.var_stack.clear();
+            self.hosts_indent = None;
+        }
+        if self.vars_indent.is_some_and(|level| indent <= level) {
+            self.vars_indent = None;
+        }
+        if self.children_indent.is_some_and(|level| indent <= level) {
+            self.children_indent = None;
+        }
+        while self
+            .group_stack
             .last()
             .is_some_and(|(level, _)| *level >= indent)
         {
-            group_stack.pop();
-        }
-        let group = group_stack
-            .last()
-            .map(|(_, name)| name.clone())
-            .unwrap_or_else(|| "all".to_string());
-        if value.is_empty() && key.as_ref() == "hosts" {
-            ensure_group_at(&mut data.groups, &mut group_index, &group);
-            host = None;
-            hosts_indent = Some(indent);
-            continue;
-        }
-        if value.is_empty() && key.as_ref() == "vars" {
-            ensure_group_at(&mut data.groups, &mut group_index, &group);
-            vars_indent = Some(indent);
-            continue;
-        }
-        if value.is_empty() && key.as_ref() == "children" {
-            ensure_group_at(&mut data.groups, &mut group_index, &group);
-            children_indent = Some(indent);
-            continue;
-        }
-        if hosts_indent.is_some() {
-            while var_stack.last().is_some_and(|(level, _)| *level >= indent) {
-                var_stack.pop();
-            }
-            if value.is_empty() {
-                if host.is_some() && host_indent.is_some_and(|level| indent > level) {
-                    var_stack.push((indent, key.to_string()));
-                } else {
-                    host = Some(key.to_string());
-                    host_indent = Some(indent);
-                    var_stack.clear();
-                    remember_host(&mut data, &mut group_index, &mut host_index, &key, &group);
-                }
-            } else if let Some(name) = &host {
-                let mut full = String::new();
-                for (_, part) in &var_stack {
-                    full.push_str(part);
-                    full.push('.');
-                }
-                full.push_str(&key);
-                set_var(&mut data.hosts, &host_index, name, &full, value);
-            }
-            continue;
-        }
-        if vars_indent.is_some() {
-            if !value.is_empty() {
-                set_group_var(&mut data.groups, &group_index, &group, &key, value);
-            }
-            continue;
-        }
-        if children_indent.is_some() {
-            if value.is_empty() {
-                ensure_group_at(&mut data.groups, &mut group_index, &key);
-                add_child(&mut data.groups, &group_index, &group, &key);
-                group_stack.push((indent, key.to_string()));
-            }
-            continue;
-        }
-        if value.is_empty() {
-            ensure_group_at(&mut data.groups, &mut group_index, &key);
-            group_stack.push((indent, key.to_string()));
+            self.group_stack.pop();
         }
     }
-    data
+
+    fn group(&self) -> String {
+        self.group_stack
+            .last()
+            .map(|(_, name)| name.clone())
+            .unwrap_or_else(|| "all".to_string())
+    }
+
+    fn open_block(&mut self, indent: usize, key: &str, value: &str, group: &str) -> bool {
+        if !value.is_empty() {
+            return false;
+        }
+        match key {
+            "hosts" => {
+                ensure_group_at(&mut self.data.groups, &mut self.group_index, group);
+                self.host = None;
+                self.hosts_indent = Some(indent);
+                true
+            }
+            "vars" => {
+                ensure_group_at(&mut self.data.groups, &mut self.group_index, group);
+                self.vars_indent = Some(indent);
+                true
+            }
+            "children" => {
+                ensure_group_at(&mut self.data.groups, &mut self.group_index, group);
+                self.children_indent = Some(indent);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn host_line(&mut self, indent: usize, key: &str, value: &str, group: &str) {
+        while self
+            .var_stack
+            .last()
+            .is_some_and(|(level, _)| *level >= indent)
+        {
+            self.var_stack.pop();
+        }
+        if value.is_empty() {
+            if self.host.is_some() && self.host_indent.is_some_and(|level| indent > level) {
+                self.var_stack.push((indent, key.to_string()));
+            } else {
+                self.host = Some(key.to_string());
+                self.host_indent = Some(indent);
+                self.var_stack.clear();
+                remember_host(
+                    &mut self.data,
+                    &mut self.group_index,
+                    &mut self.host_index,
+                    key,
+                    group,
+                );
+            }
+        } else if let Some(name) = &self.host {
+            let mut full = String::new();
+            for (_, part) in &self.var_stack {
+                full.push_str(part);
+                full.push('.');
+            }
+            full.push_str(key);
+            set_var(&mut self.data.hosts, &self.host_index, name, &full, value);
+        }
+    }
+}
+
+fn parse_yaml_inventory(body: &str) -> InventoryData {
+    YamlInventoryParser::new().parse(body)
 }
 
 fn yaml_text(value: &str) -> &str {
@@ -1606,15 +1708,18 @@ pub fn parse_filters(lines: &[String]) -> Result<Vec<(String, String)>, String> 
     Ok(query)
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "inventory parser; split in a follow-up (#885)"
-)]
 pub async fn fetch(
     source: &NetboxSource,
     token: &str,
     proxy: &crate::features::operations::ProxySettings,
 ) -> Result<NetboxResult, String> {
+    validate_source(source, token).await?;
+    let client = client(source, proxy).await?;
+    let hosts = collect_hosts(source, token, &client).await?;
+    Ok(netbox_result(source, hosts))
+}
+
+async fn validate_source(source: &NetboxSource, token: &str) -> Result<(), String> {
     check_request_endpoint(&source.api_endpoint).await?;
     if !valid_token(token) {
         return Err("the_netbox_token_is_invalid".into());
@@ -1634,10 +1739,17 @@ pub async fn fetch(
             ));
         }
     }
-    let client = client(source, proxy).await?;
+    Ok(())
+}
+
+async fn collect_hosts(
+    source: &NetboxSource,
+    token: &str,
+    client: &reqwest::Client,
+) -> Result<Vec<NbHost>, String> {
     let mut hosts = Vec::new();
     let devices = PageQuery {
-        client: &client,
+        client,
         endpoint: &source.api_endpoint,
         token,
         path: "/api/dcim/devices/",
@@ -1657,6 +1769,10 @@ pub async fn fetch(
         };
         collect(&machines, &mut hosts).await?;
     }
+    Ok(hosts)
+}
+
+fn netbox_result(source: &NetboxSource, hosts: Vec<NbHost>) -> NetboxResult {
     let collisions = collisions(&hosts);
     let mut dropped_vars: Vec<String> = hosts
         .iter()
@@ -1669,12 +1785,12 @@ pub async fn fetch(
     } else {
         render_ini(&hosts)
     };
-    Ok(NetboxResult {
+    NetboxResult {
         body,
         vars_json: "[]".to_string(),
         collisions,
         dropped_vars,
-    })
+    }
 }
 
 #[cfg(test)]
