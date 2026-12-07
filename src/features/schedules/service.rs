@@ -29,7 +29,8 @@ const SCAN_LIMIT: u32 = 200_000;
     reason = "schedule parser; split in a follow-up (#885)"
 )]
 pub(crate) fn parse(input: &Input<'_>) -> Result<Rule, &'static str> {
-    let timezone = TimeZone::get(input.timezone).map_err(|_| "schedule_needs_a_known_time_zone")?;
+    let timezone =
+        crate::timezone::get(input.timezone).ok_or("schedule_needs_a_known_time_zone")?;
     let start_date =
         Date::strptime("%Y-%m-%d", input.start_date).map_err(|_| "schedule_date_is_invalid")?;
     let start_time = parse_time(input.start_time)?;

@@ -995,7 +995,7 @@ pub async fn dashboard(
     } else {
         query.tz.trim()
     };
-    let timezone = TimeZone::get(zone_name).unwrap_or(TimeZone::UTC);
+    let timezone = crate::timezone::get(zone_name).unwrap_or(TimeZone::UTC);
     let now = Timestamp::now();
     let today = now.to_zoned_datetime(timezone.clone()).date();
     let first = add_days(today, -(days - 1)).unwrap_or(today);

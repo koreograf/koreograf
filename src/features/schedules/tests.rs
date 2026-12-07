@@ -8,7 +8,7 @@ use super::*;
 use crate::db;
 
 fn berlin() -> TimeZone {
-    TimeZone::get("Europe/Berlin").expect("zone")
+    crate::timezone::get("Europe/Berlin").expect("zone")
 }
 
 fn sample(frequency: &str, start: &str, time: &str, days: &[&str], end_kind: &str) -> Rule {
@@ -154,6 +154,25 @@ fn a_berlin_step_keeps_next_run_in_the_stored_format_across_a_change() {
         fired.next_run.map(format_utc).as_deref(),
         Some("2026-10-25T08:00:00Z")
     );
+}
+
+#[test]
+fn stored_legacy_time_zone_names_still_parse() {
+    for name in ["US/Eastern", "Europe/Kiev", "Asia/Calcutta", "CET"] {
+        let rule = parse(&Input {
+            timezone: name,
+            start_date: "2026-03-28",
+            start_time: "09:00",
+            frequency: "daily",
+            weekdays: &[],
+            end_kind: "never",
+            end_count: None,
+            end_date: None,
+        })
+        .expect("a legacy zone from the bundled database");
+        assert_eq!(rule.timezone.iana_name(), Some(name));
+        assert!(nth(&rule, 0).expect("an occurrence").is_some());
+    }
 }
 
 #[test]

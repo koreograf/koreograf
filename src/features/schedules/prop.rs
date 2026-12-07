@@ -14,10 +14,7 @@ const PAST: &str = "schedule_date_is_too_far_in_the_past";
 const FUTURE: &str = "schedule_date_is_too_far_in_the_future";
 
 fn timezone() -> impl Strategy<Value = TimeZone> {
-    let mut zones: Vec<TimeZone> = jiff::tz::db()
-        .available()
-        .filter_map(|name| TimeZone::get(&name.to_string()).ok())
-        .collect();
+    let mut zones = crate::timezone::zones();
     if zones.is_empty() {
         zones.push(TimeZone::UTC);
     }
