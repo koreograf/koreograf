@@ -242,8 +242,17 @@ pub(super) struct SessionResponse {
 }
 
 #[derive(Serialize)]
-#[serde(transparent)]
-pub(super) struct SessionListResponse(pub(super) Vec<SessionResponse>);
+#[serde(untagged)]
+pub(super) enum SessionListResponse {
+    All(Vec<SessionResponse>),
+    Page(SessionPageResponse),
+}
+
+#[derive(Serialize)]
+pub(super) struct SessionPageResponse {
+    pub(super) sessions: Vec<SessionResponse>,
+    pub(super) total: usize,
+}
 
 #[derive(Serialize)]
 pub(super) struct CreatedTokenResponse {

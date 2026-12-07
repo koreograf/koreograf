@@ -1503,12 +1503,14 @@ test("the account page lists sessions, marks the current one and ends another", 
   await expect(current.locator('td[data-label="Created"]')).toContainText("This session");
   await expect(current.getByRole("button", { name: "End session", exact: true })).toHaveCount(0);
   const other = rows.filter({ hasNotText: "This session" }).first();
-  await other.getByRole("button", { name: "End session", exact: true }).click();
+  const endOther = other.getByRole("button", { name: "End session", exact: true });
+  const sessionId = await endOther.getAttribute("data-end-session");
+  await endOther.click();
   const dialog = page.getByRole("dialog");
   await expect(dialog.getByRole("heading", { name: "End session", exact: true })).toBeVisible();
   await dialog.getByRole("button", { name: "End session", exact: true }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(rows).toHaveCount(before - 1);
+  await expect(sessions.locator(`[data-end-session="${sessionId}"]`)).toHaveCount(0);
   await expect(rows.filter({ hasText: "This session" })).toHaveCount(1);
 });
 

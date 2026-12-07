@@ -109,6 +109,37 @@ test("the device label names a known browser and system and shortens the rest", 
   assert.equal(deviceLabel(long).length, 49);
 });
 
+test("the session list pages with a fixed size and keeps the page in the address", async () => {
+  const { SESSIONS_PER_PAGE, accountHash, accountPage, sessionPage, sessionPager, sessionsUrl } = await load();
+  const i18n = await import(pathToFileURL(join(__dirname, "..", "js", "core", "i18n.js")).href);
+  i18n.setCatalog("de", {
+    next_page: "Nächste Seite",
+    page_of_pages: "Seite {page} von {pages}",
+    previous_page: "Vorherige Seite",
+  });
+  const sessions = Array.from({ length: 60 }, (_, index) => ({ id: `session-${index}` }));
+  assert.equal(SESSIONS_PER_PAGE, 10);
+  assert.equal(sessionsUrl(1), "/api/v1/me/sessions?limit=10&offset=0");
+  assert.equal(sessionsUrl(3), "/api/v1/me/sessions?limit=10&offset=20");
+  assert.equal(accountHash(1), "#/account");
+  assert.equal(accountHash(4), "#/account?page=4");
+  assert.equal(accountPage("#/account"), 1);
+  assert.equal(accountPage("#/account?page=4"), 4);
+  const page = sessionPage(sessions, 2);
+  assert.equal(page.total, 60);
+  assert.equal(page.sessions.length, 10);
+  assert.equal(page.sessions[0].id, "session-10");
+  const served = sessionPage({ sessions: sessions.slice(20, 30), total: 60 }, 3);
+  assert.equal(served.sessions.length, 10);
+  assert.equal(served.total, 60);
+  const pager = sessionPager(2, page.total);
+  assert.match(pager, /id="session-pager"/);
+  assert.match(pager, /data-session-page="1"/);
+  assert.match(pager, /data-session-page="3"/);
+  assert.match(pager, /Seite 2 von 6/);
+  assert.equal(sessionPager(1, 10), "");
+});
+
 test("the token expiry cell shows the date and marks an expired token", async () => {
   const { tokenExpiryCell } = await load();
   const i18n = await import(pathToFileURL(join(__dirname, "..", "js", "core", "i18n.js")).href);
