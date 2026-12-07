@@ -9,7 +9,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::db::{self, Project, Template, TemplateGroup, TemplateGroupDraft};
+use crate::backend::Backend;
+use crate::db::{self, Credential, Project, Template, TemplateGroup, TemplateGroupDraft};
 use crate::error::{ApiError, ApiJson, AppResult};
 use crate::features::activity;
 use crate::features::credentials;
@@ -94,10 +95,6 @@ pub async fn list_projects(
     )))
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "project handler; split in a follow-up (#885)"
-)]
 pub async fn update_project(
     State(state): State<Shared>,
     headers: HeaderMap,
@@ -107,66 +104,8 @@ pub async fn update_project(
 ) -> AppResult<Json<ProjectResponse>> {
     let team = team_header(&headers)?;
     gate(&state, &user, &team, Role::Operator)?;
-    let (updated, sync_changed, discard_checkout) = {
-        let db = state.store();
-        if !db.project_visible(&id, &team)? {
-            return Err(ApiError::NotFound);
-        }
-        let project = db.project(&id)?.ok_or(ApiError::NotFound)?;
-        let name = match body.name {
-            Some(name) => require_name(&name)?,
-            None => project.name.clone(),
-        };
-        let source_type = body
-            .source_type
-            .unwrap_or_else(|| project.source_type.clone());
-        let source = body.source.unwrap_or_else(|| project.source.clone());
-        let revision = body.revision.unwrap_or_else(|| project.revision.clone());
-        let (source, revision) =
-            validate_project_source(&state, &user, &source_type, &source, &revision)?;
-        let team_row = db.team_by_id(&team)?.ok_or(ApiError::NotFound)?;
-        let organization_id = match blank(body.organization_id) {
-            Some(organization_id) => {
-                if !user.is_admin && organization_id != team_row.organization_id {
-                    return Err(ApiError::bad("a_project_stays_in_the_organization_of_the"));
-                }
-                db.organization(&organization_id)?
-                    .ok_or_else(|| ApiError::bad("organization_is_missing"))?;
-                organization_id
-            }
-            None => project.organization_id.clone(),
-        };
-        let team_ids = body.team_ids.unwrap_or_else(|| project.team_ids.clone());
-        check_team_ids(db, &organization_id, &team_ids)?;
-        let source_changed = project.source_type != source_type || project.source != source;
-        let owner = team == project.team_id;
-        let credential_id = match body.credential_id {
-            Some(raw) => {
-                let requested = blank(Some(raw));
-                if requested.is_none() && !owner && !source_changed {
-                    project.credential_id.clone()
-                } else {
-                    validate_project_credential(db, &team, requested.as_deref())?
-                }
-            }
-            None if source_changed && !owner => None,
-            None if source_changed => {
-                validate_project_credential(db, &team, project.credential_id.as_deref())?
-            }
-            None => project.credential_id.clone(),
-        };
-        db.set_project_details(&id, &name, &source_type, &source, &revision)?;
-        db.set_project_organization(&id, &organization_id)?;
-        db.replace_project_teams(&id, &team_ids)?;
-        db.set_project_credential(&id, credential_id.as_deref())?;
-        db.set_project_admin_saved(&id, user.is_admin)?;
-        let changed = project.source_type != source_type
-            || project.source != source
-            || project.revision != revision;
-        let discard = changed && (project.source_type == "git" || source_type == "git");
-        let updated = db.project(&id)?.ok_or(ApiError::NotFound)?;
-        (updated, changed && source_type == "git", discard)
-    };
+    let (updated, sync_changed, discard_checkout) =
+        apply_project_update(&state, &user, &team, &id, body)?;
     activity::note(
         &state,
         &team,
@@ -191,10 +130,89 @@ pub async fn update_project(
     Ok(Json(response))
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "project handler; split in a follow-up (#885)"
-)]
+fn apply_project_update(
+    state: &Shared,
+    user: &AuthUser,
+    team: &str,
+    id: &str,
+    body: ProjectUpdateBody,
+) -> AppResult<(Project, bool, bool)> {
+    let db = state.store();
+    if !db.project_visible(id, team)? {
+        return Err(ApiError::NotFound);
+    }
+    let project = db.project(id)?.ok_or(ApiError::NotFound)?;
+    let name = match body.name {
+        Some(name) => require_name(&name)?,
+        None => project.name.clone(),
+    };
+    let source_type = body
+        .source_type
+        .unwrap_or_else(|| project.source_type.clone());
+    let source = body.source.unwrap_or_else(|| project.source.clone());
+    let revision = body.revision.unwrap_or_else(|| project.revision.clone());
+    let (source, revision) =
+        validate_project_source(state, user, &source_type, &source, &revision)?;
+    let team_row = db.team_by_id(team)?.ok_or(ApiError::NotFound)?;
+    let organization_id = resolve_organization_id(
+        db,
+        user,
+        &team_row.organization_id,
+        &project.organization_id,
+        blank(body.organization_id),
+    )?;
+    let team_ids = body.team_ids.unwrap_or_else(|| project.team_ids.clone());
+    check_team_ids(db, &organization_id, &team_ids)?;
+    let source_changed = project.source_type != source_type || project.source != source;
+    let owner = team == project.team_id;
+    let credential_id = match body.credential_id {
+        Some(raw) => {
+            let requested = blank(Some(raw));
+            if requested.is_none() && !owner && !source_changed {
+                project.credential_id.clone()
+            } else {
+                validate_project_credential(db, team, requested.as_deref())?
+            }
+        }
+        None if source_changed && !owner => None,
+        None if source_changed => {
+            validate_project_credential(db, team, project.credential_id.as_deref())?
+        }
+        None => project.credential_id.clone(),
+    };
+    db.set_project_details(id, &name, &source_type, &source, &revision)?;
+    db.set_project_organization(id, &organization_id)?;
+    db.replace_project_teams(id, &team_ids)?;
+    db.set_project_credential(id, credential_id.as_deref())?;
+    db.set_project_admin_saved(id, user.is_admin)?;
+    let changed = project.source_type != source_type
+        || project.source != source
+        || project.revision != revision;
+    let discard = changed && (project.source_type == "git" || source_type == "git");
+    let updated = db.project(id)?.ok_or(ApiError::NotFound)?;
+    Ok((updated, changed && source_type == "git", discard))
+}
+
+fn resolve_organization_id(
+    db: &dyn Backend,
+    user: &AuthUser,
+    team_organization: &str,
+    fallback: &str,
+    requested: Option<String>,
+) -> AppResult<String> {
+    match requested {
+        Some(organization_id) => {
+            if !user.is_admin && organization_id != team_organization {
+                return Err(ApiError::bad("a_project_stays_in_the_organization_of_the"));
+            }
+            db.organization(&organization_id)?
+                .ok_or_else(|| ApiError::bad("organization_is_missing"))?;
+            Ok(organization_id)
+        }
+        None => Ok(fallback.to_string()),
+    }
+}
+
 pub async fn create_project(
     State(state): State<Shared>,
     headers: HeaderMap,
@@ -213,17 +231,13 @@ pub async fn create_project(
     )?;
     let db = state.store();
     let current = db.team_by_id(&team)?.ok_or(ApiError::NotFound)?;
-    let organization_id = match blank(body.organization_id) {
-        Some(organization_id) => {
-            if !user.is_admin && organization_id != current.organization_id {
-                return Err(ApiError::bad("a_project_stays_in_the_organization_of_the"));
-            }
-            db.organization(&organization_id)?
-                .ok_or_else(|| ApiError::bad("organization_is_missing"))?;
-            organization_id
-        }
-        None => current.organization_id,
-    };
+    let organization_id = resolve_organization_id(
+        db,
+        &user,
+        &current.organization_id,
+        &current.organization_id,
+        blank(body.organization_id),
+    )?;
     check_team_ids(db, &organization_id, &body.team_ids)?;
     let credential_id =
         validate_project_credential(db, &team, blank(body.credential_id).as_deref())?;
@@ -767,10 +781,6 @@ pub async fn replace_template_groups(
     )))
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "project handler; split in a follow-up (#885)"
-)]
 fn build_template(
     state: &Shared,
     team: &str,
@@ -778,101 +788,24 @@ fn build_template(
     body: TemplateBody,
 ) -> AppResult<(Template, Vec<String>)> {
     let requested_ids = requested_credential_ids(&body);
-    if !runner::known_tool(&body.tool) {
-        return Err(ApiError::bad("tool_is_ansible_opentofu_or_shell"));
-    }
-    runner::check_relative(body.entrypoint.trim()).map_err(ApiError::from)?;
-    let extra = body.extra_vars.unwrap_or_else(empty_object);
-    let spec = body.spec.unwrap_or_else(empty_object);
-    if !extra.is_object() || !spec.is_object() {
-        return Err(ApiError::bad("template.vars_not_objects"));
-    }
-    if body.tool == "ansible" {
-        runner::check_ansible_spec(&spec).map_err(ApiError::from)?;
-    }
-    if let Some(action) = spec.get("action").and_then(Value::as_str) {
-        if !matches!(action, "plan" | "apply") {
-            return Err(ApiError::bad("action_is_plan_or_apply"));
-        }
-    }
-    let entrypoint = body.entrypoint.trim().to_string();
-    let inline = spec.get("script").and_then(Value::as_str).unwrap_or("");
-    if body.tool == "ansible" && entrypoint.is_empty() {
-        return Err(ApiError::bad("ansible_needs_a_playbook_as_the_entry"));
-    }
-    if body.tool == "opentofu" && entrypoint.is_empty() {
-        return Err(ApiError::bad("opentofu_needs_a_module_directory"));
-    }
-    if body.tool == "shell" && entrypoint.is_empty() && inline.is_empty() {
-        return Err(ApiError::bad("shell_needs_a_path_or_spec_script"));
-    }
-    let project_id = blank(body.project_id);
-    let inventory_id = blank(body.inventory_id);
-    let environment_id = blank(body.environment_id);
+    let (extra, spec, entrypoint) = template_content(&body)?;
+    let project_id = blank(body.project_id.clone());
+    let inventory_id = blank(body.inventory_id.clone());
+    let environment_id = blank(body.environment_id.clone());
     let no_environment = environment_id.is_none() && body.no_environment;
-    let (created_at, loaded, previous_ids, group_id) = {
-        let db = state.store();
-        if let Some(project_id) = &project_id {
-            db.project(project_id)?
-                .ok_or_else(|| ApiError::bad("project_is_missing"))?;
-            if !db.project_visible(project_id, team)? {
-                return Err(ApiError::bad("this_project_is_not_visible_to_this_team"));
-            }
-        }
-        if let Some(inventory_id) = &inventory_id {
-            let inventory = db.inventory(inventory_id)?.ok_or(ApiError::NotFound)?;
-            if inventory.team_id != team {
-                return Err(ApiError::NotFound);
-            }
-        }
-        if let Some(environment_id) = &environment_id {
-            let environment = db
-                .environment(environment_id)?
-                .ok_or_else(|| ApiError::bad("execution_environment_is_missing"))?;
-            let owner = db.team_by_id(team)?.ok_or(ApiError::NotFound)?;
-            if !db::environment_visible(&environment, &owner) {
-                return Err(ApiError::bad(
-                    "the_execution_environment_is_not_visible_to_this",
-                ));
-            }
-            if !runner::environment_fits_tool(&body.tool, &environment.tool) {
-                return Err(ApiError::bad(
-                    "the_execution_environment_is_for_another_tool",
-                ));
-            }
-        }
-        let current = match &id {
-            Some(id) => db.template(id)?,
-            None => None,
-        };
-        let created_at = current
-            .as_ref()
-            .map(|item| item.created_at.clone())
-            .unwrap_or_else(db::now);
-        let mut loaded = Vec::with_capacity(requested_ids.len());
-        for credential_id in &requested_ids {
-            let credential = db.credential(credential_id)?.ok_or(ApiError::NotFound)?;
-            loaded.push(credential);
-        }
-        let previous_ids = match &id {
-            Some(id) => db.template_credential_ids(id)?,
-            None => Vec::new(),
-        };
-        let group_id = match &body.group_id {
-            Some(value) => match value.as_deref().map(str::trim) {
-                Some("") | None => None,
-                Some(raw) => {
-                    let group = db
-                        .template_group(raw)?
-                        .filter(|group| group.team_id == team)
-                        .ok_or_else(|| ApiError::bad("template_group_is_missing"))?;
-                    Some(group.id)
-                }
-            },
-            None => current.and_then(|item| item.group_id),
-        };
-        (created_at, loaded, previous_ids, group_id)
+    let refs = TemplateRefs {
+        project_id: project_id.as_deref(),
+        inventory_id: inventory_id.as_deref(),
+        environment_id: environment_id.as_deref(),
     };
+    let dependencies =
+        load_template_dependencies(state, team, &body, &refs, id.as_deref(), &requested_ids)?;
+    let TemplateDependencies {
+        created_at,
+        loaded,
+        previous_ids,
+        group_id,
+    } = dependencies;
     let chosen = credentials::assign_loaded(state, team, &loaded)?;
     for credential in &loaded {
         if !credentials::kind_fits_tool(&body.tool, &credential.kind)
@@ -883,15 +816,7 @@ fn build_template(
     }
     let credential_ids = chosen.ids;
     let credential_id = chosen.primary_id;
-    for field in &body.prompt_fields {
-        if !db::PROMPT_FIELDS.contains(&field.as_str()) {
-            return Err(ApiError::bad_vars(
-                "unknown_prompt_field",
-                [("field", field.as_str())],
-            ));
-        }
-    }
-    let prompt_fields = db::normalize_prompt_fields(&body.tool, &body.prompt_fields);
+    let prompt_fields = checked_prompt_fields(&body)?;
     Ok((
         Template {
             id: id.unwrap_or_else(|| Uuid::new_v4().to_string()),
@@ -918,6 +843,150 @@ fn build_template(
         },
         credential_ids,
     ))
+}
+
+struct TemplateRefs<'a> {
+    project_id: Option<&'a str>,
+    inventory_id: Option<&'a str>,
+    environment_id: Option<&'a str>,
+}
+
+struct TemplateDependencies {
+    created_at: String,
+    loaded: Vec<Credential>,
+    previous_ids: Vec<String>,
+    group_id: Option<String>,
+}
+
+fn template_content(body: &TemplateBody) -> AppResult<(Value, Value, String)> {
+    if !runner::known_tool(&body.tool) {
+        return Err(ApiError::bad("tool_is_ansible_opentofu_or_shell"));
+    }
+    runner::check_relative(body.entrypoint.trim()).map_err(ApiError::from)?;
+    let extra = body.extra_vars.clone().unwrap_or_else(empty_object);
+    let spec = body.spec.clone().unwrap_or_else(empty_object);
+    if !extra.is_object() || !spec.is_object() {
+        return Err(ApiError::bad("template.vars_not_objects"));
+    }
+    if body.tool == "ansible" {
+        runner::check_ansible_spec(&spec).map_err(ApiError::from)?;
+    }
+    if let Some(action) = spec.get("action").and_then(Value::as_str) {
+        if !matches!(action, "plan" | "apply") {
+            return Err(ApiError::bad("action_is_plan_or_apply"));
+        }
+    }
+    let entrypoint = body.entrypoint.trim().to_string();
+    let inline = spec.get("script").and_then(Value::as_str).unwrap_or("");
+    if body.tool == "ansible" && entrypoint.is_empty() {
+        return Err(ApiError::bad("ansible_needs_a_playbook_as_the_entry"));
+    }
+    if body.tool == "opentofu" && entrypoint.is_empty() {
+        return Err(ApiError::bad("opentofu_needs_a_module_directory"));
+    }
+    if body.tool == "shell" && entrypoint.is_empty() && inline.is_empty() {
+        return Err(ApiError::bad("shell_needs_a_path_or_spec_script"));
+    }
+    Ok((extra, spec, entrypoint))
+}
+
+fn load_template_dependencies(
+    state: &Shared,
+    team: &str,
+    body: &TemplateBody,
+    refs: &TemplateRefs<'_>,
+    id: Option<&str>,
+    requested_ids: &[String],
+) -> AppResult<TemplateDependencies> {
+    let db = state.store();
+    if let Some(project_id) = refs.project_id {
+        db.project(project_id)?
+            .ok_or_else(|| ApiError::bad("project_is_missing"))?;
+        if !db.project_visible(project_id, team)? {
+            return Err(ApiError::bad("this_project_is_not_visible_to_this_team"));
+        }
+    }
+    if let Some(inventory_id) = refs.inventory_id {
+        let inventory = db.inventory(inventory_id)?.ok_or(ApiError::NotFound)?;
+        if inventory.team_id != team {
+            return Err(ApiError::NotFound);
+        }
+    }
+    check_template_environment(db, team, &body.tool, refs.environment_id)?;
+    let current = match id {
+        Some(id) => db.template(id)?,
+        None => None,
+    };
+    let created_at = current
+        .as_ref()
+        .map(|item| item.created_at.clone())
+        .unwrap_or_else(db::now);
+    let mut loaded = Vec::with_capacity(requested_ids.len());
+    for credential_id in requested_ids {
+        let credential = db.credential(credential_id)?.ok_or(ApiError::NotFound)?;
+        loaded.push(credential);
+    }
+    let previous_ids = match id {
+        Some(id) => db.template_credential_ids(id)?,
+        None => Vec::new(),
+    };
+    let group_id = match &body.group_id {
+        Some(value) => match value.as_deref().map(str::trim) {
+            Some("") | None => None,
+            Some(raw) => {
+                let group = db
+                    .template_group(raw)?
+                    .filter(|group| group.team_id == team)
+                    .ok_or_else(|| ApiError::bad("template_group_is_missing"))?;
+                Some(group.id)
+            }
+        },
+        None => current.and_then(|item| item.group_id),
+    };
+    Ok(TemplateDependencies {
+        created_at,
+        loaded,
+        previous_ids,
+        group_id,
+    })
+}
+
+fn check_template_environment(
+    db: &dyn Backend,
+    team: &str,
+    tool: &str,
+    environment_id: Option<&str>,
+) -> AppResult<()> {
+    let Some(environment_id) = environment_id else {
+        return Ok(());
+    };
+    let environment = db
+        .environment(environment_id)?
+        .ok_or_else(|| ApiError::bad("execution_environment_is_missing"))?;
+    let owner = db.team_by_id(team)?.ok_or(ApiError::NotFound)?;
+    if !db::environment_visible(&environment, &owner) {
+        return Err(ApiError::bad(
+            "the_execution_environment_is_not_visible_to_this",
+        ));
+    }
+    if !runner::environment_fits_tool(tool, &environment.tool) {
+        return Err(ApiError::bad(
+            "the_execution_environment_is_for_another_tool",
+        ));
+    }
+    Ok(())
+}
+
+fn checked_prompt_fields(body: &TemplateBody) -> AppResult<Vec<String>> {
+    for field in &body.prompt_fields {
+        if !db::PROMPT_FIELDS.contains(&field.as_str()) {
+            return Err(ApiError::bad_vars(
+                "unknown_prompt_field",
+                [("field", field.as_str())],
+            ));
+        }
+    }
+    Ok(db::normalize_prompt_fields(&body.tool, &body.prompt_fields))
 }
 
 fn requested_credential_ids(body: &TemplateBody) -> Vec<String> {

@@ -254,10 +254,6 @@ pub fn check(kind: &str, secret: &Value) -> Result<(), String> {
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "credential preparation; split in a follow-up (#885)"
-)]
 pub fn prepare(
     kind: &str,
     secret: &Value,
@@ -269,101 +265,143 @@ pub fn prepare(
     let mut files = Vec::new();
     match kind {
         "ssh" => ssh_material(secret, container, work, &mut env, &mut files),
-        "net" => {
-            ssh_material(secret, container, work, &mut env, &mut files);
-            push_env(&mut env, "ANSIBLE_NET_USERNAME", text(secret, "username"));
-            push_env(&mut env, "ANSIBLE_NET_PASSWORD", text(secret, "password"));
-            if flag(secret, "authorize") {
-                env.push(("ANSIBLE_NET_AUTHORIZE".into(), "true".into()));
-            }
-            push_env(
-                &mut env,
-                "ANSIBLE_NET_AUTH_PASS",
-                text(secret, "authorize_password"),
-            );
-        }
-        "vault" => {
-            let password = text(secret, "password");
-            files.push(("vault.pass".into(), password.to_string()));
-            env.push((
-                "KOREOGRAF_VAULT_FILE".into(),
-                guest(container, work, "vault.pass"),
-            ));
-            let vault_id = text(secret, "vault_id");
-            if !vault_id.is_empty() {
-                env.push(("KOREOGRAF_VAULT_ID".into(), vault_id.to_string()));
-            }
-        }
+        "net" => network_material(secret, container, work, &mut env, &mut files),
+        "vault" => vault_material(secret, container, work, &mut env, &mut files),
         "scm" => scm_material(secret, container, work, &mut env, &mut files),
+        "aws" | "azure" | "gce" => {
+            cloud_material(kind, secret, container, work, &mut env, &mut files)
+        }
+        "vmware" | "openstack" | "registry" | "kubernetes" => host_material(kind, secret, &mut env),
+        "github" | "gitlab" | "galaxy" | "insights" | "netbox" => {
+            token_material(kind, secret, &mut env)
+        }
+        "env" => env_material(secret, &mut env)?,
+        _ => return Err("unknown_credential_type".into()),
+    }
+    Ok(PreparedCredential { env, files })
+}
+
+fn network_material(
+    secret: &Value,
+    container: bool,
+    work: &Path,
+    env: &mut Vec<(String, String)>,
+    files: &mut Vec<(String, String)>,
+) {
+    ssh_material(secret, container, work, env, files);
+    push_env(env, "ANSIBLE_NET_USERNAME", text(secret, "username"));
+    push_env(env, "ANSIBLE_NET_PASSWORD", text(secret, "password"));
+    if flag(secret, "authorize") {
+        env.push(("ANSIBLE_NET_AUTHORIZE".into(), "true".into()));
+    }
+    push_env(
+        env,
+        "ANSIBLE_NET_AUTH_PASS",
+        text(secret, "authorize_password"),
+    );
+}
+
+fn vault_material(
+    secret: &Value,
+    container: bool,
+    work: &Path,
+    env: &mut Vec<(String, String)>,
+    files: &mut Vec<(String, String)>,
+) {
+    let password = text(secret, "password");
+    files.push(("vault.pass".into(), password.to_string()));
+    env.push((
+        "KOREOGRAF_VAULT_FILE".into(),
+        guest(container, work, "vault.pass"),
+    ));
+    let vault_id = text(secret, "vault_id");
+    if !vault_id.is_empty() {
+        env.push(("KOREOGRAF_VAULT_ID".into(), vault_id.to_string()));
+    }
+}
+
+fn cloud_material(
+    kind: &str,
+    secret: &Value,
+    container: bool,
+    work: &Path,
+    env: &mut Vec<(String, String)>,
+    files: &mut Vec<(String, String)>,
+) {
+    match kind {
         "aws" => {
-            push_env(&mut env, "AWS_ACCESS_KEY_ID", text(secret, "access_key"));
-            push_env(
-                &mut env,
-                "AWS_SECRET_ACCESS_KEY",
-                text(secret, "secret_key"),
-            );
-            push_env(
-                &mut env,
-                "AWS_SESSION_TOKEN",
-                text(secret, "security_token"),
-            );
+            push_env(env, "AWS_ACCESS_KEY_ID", text(secret, "access_key"));
+            push_env(env, "AWS_SECRET_ACCESS_KEY", text(secret, "secret_key"));
+            push_env(env, "AWS_SESSION_TOKEN", text(secret, "security_token"));
         }
         "azure" => {
             push_env(
-                &mut env,
+                env,
                 "AZURE_SUBSCRIPTION_ID",
                 text(secret, "subscription_id"),
             );
-            push_env(&mut env, "AZURE_CLIENT_ID", text(secret, "client_id"));
+            push_env(env, "AZURE_CLIENT_ID", text(secret, "client_id"));
             let secret_value = text(secret, "secret");
-            push_env(&mut env, "AZURE_SECRET", secret_value);
-            push_env(&mut env, "AZURE_CLIENT_SECRET", secret_value);
-            push_env(&mut env, "AZURE_TENANT", text(secret, "tenant"));
+            push_env(env, "AZURE_SECRET", secret_value);
+            push_env(env, "AZURE_CLIENT_SECRET", secret_value);
+            push_env(env, "AZURE_TENANT", text(secret, "tenant"));
         }
-        "gce" => {
+        _ => {
             let body = text(secret, "service_account");
             files.push(("gce.json".into(), body.to_string()));
             let path = guest(container, work, "gce.json");
             env.push(("GOOGLE_APPLICATION_CREDENTIALS".into(), path.clone()));
             env.push(("GCE_CREDENTIALS_FILE_PATH".into(), path));
         }
+    }
+}
+
+fn host_material(kind: &str, secret: &Value, env: &mut Vec<(String, String)>) {
+    match kind {
         "vmware" => {
-            push_env(&mut env, "VMWARE_HOST", text(secret, "host"));
-            push_env(&mut env, "VMWARE_USER", text(secret, "username"));
-            push_env(&mut env, "VMWARE_PASSWORD", text(secret, "password"));
+            push_env(env, "VMWARE_HOST", text(secret, "host"));
+            push_env(env, "VMWARE_USER", text(secret, "username"));
+            push_env(env, "VMWARE_PASSWORD", text(secret, "password"));
         }
         "openstack" => {
-            push_env(&mut env, "OS_AUTH_URL", text(secret, "auth_url"));
-            push_env(&mut env, "OS_USERNAME", text(secret, "username"));
-            push_env(&mut env, "OS_PASSWORD", text(secret, "password"));
-            push_env(&mut env, "OS_PROJECT_NAME", text(secret, "project"));
+            push_env(env, "OS_AUTH_URL", text(secret, "auth_url"));
+            push_env(env, "OS_USERNAME", text(secret, "username"));
+            push_env(env, "OS_PASSWORD", text(secret, "password"));
+            push_env(env, "OS_PROJECT_NAME", text(secret, "project"));
             let domain = text(secret, "domain");
             let domain = if domain.is_empty() { "Default" } else { domain };
             env.push(("OS_USER_DOMAIN_NAME".into(), domain.to_string()));
             env.push(("OS_IDENTITY_API_VERSION".into(), "3".into()));
         }
         "registry" => {
-            push_env(&mut env, "KOREOGRAF_REGISTRY_HOST", text(secret, "host"));
-            push_env(
-                &mut env,
-                "KOREOGRAF_REGISTRY_USERNAME",
-                text(secret, "username"),
-            );
-            push_env(
-                &mut env,
-                "KOREOGRAF_REGISTRY_PASSWORD",
-                text(secret, "password"),
-            );
+            push_env(env, "KOREOGRAF_REGISTRY_HOST", text(secret, "host"));
+            push_env(env, "KOREOGRAF_REGISTRY_USERNAME", text(secret, "username"));
+            push_env(env, "KOREOGRAF_REGISTRY_PASSWORD", text(secret, "password"));
         }
+        _ => {
+            push_env(env, "K8S_AUTH_HOST", text(secret, "host"));
+            push_env(env, "K8S_AUTH_API_KEY", text(secret, "token"));
+            let verify = if flag_default(secret, "verify_ssl", true) {
+                "true"
+            } else {
+                "false"
+            };
+            env.push(("K8S_AUTH_VERIFY_SSL".into(), verify.into()));
+        }
+    }
+}
+
+fn token_material(kind: &str, secret: &Value, env: &mut Vec<(String, String)>) {
+    match kind {
         "github" => {
             let token = text(secret, "token");
-            push_env(&mut env, "GH_TOKEN", token);
-            push_env(&mut env, "GITHUB_TOKEN", token);
+            push_env(env, "GH_TOKEN", token);
+            push_env(env, "GITHUB_TOKEN", token);
         }
         "gitlab" => {
             let token = text(secret, "token");
-            push_env(&mut env, "GITLAB_TOKEN", token);
-            push_env(&mut env, "GITLAB_PRIVATE_TOKEN", token);
+            push_env(env, "GITLAB_TOKEN", token);
+            push_env(env, "GITLAB_PRIVATE_TOKEN", token);
         }
         "galaxy" => {
             let url = text(secret, "url");
@@ -375,34 +413,21 @@ pub fn prepare(
             env.push(("ANSIBLE_GALAXY_SERVER_LIST".into(), "published".into()));
             env.push(("ANSIBLE_GALAXY_SERVER_PUBLISHED_URL".into(), url.into()));
             push_env(
-                &mut env,
+                env,
                 "ANSIBLE_GALAXY_SERVER_PUBLISHED_TOKEN",
                 text(secret, "token"),
             );
         }
-        "kubernetes" => {
-            push_env(&mut env, "K8S_AUTH_HOST", text(secret, "host"));
-            push_env(&mut env, "K8S_AUTH_API_KEY", text(secret, "token"));
-            let verify = if flag_default(secret, "verify_ssl", true) {
-                "true"
-            } else {
-                "false"
-            };
-            env.push(("K8S_AUTH_VERIFY_SSL".into(), verify.into()));
-        }
         "insights" => {
-            push_env(&mut env, "INSIGHTS_USER", text(secret, "username"));
-            push_env(&mut env, "INSIGHTS_PASSWORD", text(secret, "password"));
+            push_env(env, "INSIGHTS_USER", text(secret, "username"));
+            push_env(env, "INSIGHTS_PASSWORD", text(secret, "password"));
         }
-        "env" => env_material(secret, &mut env)?,
-        "netbox" => {
-            push_env(&mut env, "NETBOX_TOKEN", text(secret, "token"));
-            push_env(&mut env, "NETBOX_API", text(secret, "url"));
-            push_env(&mut env, "NETBOX_URL", text(secret, "url"));
+        _ => {
+            push_env(env, "NETBOX_TOKEN", text(secret, "token"));
+            push_env(env, "NETBOX_API", text(secret, "url"));
+            push_env(env, "NETBOX_URL", text(secret, "url"));
         }
-        _ => return Err("unknown_credential_type".into()),
     }
-    Ok(PreparedCredential { env, files })
 }
 
 fn check_ssh(secret: &Value) -> Result<(), String> {
@@ -581,10 +606,6 @@ pub(crate) async fn check_netbox_endpoint(secret: &Value) -> Result<(), String> 
     crate::features::inventories::check_request_endpoint(url).await
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "credential preparation; split in a follow-up (#885)"
-)]
 pub(crate) fn backfill_netbox_urls(state: &crate::Shared) -> Result<(), crate::error::ApiError> {
     let (credentials, sources) = {
         let db = state.db()?;
@@ -593,49 +614,11 @@ pub(crate) fn backfill_netbox_urls(state: &crate::Shared) -> Result<(), crate::e
             super::store::netbox_credential_endpoints(&db)?,
         )
     };
-    let mut endpoints = HashMap::new();
-    for (credential_id, source_json) in sources {
-        let endpoint = serde_json::from_str::<Value>(&source_json)
-            .ok()
-            .and_then(|value| {
-                value
-                    .get("api_endpoint")
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|value| !value.is_empty())
-                    .map(str::to_string)
-            });
-        if let Some(endpoint) = endpoint {
-            endpoints.entry(credential_id).or_insert(endpoint);
-        }
-    }
-    let mut updates = Vec::new();
-    for credential in credentials {
-        let Ok(plain) = state.decrypt(&credential.secret_blob) else {
-            continue;
-        };
-        let Ok(mut secret) = serde_json::from_str::<Value>(&plain) else {
-            continue;
-        };
-        let has_url = secret
-            .get("url")
-            .and_then(Value::as_str)
-            .is_some_and(|url| !url.trim().is_empty());
-        if has_url {
-            continue;
-        }
-        if let Some(endpoint) = endpoints.get(&credential.id) {
-            let Some(object) = secret.as_object_mut() else {
-                continue;
-            };
-            object.insert("url".into(), Value::String(endpoint.clone()));
-            if let Ok(blob) = state.encrypt(&secret.to_string()) {
-                updates.push((credential.id, Some(blob), false));
-            }
-        } else {
-            updates.push((credential.id, None, true));
-        }
-    }
+    let endpoints = netbox_endpoints(sources);
+    let updates = credentials
+        .iter()
+        .filter_map(|credential| netbox_update(state, credential, &endpoints))
+        .collect::<Vec<_>>();
     if updates.is_empty() {
         return Ok(());
     }
@@ -656,6 +639,50 @@ pub(crate) fn backfill_netbox_urls(state: &crate::Shared) -> Result<(), crate::e
     Ok(())
 }
 
+fn netbox_endpoints(sources: Vec<(String, String)>) -> HashMap<String, String> {
+    let mut endpoints = HashMap::new();
+    for (credential_id, source_json) in sources {
+        let endpoint = serde_json::from_str::<Value>(&source_json)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("api_endpoint")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_string)
+            });
+        if let Some(endpoint) = endpoint {
+            endpoints.entry(credential_id).or_insert(endpoint);
+        }
+    }
+    endpoints
+}
+
+fn netbox_update(
+    state: &crate::Shared,
+    credential: &crate::db::Credential,
+    endpoints: &HashMap<String, String>,
+) -> Option<(String, Option<String>, bool)> {
+    let plain = state.decrypt(&credential.secret_blob).ok()?;
+    let mut secret = serde_json::from_str::<Value>(&plain).ok()?;
+    let has_url = secret
+        .get("url")
+        .and_then(Value::as_str)
+        .is_some_and(|url| !url.trim().is_empty());
+    if has_url {
+        return None;
+    }
+    if let Some(endpoint) = endpoints.get(&credential.id) {
+        let object = secret.as_object_mut()?;
+        object.insert("url".into(), Value::String(endpoint.clone()));
+        let blob = state.encrypt(&secret.to_string()).ok()?;
+        Some((credential.id.clone(), Some(blob), false))
+    } else {
+        Some((credential.id.clone(), None, true))
+    }
+}
+
 fn check_login(secret: &Value) -> Result<(), String> {
     require(text(secret, "username"), "username_is_missing")?;
     require(text(secret, "password"), "password_is_missing")?;
@@ -664,11 +691,18 @@ fn check_login(secret: &Value) -> Result<(), String> {
     Ok(())
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "credential preparation; split in a follow-up (#885)"
-)]
 fn ssh_material(
+    secret: &Value,
+    container: bool,
+    work: &Path,
+    env: &mut Vec<(String, String)>,
+    files: &mut Vec<(String, String)>,
+) {
+    ssh_files(secret, container, work, env, files);
+    ssh_auth(secret, container, work, env, files);
+}
+
+fn ssh_files(
     secret: &Value,
     container: bool,
     work: &Path,
@@ -719,6 +753,20 @@ fn ssh_material(
             guest(container, work, "become.pass"),
         ));
     }
+}
+
+fn ssh_auth(
+    secret: &Value,
+    container: bool,
+    work: &Path,
+    env: &mut Vec<(String, String)>,
+    files: &mut Vec<(String, String)>,
+) {
+    let username = text(secret, "username");
+    let password = text(secret, "password");
+    let become_method = text(secret, "become_method");
+    let become_username = text(secret, "become_username");
+    let become_password = text(secret, "become_password");
     let mut auth = Map::new();
     if !username.is_empty() {
         auth.insert("ansible_user".into(), Value::String(username.into()));

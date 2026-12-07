@@ -24,10 +24,6 @@ use super::model::{Action, End, Frequency, Input, Rule, Step};
 
 const SCAN_LIMIT: u32 = 200_000;
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "schedule parser; split in a follow-up (#885)"
-)]
 pub(crate) fn parse(input: &Input<'_>) -> Result<Rule, &'static str> {
     let timezone =
         crate::timezone::get(input.timezone).ok_or("schedule_needs_a_known_time_zone")?;
@@ -42,53 +38,71 @@ pub(crate) fn parse(input: &Input<'_>) -> Result<Rule, &'static str> {
         "monthly" => Frequency::Monthly,
         _ => return Err("schedule_repeat_is_invalid"),
     };
-    let weekdays = if frequency == Frequency::Weekly {
-        let mut days = Vec::new();
-        for code in input.weekdays {
-            let day = weekday(code).ok_or("schedule_needs_a_weekday")?;
-            if !days.contains(&day) {
-                days.push(day);
-            }
-        }
-        if days.is_empty() {
-            return Err("schedule_needs_a_weekday");
-        }
-        days.sort_by_key(|day| day.to_monday_zero_offset());
-        days
-    } else {
-        Vec::new()
-    };
-    let end = match (frequency, input.end_kind) {
-        (Frequency::Once, _) => End::Never,
-        (_, "never") => End::Never,
-        (_, "after") => {
-            let count = u32::try_from(input.end_count.ok_or("schedule_count_is_invalid")?)
-                .map_err(|_| "schedule_count_is_invalid")?;
-            if !(1..=999).contains(&count) {
-                return Err("schedule_count_is_invalid");
-            }
-            End::After(count)
-        }
-        (_, "on_date") => {
-            let raw = input.end_date.ok_or("schedule_end_date_is_invalid")?;
-            let date =
-                Date::strptime("%Y-%m-%d", raw).map_err(|_| "schedule_end_date_is_invalid")?;
-            if date < start_date {
-                return Err("schedule_end_date_is_invalid");
-            }
-            End::OnDate(date)
-        }
-        _ => return Err("schedule_end_is_invalid"),
-    };
-    let rule = Rule {
+    let weekdays = parse_weekdays(frequency, input.weekdays)?;
+    let end = parse_end(
+        frequency,
+        input.end_kind,
+        input.end_count,
+        input.end_date,
+        start_date,
+    )?;
+    Ok(Rule {
         timezone,
         start_date,
         start_time,
         frequency,
         weekdays,
         end,
-    };
-    Ok(rule)
+    })
+}
+
+fn parse_weekdays(frequency: Frequency, codes: &[String]) -> Result<Vec<Weekday>, &'static str> {
+    if frequency != Frequency::Weekly {
+        return Ok(Vec::new());
+    }
+    let mut days = Vec::new();
+    for code in codes {
+        let day = weekday(code).ok_or("schedule_needs_a_weekday")?;
+        if !days.contains(&day) {
+            days.push(day);
+        }
+    }
+    if days.is_empty() {
+        return Err("schedule_needs_a_weekday");
+    }
+    days.sort_by_key(|day| day.to_monday_zero_offset());
+    Ok(days)
+}
+
+fn parse_end(
+    frequency: Frequency,
+    end_kind: &str,
+    end_count: Option<i64>,
+    end_date: Option<&str>,
+    start_date: Date,
+) -> Result<End, &'static str> {
+    match (frequency, end_kind) {
+        (Frequency::Once, _) => Ok(End::Never),
+        (_, "never") => Ok(End::Never),
+        (_, "after") => {
+            let count = u32::try_from(end_count.ok_or("schedule_count_is_invalid")?)
+                .map_err(|_| "schedule_count_is_invalid")?;
+            if !(1..=999).contains(&count) {
+                return Err("schedule_count_is_invalid");
+            }
+            Ok(End::After(count))
+        }
+        (_, "on_date") => {
+            let raw = end_date.ok_or("schedule_end_date_is_invalid")?;
+            let date =
+                Date::strptime("%Y-%m-%d", raw).map_err(|_| "schedule_end_date_is_invalid")?;
+            if date < start_date {
+                return Err("schedule_end_date_is_invalid");
+            }
+            Ok(End::OnDate(date))
+        }
+        _ => Err("schedule_end_is_invalid"),
+    }
 }
 
 /// A start more than one calendar year before today, or more than ten years
@@ -628,10 +642,6 @@ async fn pass(state: &Shared, startup: bool) -> AppResult<()> {
     Ok(())
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "schedule parser; split in a follow-up (#885)"
-)]
 async fn one(state: &Shared, item: &Schedule, now: Timestamp, startup: bool) -> AppResult<()> {
     let rule = rule_from(item).map_err(ApiError::bad)?;
     let count = u32::try_from(item.occurrence_count).unwrap_or(0);
@@ -644,54 +654,74 @@ async fn one(state: &Shared, item: &Schedule, now: Timestamp, startup: bool) -> 
     }
     let count = i64::from(decided.occurrence_count);
     match decided.action {
-        Action::Idle => {
-            if item.next_run_at.as_deref() != next.as_deref() || item.occurrence_count != count {
-                let db = state.store();
-                db.advance_schedule(&item.id, next.as_deref(), count)?;
-            }
+        Action::Idle => advance_idle(state, item, next.as_deref(), count),
+        Action::Miss(at) => record_miss(state, item, next.as_deref(), count, at),
+        Action::Fire(at) => fire(state, item, next.as_deref(), count, at).await,
+    }
+}
+
+fn advance_idle(state: &Shared, item: &Schedule, next: Option<&str>, count: i64) -> AppResult<()> {
+    if item.next_run_at.as_deref() != next || item.occurrence_count != count {
+        let db = state.store();
+        db.advance_schedule(&item.id, next, count)?;
+    }
+    Ok(())
+}
+
+fn record_miss(
+    state: &Shared,
+    item: &Schedule,
+    next: Option<&str>,
+    count: i64,
+    at: Timestamp,
+) -> AppResult<()> {
+    let db = state.store();
+    db.advance_schedule(&item.id, next, count)?;
+    db.note_miss(&item.id, Some(&format_utc(at)))?;
+    Ok(())
+}
+
+async fn fire(
+    state: &Shared,
+    item: &Schedule,
+    next: Option<&str>,
+    count: i64,
+    at: Timestamp,
+) -> AppResult<()> {
+    let actor = launch_actor(item);
+    let allowed = {
+        let db = state.store();
+        actor_may_launch(db, &item.team_id, actor)?
+    };
+    if !allowed {
+        tracing::warn!(
+            schedule = %item.id,
+            user = actor,
+            "scheduled run skipped because that user cannot start runs for this team"
+        );
+    }
+    let started = if allowed {
+        start(state, item, actor)
+    } else {
+        Err(ApiError::bad("schedule_needs_a_new_owner"))
+    };
+    if let Err(err) = &started {
+        if allowed {
+            tracing::warn!(schedule = %item.id, error = %err, "schedule did not start");
         }
-        Action::Miss(at) => {
-            let db = state.store();
-            db.advance_schedule(&item.id, next.as_deref(), count)?;
-            db.note_miss(&item.id, Some(&format_utc(at)))?;
-        }
-        Action::Fire(at) => {
-            let actor = launch_actor(item);
-            let allowed = {
-                let db = state.store();
-                actor_may_launch(db, &item.team_id, actor)?
-            };
-            if !allowed {
-                tracing::warn!(
-                    schedule = %item.id,
-                    user = actor,
-                    "scheduled run skipped because that user cannot start runs for this team"
-                );
-            }
-            let started = if allowed {
-                start(state, item, actor)
-            } else {
-                Err(ApiError::bad("schedule_needs_a_new_owner"))
-            };
-            if let Err(err) = &started {
-                if allowed {
-                    tracing::warn!(schedule = %item.id, error = %err, "schedule did not start");
-                }
-            }
-            let db = state.store();
-            db.advance_schedule(&item.id, next.as_deref(), count)?;
-            if started.is_err() {
-                db.note_miss(&item.id, Some(&format_utc(at)))?;
-            }
-            let block = if allowed {
-                None
-            } else {
-                Some("schedule_needs_a_new_owner")
-            };
-            if item.launch_block.as_deref() != block {
-                db.set_launch_block(&item.id, block)?;
-            }
-        }
+    }
+    let db = state.store();
+    db.advance_schedule(&item.id, next, count)?;
+    if started.is_err() {
+        db.note_miss(&item.id, Some(&format_utc(at)))?;
+    }
+    let block = if allowed {
+        None
+    } else {
+        Some("schedule_needs_a_new_owner")
+    };
+    if item.launch_block.as_deref() != block {
+        db.set_launch_block(&item.id, block)?;
     }
     Ok(())
 }

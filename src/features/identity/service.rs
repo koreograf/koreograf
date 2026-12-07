@@ -801,15 +801,31 @@ pub(super) fn normalize_dn(dn: &str) -> String {
     rdns.join(",")
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "authentication step; split in a follow-up (#885)"
-)]
 pub async fn authenticate(
     cfg: &LdapConfig,
     username: &str,
     password: &str,
 ) -> Result<LdapIdentity, String> {
+    let filter = validated_filter(cfg, username, password)?;
+    let settings = match connection_settings(cfg) {
+        Ok(settings) => settings,
+        Err(error) => {
+            tracing::warn!(url = %cfg.url, %error, "LDAP TLS setup failed");
+            return Err(format!("ldap tls setup: {error}"));
+        }
+    };
+    let (conn, mut ldap) = LdapConnAsync::with_settings(settings, &cfg.url)
+        .await
+        .map_err(|e| format!("LDAP connection: {e}"))?;
+    ldap3::drive!(conn);
+    service_bind(&mut ldap, cfg).await?;
+    let entry = find_user(&mut ldap, cfg, &filter).await?;
+    let identity = identify(&mut ldap, cfg, &entry, username, password).await?;
+    let _ = ldap.unbind().await;
+    Ok(identity)
+}
+
+fn validated_filter(cfg: &LdapConfig, username: &str, password: &str) -> Result<String, String> {
     if password.is_empty() {
         return Err("empty_password".into());
     }
@@ -824,24 +840,23 @@ pub async fn authenticate(
     if ldap3::parse_filter(&filter).is_err() {
         return Err("the_ldap_filter_is_invalid".into());
     }
-    let settings = match connection_settings(cfg) {
-        Ok(settings) => settings,
-        Err(error) => {
-            tracing::warn!(url = %cfg.url, %error, "LDAP TLS setup failed");
-            return Err(format!("ldap tls setup: {error}"));
-        }
-    };
-    let (conn, mut ldap) = LdapConnAsync::with_settings(settings, &cfg.url)
-        .await
-        .map_err(|e| format!("LDAP connection: {e}"))?;
-    ldap3::drive!(conn);
+    Ok(filter)
+}
 
+async fn service_bind(ldap: &mut ldap3::Ldap, cfg: &LdapConfig) -> Result<(), String> {
     ldap.simple_bind(&cfg.bind_dn, &cfg.bind_password)
         .await
         .map_err(|e| format!("service bind: {e}"))?
         .success()
         .map_err(|e| format!("service bind rejected: {e}"))?;
+    Ok(())
+}
 
+async fn find_user(
+    ldap: &mut ldap3::Ldap,
+    cfg: &LdapConfig,
+    filter: &str,
+) -> Result<SearchEntry, String> {
     let attrs = vec![
         "cn",
         "displayName",
@@ -851,7 +866,7 @@ pub async fn authenticate(
         "memberOf",
     ];
     let (entries, _) = ldap
-        .search(&cfg.user_base, Scope::Subtree, &filter, attrs)
+        .search(&cfg.user_base, Scope::Subtree, filter, attrs)
         .await
         .map_err(|e| format!("user search: {e}"))?
         .success()
@@ -864,15 +879,24 @@ pub async fn authenticate(
         let _ = ldap.unbind().await;
         return Err("the_user_was_not_found_uniquely".into());
     };
-    let entry = SearchEntry::construct(raw_entry);
+    Ok(SearchEntry::construct(raw_entry))
+}
+
+async fn identify(
+    ldap: &mut ldap3::Ldap,
+    cfg: &LdapConfig,
+    entry: &SearchEntry,
+    username: &str,
+    password: &str,
+) -> Result<LdapIdentity, String> {
     let user_dn = entry.dn.clone();
-    let mut groups = attr_values(&entry, &cfg.group_attr);
+    let mut groups = attr_values(entry, &cfg.group_attr);
     if groups.is_empty() && !cfg.group_attr.eq_ignore_ascii_case("memberOf") {
-        groups = attr_values(&entry, "memberOf");
+        groups = attr_values(entry, "memberOf");
     }
-    let (account, from_directory) = directory_username(&entry, &cfg.username_attr, username);
-    let display = first_attr(&entry, "displayName")
-        .or_else(|| first_attr(&entry, "cn"))
+    let (account, from_directory) = directory_username(entry, &cfg.username_attr, username);
+    let display = first_attr(entry, "displayName")
+        .or_else(|| first_attr(entry, "cn"))
         .unwrap_or_else(|| account.clone());
 
     ldap.simple_bind(&user_dn, password)
@@ -890,13 +914,12 @@ pub async fn authenticate(
     // The user bind only checks the password. Group entries are often
     // readable by the service account alone, so search as that account.
     if groups.is_empty() {
-        groups = groups_as_service(&mut ldap, cfg, &user_dn, &account).await;
+        groups = groups_as_service(ldap, cfg, &user_dn, &account).await;
     }
-    let _ = ldap.unbind().await;
     Ok(LdapIdentity {
         username: account,
         display_name: display,
-        email: first_attr(&entry, "mail"),
+        email: first_attr(entry, "mail"),
         groups,
     })
 }
