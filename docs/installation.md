@@ -26,7 +26,7 @@ The preflight checks `ansible-playbook` 2.14 or newer, `tofu` 1.6 or newer, a PO
 
 The paths differ when a package manager or Homebrew prefix installs elsewhere. The preflight reports the path it found, not the contents of `PATH`.
 
-The UI is at `http://127.0.0.1:8080`. The language menu at the bottom of the sidebar and on the sign-in page switches the language. Create-lists share the same pill button, for example `+ Projekt`, `+ Zugang`, and `+ Umgebung` (English: `+ Project`, `+ Credential`, `+ Environment`). Without `KOREOGRAF_ADMIN_PASSWORD`, the first start writes the password to `data/initial-admin-password` (mode `0600`) and logs the path. The password is not in the log. The process removes the file after the first successful sign-in of `admin` or after the admin password changes. Set a new password of at least 8 characters on the account page.
+The UI is at `http://127.0.0.1:8080`. The process listens on `0.0.0.0:8080` by default, so the UI answers on every interface; set `KOREOGRAF_BIND=127.0.0.1:8080` to restrict it to localhost. The language menu at the bottom of the sidebar and on the sign-in page switches the language. Create-lists share the same pill button, for example `+ Projekt`, `+ Zugang`, and `+ Umgebung` (English: `+ Project`, `+ Credential`, `+ Environment`). Without `KOREOGRAF_ADMIN_PASSWORD`, the first start writes the password to `data/initial-admin-password` (mode `0600`) and logs the path. The password is not in the log. The process removes the file after the first successful sign-in of `admin` or after the admin password changes. Set a new password of at least 8 characters on the account page.
 
 `KOREOGRAF_DATABASE_URL` with a `postgres://` or `postgresql://` value selects PostgreSQL; SQLite stays the default. Move an existing SQLite install with **Settings → Database** or `koreograf db migrate --to <url>` while the server is stopped. Requirements, per-install examples, and the migration guide are in [PostgreSQL](postgresql.md). Environment variables, including the runner mode, the database URL, the password file, and TLS, are in [Configuration](configuration.md).
 
@@ -119,7 +119,9 @@ docker compose cp koreograf:/var/lib/koreograf/initial-admin-password - | tar -x
 
 The service sets `restart: unless-stopped`, so it starts again after a Docker daemon restart or a host reboot. A container stopped with `docker compose stop` stays stopped.
 
-Koreograf removes that file after the first successful sign-in of `admin` and after the admin password changes, so read it before you sign in. Set a new password of at least 8 characters on the account page. If the file is still there, the image has no `rm`, so a one-off `alpine` container on the same volume deletes it. The volume is `<project>_koreograf-data`, so a checkout named `Koreograf` uses `koreograf_koreograf-data`; `docker volume ls` shows it:
+Lists open their create and edit forms as overlays, so the list stays in view. A template uses tabs for General, Target, Options, and Variables. `#/templates?new=1` and `#/templates?edit=<id>&tab=target` open the same overlay after a reload, and Back closes it. A workflow is created in a small overlay and then opens in the editor.
+
+Koreograf removes that file after the first successful sign-in of `admin` and after the admin password changes, so read it before you sign in. Set a new password of at least 8 characters on the account page. If the file is still there, the image has no `rm`, so a one-off `alpine` container on the same volume deletes it. The volume is `<project>_koreograf-data`. Compose takes the project name from the directory name, folded to lowercase, and `COMPOSE_PROJECT_NAME` overrides it. A checkout named `Koreograf` uses `koreograf_koreograf-data`, and `docker volume ls` shows it:
 
 ```bash
 docker run --rm -v koreograf_koreograf-data:/data alpine rm /data/initial-admin-password
@@ -136,7 +138,7 @@ sudo chown 10001:10001 postgres-password
 docker compose -f docker-compose.yml -f docker-compose.postgres.yml up -d
 ```
 
-Both services use `restart: unless-stopped`, and the base hardening stays in place. The overlay forwards `KOREOGRAF_DATABASE_URL`, `KOREOGRAF_DATABASE_PASSWORD_FILE`, and `KOREOGRAF_DATABASE_POOL_SIZE`; the password is only in `postgres-password`. `sslmode=disable` is safe only inside that private network. Requirements, the backup hint, and the move from an existing SQLite volume are in [PostgreSQL](postgresql.md#docker-compose).
+Both services use `restart: unless-stopped`, and the base hardening stays in place. The overlay forwards `KOREOGRAF_DATABASE_URL`, `KOREOGRAF_DATABASE_PASSWORD_FILE`, and `KOREOGRAF_DATABASE_POOL_SIZE`; the password is only in `postgres-password`. `sslmode=disable` is safe only inside that private network. The overlay is for fresh installs; to keep an existing SQLite volume, migrate before the first overlay start. Requirements, the backup hint, and the move from an existing SQLite volume are in [PostgreSQL](postgresql.md#docker-compose).
 
 ### Company certificate authorities
 
@@ -151,7 +153,7 @@ volumes:
 The same certificates apply to LDAP, NetBox, and git. Git gets them through a bundle in `/tmp`, so the image needs no `update-ca-certificates` and stays `scratch`. The Helm chart mounts the same path when `caDirectory.enabled` is true; set `caDirectory.hostPath` to the directory on the node. A job container receives that trust store as well: the system bundle on the controller, plus every certificate in this directory. The file is `ca-bundle.pem` in the job work directory. Git, curl, and Python read it through `GIT_SSL_CAINFO`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, and `CURL_CA_BUNDLE`. A missing or empty system bundle leaves the image trust store unchanged.
 
 Compose pulls `ghcr.io/koreograf/koreograf:0.1.0-alpha.18`. <!-- x-release-please-version -->
-It does not compile. Build this checkout without replacing that published tag:
+It does not compile. This quick start describes that release. Features merged into `main` after it are not in the published image until the next release. Build this checkout without replacing that published tag:
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.build.yml up --build -d
@@ -239,7 +241,7 @@ Leave `KOREOGRAF_DATA_HOST` empty. Koreograf reads the daemon path of the `koreo
 
 The named volume in the file is `koreograf-data`. Compose prefixes the project name, so `docker volume ls` shows `<project>_koreograf-data`. The project name is the directory name in lowercase unless `COMPOSE_PROJECT_NAME` is set. A checkout named `Koreograf` therefore uses `koreograf_koreograf-data`.
 
-Copy `.env.example` to `.env` when a forwarded variable should change. Compose reads `.env` for substitution and ignores `KOREOGRAF_BIND`, `KOREOGRAF_DATA`, `KOREOGRAF_WEB`, and `KOREOGRAF_EXAMPLES` from that file. Those four are fixed in `docker-compose.yml`. Log format and the database URL are forwarded. A proxy variable is forwarded only when it is set. A value already exported in the shell is used for that substitution too. The two lists are in [Configuration](configuration.md#docker-compose).
+Copy `.env.example` to `.env` when a forwarded variable should change. Compose reads `.env` for substitution and ignores `KOREOGRAF_BIND`, `KOREOGRAF_DATA`, `KOREOGRAF_WEB`, and `KOREOGRAF_EXAMPLES` from that file. Those four are fixed in `docker-compose.yml`. Comments in that file are English. Log format and the database URL are forwarded. A proxy variable is forwarded only when it is set. A value already exported in the shell is used for that substitution too. The two lists are in [Configuration](configuration.md#docker-compose).
 
 A path project is a directory inside the container, not a path on your laptop. The migration variables are in [Move from a binary or systemd install](#move-from-a-binary-or-systemd-install). Mount it and allow that directory. The stock compose file does not forward `KOREOGRAF_PROJECT_ROOTS`. Add the variable to the existing `environment` map, and add the mount next to `koreograf-data`:
 

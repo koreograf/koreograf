@@ -18,6 +18,7 @@ These stay out of the beta contract. Changing one of them needs a new statement 
 - **Trusted network only.** There is no hardening for the public internet and no access control beyond a team and its roles. Put TLS and an access control layer in front of the UI when other machines reach it. See [Security](security.md).
 - **No high availability.** There is no leader election, no shared queue, and no failover. One process runs the jobs, and the counters in `/metrics` live in that process.
 - **One replica.** `replicaCount` stays `1` in the Helm chart. A second pod on the same SQLite file loses writes. PostgreSQL is a second backend, not a way to run more than one pod.
+- **No AWX feature parity.** Koreograf is not a rebuild of Semaphore, and it has no surveys and no Receptor.
 
 ## Breaking changes
 
