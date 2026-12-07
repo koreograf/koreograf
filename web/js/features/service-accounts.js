@@ -5,7 +5,7 @@ import { deny, handle, markSaved, roleLabel, route, shell } from "../core/app.js
 import { addLink, esc, h, roleOptions, table } from "../core/dom.js";
 import { editQuery, openEditDialog, rememberEditHash } from "../core/edit.js";
 import { authSourceLabel, sourceLabel, tokenExpiryCell, tokenScopeCell, when } from "../core/format.js";
-import { DISPLAY_NAME_MAX_LENGTH, displayNameError, displayNameHint, showFieldError } from "../core/forms.js";
+import { DISPLAY_NAME_MAX_LENGTH, displayNameError, displayNameHint, showFieldError, submitOnce } from "../core/forms.js";
 import { t } from "../core/i18n.js";
 import { registerRedirect, registerRoute } from "../core/router.js";
 
@@ -174,8 +174,7 @@ function openDetailDialog(item, initialTab = "") {
   });
   const form = dialog.overlay.querySelector("#service-account-token-form");
   if (form) {
-    form.addEventListener("submit", async (event) => {
-      event.preventDefault();
+    submitOnce(form, async () => {
       try {
         const created = await api("POST", `/api/v1/service-accounts/${encodeURIComponent(item.id)}/tokens`, serviceAccountTokenPayload(form));
         revealToken = created.secret;

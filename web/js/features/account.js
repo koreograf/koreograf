@@ -4,7 +4,7 @@ import { confirmDialog } from "../core/dialog.js";
 import { go, handle, markSaved, roleLabel, route, shell } from "../core/app.js";
 import { esc, h, table } from "../core/dom.js";
 import { authSourceLabel, emailLine, sourceLabel, tokenExpiryCell, tokenScopeCell, when } from "../core/format.js";
-import { DISPLAY_NAME_MAX_LENGTH, PASSWORD_MIN_LENGTH, displayNameError, displayNameHint, passwordHint, showFieldError } from "../core/forms.js";
+import { DISPLAY_NAME_MAX_LENGTH, PASSWORD_MIN_LENGTH, displayNameError, displayNameHint, passwordHint, showFieldError, submitOnce } from "../core/forms.js";
 import { t } from "../core/i18n.js";
 import { registerRoute } from "../core/router.js";
 
@@ -217,8 +217,7 @@ async function pageAccount() {
   }
   const tokenForm = document.querySelector("#token-form");
   if (tokenForm) {
-    tokenForm.addEventListener("submit", async (event) => {
-      event.preventDefault();
+    submitOnce(tokenForm, async () => {
       try {
         const days = tokenForm.expires_in_days.value;
         const payload = { name: tokenForm.name.value, scope: tokenForm.scope.value };
