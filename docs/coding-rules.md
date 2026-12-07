@@ -14,7 +14,7 @@ Bound every loop in the job runner. Set a timeout for every external call. Set a
 
 ### 3. Keep functions short
 
-The Clippy `too_many_lines` limit is 60 lines. The `cognitive_complexity` limit is 30. `clippy.toml` sets both thresholds, and `Cargo.toml` denies both lints. Split a function when the split removes complexity. Prefer less code.
+The Clippy `too_many_lines` limit is 60 lines. The `cognitive_complexity` limit is 30. `clippy.toml` sets both thresholds. `Cargo.toml` denies both lints. Split a function when the split removes complexity. Prefer less code.
 
 ### 4. Keep variables in the smallest scope
 
