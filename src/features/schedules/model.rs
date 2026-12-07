@@ -1,5 +1,6 @@
-use chrono::{DateTime, NaiveDate, NaiveTime, Utc, Weekday};
-use chrono_tz::Tz;
+use jiff::civil::{Date, Time, Weekday};
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Frequency {
@@ -14,14 +15,14 @@ pub(crate) enum Frequency {
 pub(crate) enum End {
     Never,
     After(u32),
-    OnDate(NaiveDate),
+    OnDate(Date),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Rule {
-    pub timezone: Tz,
-    pub start_date: NaiveDate,
-    pub start_time: NaiveTime,
+    pub timezone: TimeZone,
+    pub start_date: Date,
+    pub start_time: Time,
     pub frequency: Frequency,
     pub weekdays: Vec<Weekday>,
     pub end: End,
@@ -42,13 +43,13 @@ pub(crate) struct Input<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Action {
     Idle,
-    Fire(DateTime<Utc>),
-    Miss(DateTime<Utc>),
+    Fire(Timestamp),
+    Miss(Timestamp),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Step {
     pub action: Action,
     pub occurrence_count: u32,
-    pub next_run: Option<DateTime<Utc>>,
+    pub next_run: Option<Timestamp>,
 }

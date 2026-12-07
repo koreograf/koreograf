@@ -3157,7 +3157,7 @@ impl Metrics {
                 ))
                 .or_default()
                 .observe(closed.duration_ms as f64 / 1000.0);
-            let at = chrono::Utc::now().timestamp();
+            let at = jiff::Timestamp::now().as_second();
             let mut latest: BTreeMap<(String, String), bool> = BTreeMap::new();
             for run in &closed.hosts {
                 let key = (run.host.clone(), run.playbook.clone());

@@ -10,7 +10,7 @@
 mod common;
 
 use axum::http::StatusCode;
-use chrono::Months;
+
 use common::{Options, TestApp};
 use serde_json::{json, Value};
 
@@ -48,17 +48,16 @@ async fn a_start_more_than_ten_years_ahead_is_rejected() {
     let template_id = template["id"].as_str().unwrap().to_string();
     let schedules = format!("/api/templates/{template_id}/schedules");
 
-    let today = chrono::Utc::now()
-        .with_timezone(&chrono_tz::Europe::Berlin)
-        .date_naive();
+    let zone = jiff::tz::TimeZone::get("Europe/Berlin").expect("zone");
+    let today = jiff::Timestamp::now().to_zoned_datetime(zone).date();
     let limit = today
-        .checked_add_months(Months::new(120))
+        .checked_add(jiff::Span::new().months(120))
         .expect("ten years");
-    let exact = limit.format("%Y-%m-%d").to_string();
+    let exact = limit.strftime("%Y-%m-%d").to_string();
     let too_far = limit
-        .succ_opt()
+        .tomorrow()
         .expect("next day")
-        .format("%Y-%m-%d")
+        .strftime("%Y-%m-%d")
         .to_string();
 
     let (status, far) = app

@@ -1375,9 +1375,9 @@ async fn session_endpoints_return_the_documented_shape() {
 }
 
 fn token_seconds(created_at: &str, expires_at: &str) -> i64 {
-    let created = chrono::DateTime::parse_from_rfc3339(created_at).expect("created_at");
-    let expires = chrono::DateTime::parse_from_rfc3339(expires_at).expect("expires_at");
-    (expires - created).num_seconds()
+    let created: jiff::Timestamp = created_at.parse().expect("created_at");
+    let expires: jiff::Timestamp = expires_at.parse().expect("expires_at");
+    expires.duration_since(created).as_secs()
 }
 
 #[tokio::test(flavor = "multi_thread")]

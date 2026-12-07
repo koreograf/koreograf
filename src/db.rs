@@ -11,27 +11,36 @@ use crate::error::{ApiError, AppResult};
 pub(crate) const SCHEMA_VERSION: u32 = 20;
 const BASELINE_VERSION: u32 = 1;
 
+/// Stored timestamps keep the UTC RFC 3339 shape with second precision.
+const STORED_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
+
 /// A session row moves its last-seen time at most once per interval, so a
 /// request does not force a write on every call.
 pub(crate) const SESSION_TOUCH_SECS: i64 = 60;
 pub(crate) const SESSION_LIFETIME_SECS: i64 = 7 * 24 * 3600;
 
 pub fn now() -> String {
-    chrono::Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+    stored(jiff::Timestamp::now())
+}
+
+fn stored(at: jiff::Timestamp) -> String {
+    at.strftime(STORED_FORMAT).to_string()
 }
 
 pub fn plus_secs(secs: i64) -> String {
-    (chrono::Utc::now() + chrono::Duration::seconds(secs))
-        .format("%Y-%m-%dT%H:%M:%SZ")
-        .to_string()
+    jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_secs(secs))
+        .map_or_else(|_| now(), stored)
 }
 
 /// Timestamp `days` days in the past, in the stored UTC format.
 pub fn minus_days(days: u64) -> Option<String> {
     let days = i64::try_from(days).ok()?;
-    let duration = chrono::Duration::try_days(days)?;
-    let cutoff = chrono::Utc::now().checked_sub_signed(duration)?;
-    Some(cutoff.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+    let secs = days.checked_mul(86_400)?;
+    let cutoff = jiff::Timestamp::now()
+        .checked_sub(jiff::SignedDuration::from_secs(secs))
+        .ok()?;
+    Some(stored(cutoff))
 }
 
 pub fn has_expired(expires_at: Option<&str>) -> bool {
@@ -507,12 +516,12 @@ pub(crate) fn session_touch_due(last_seen_at: Option<&str>, now: &str) -> bool {
         return true;
     };
     let (Ok(last), Ok(now)) = (
-        chrono::DateTime::parse_from_rfc3339(last_seen_at),
-        chrono::DateTime::parse_from_rfc3339(now),
+        last_seen_at.parse::<jiff::Timestamp>(),
+        now.parse::<jiff::Timestamp>(),
     ) else {
         return true;
     };
-    now.signed_duration_since(last) >= chrono::Duration::seconds(SESSION_TOUCH_SECS)
+    now.duration_since(last).as_secs() >= SESSION_TOUCH_SECS
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1594,5 +1603,19 @@ mod tests {
             "the error names the minimum upgrade release: {err}"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stored_timestamps_keep_the_utc_second_format() {
+        let at: jiff::Timestamp = "2026-03-29T01:30:00Z".parse().expect("timestamp");
+        assert_eq!(stored(at), "2026-03-29T01:30:00Z");
+        let earlier: jiff::Timestamp = "2026-03-29T00:30:00Z".parse().expect("timestamp");
+        assert_eq!(at.duration_since(earlier).as_secs(), 3_600);
+        assert_eq!(stored(jiff::Timestamp::now()).len(), 20);
+        let cutoff = minus_days(1).expect("cutoff");
+        assert_eq!(cutoff.len(), 20);
+        assert!(cutoff < now());
+        let offset: jiff::Timestamp = "2026-03-29T03:30:00+02:00".parse().expect("timestamp");
+        assert_eq!(stored(offset), "2026-03-29T01:30:00Z");
     }
 }

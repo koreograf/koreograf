@@ -48,12 +48,10 @@ fn query_date(value: Option<String>, field: &str) -> AppResult<String> {
     if value.is_empty() {
         return Ok(value);
     }
-    let parsed = chrono::DateTime::parse_from_rfc3339(&value)
+    let parsed = jiff::fmt::temporal::DateTimeParser::new()
+        .parse_timestamp(&value)
         .map_err(|_| ApiError::bad_vars("invalid_query_parameter", [("field", field)]))?;
-    Ok(parsed
-        .with_timezone(&chrono::Utc)
-        .format("%Y-%m-%dT%H:%M:%SZ")
-        .to_string())
+    Ok(parsed.strftime("%Y-%m-%dT%H:%M:%SZ").to_string())
 }
 
 #[derive(Serialize)]

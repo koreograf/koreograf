@@ -201,7 +201,10 @@ async fn sync_template_write_and_launch_are_recorded() {
     assert_eq!(sync["object_id"], project_id);
     assert_eq!(sync["object_name"], project_name);
     assert_eq!(sync["result"], "success");
-    chrono::DateTime::parse_from_rfc3339(sync["created_at"].as_str().expect("created"))
+    sync["created_at"]
+        .as_str()
+        .expect("created")
+        .parse::<jiff::Timestamp>()
         .expect("time");
 
     let write = item(items, "create", "template");
