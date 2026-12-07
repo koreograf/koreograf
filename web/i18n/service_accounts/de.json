@@ -2,6 +2,7 @@
   "creator": "Ersteller",
   "delete_this_service_account": "Dienstkonto \"{name}\" löschen? Seine Tokens werden mit entfernt.",
   "disable_service_account": "Dienstkonto deaktivieren",
+  "disable_service_account_body": "Dienstkonto \"{name}\" deaktivieren? Seine Tokens funktionieren weiter.",
   "enable_service_account": "Dienstkonto aktivieren",
   "new_service_account": "Dienstkonto anlegen",
   "search_service_accounts": "Dienstkonten suchen",

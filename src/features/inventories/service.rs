@@ -1709,23 +1709,14 @@ async fn client(
             Ok(Ok(addresses)) => addresses.collect(),
             Ok(Err(_)) | Err(_) if proxied => Vec::new(),
             Ok(Err(_)) => {
-                return Err(crate::error::message(
-                    "netbox_is_not_reachable_err",
-                    &[("err", "the NetBox address could not be resolved")],
-                ));
+                return Err(not_reachable(&source.api_endpoint));
             }
             Err(_) => {
-                return Err(crate::error::message(
-                    "netbox_is_not_reachable_err",
-                    &[("err", "the NetBox address lookup timed out")],
-                ));
+                return Err(not_reachable(&source.api_endpoint));
             }
         };
         if addresses.is_empty() && !proxied {
-            return Err(crate::error::message(
-                "netbox_is_not_reachable_err",
-                &[("err", "the NetBox address could not be resolved")],
-            ));
+            return Err(not_reachable(&source.api_endpoint));
         }
         if addresses.iter().any(|address| blocked_ip(address.ip())) {
             return Err("netbox_endpoint_is_blocked".into());
@@ -2265,6 +2256,11 @@ fn origin(url: &str) -> Option<String> {
     }
 }
 
+fn not_reachable(url: &str) -> String {
+    let host = origin(url).unwrap_or_else(|| url.to_string());
+    crate::error::message("netbox_is_not_reachable", &[("host", &host)])
+}
+
 async fn get_json(client: &reqwest::Client, url: &str, token: &str) -> Result<Value, String> {
     let response = client
         .get(url)
@@ -2272,10 +2268,7 @@ async fn get_json(client: &reqwest::Client, url: &str, token: &str) -> Result<Va
         .header("Accept", "application/json")
         .send()
         .await
-        .map_err(|err| {
-            let detail = err.to_string();
-            crate::error::message("netbox_is_not_reachable_err", &[("err", &detail)])
-        })?;
+        .map_err(|_| not_reachable(url))?;
     let status = response.status();
     let text = response.text().await.map_err(|err| {
         let detail = err.to_string();

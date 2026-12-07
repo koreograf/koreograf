@@ -101,6 +101,24 @@ test("the trigger confirmation starts exactly one job", async ({ page }) => {
   expect(await jobCount(page)).toBe(before + 1);
 });
 
+test("a webhook without a target marks the select invalid", async ({ page }) => {
+  const suffix = `${test.info().project.name}-${Date.now()}`.replace(/\s+/g, "-");
+  await signInEnglish(page);
+  await createTemplate(page, `Hook target required ${suffix}`);
+  await page.goto("/#/hooks?new=1");
+
+  const dialog = page.locator("#hook-dialog");
+  await expect(dialog.getByRole("heading", { name: "New webhook" })).toBeVisible();
+  await dialog.locator('input[name="name"]').fill(`Missing target ${suffix}`);
+  await dialog.locator('input[name="match_alertname"]').fill("DiskSpaceLow");
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+
+  const target = dialog.locator('select[name="target"]');
+  await expect(target).toHaveAttribute("aria-invalid", "true");
+  await expect(dialog.locator(".field-error")).toHaveText("Choose a target");
+  await expect(dialog).toBeVisible();
+});
+
 test("the deliveries table lists every webhook of the team", async ({ page }) => {
   const suffix = `${test.info().project.name}-${Date.now()}`.replace(/\s+/g, "-");
   await signInEnglish(page);

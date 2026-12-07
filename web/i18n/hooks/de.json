@@ -1,5 +1,6 @@
 {
   "alert_name": "Alertname",
+  "choose_a_webhook_target": "Wähle ein Ziel",
   "delete_this_webhook": "Webhook \"{name}\" löschen? Seine URL funktioniert danach nicht mehr.",
   "deliveries": "Eingänge",
   "delivery_retention_note": "Ältere Eingänge entfernt die Aufbewahrung: standardmäßig nach 30 Tagen und höchstens 1000 je Team.",

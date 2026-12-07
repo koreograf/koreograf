@@ -98,7 +98,7 @@ function tokenRows(tokens) {
 
 function tokenForm(secret) {
   const banner = secret
-    ? `<div class="banner good">
+    ? `<div class="banner good" role="status">
         <p>${h("api_tokens_hint")}</p>
         <p><code>${esc(secret)}</code> <button class="btn compact" type="button" data-copy="${esc(secret)}">${h("copy")}</button></p>
       </div>`
@@ -191,6 +191,8 @@ function openDetailDialog(item, initialTab = "") {
       } catch {}
     });
   });
+  const copy = revealed ? dialog.overlay.querySelector("[data-copy]") : null;
+  if (copy) copy.focus();
   dialog.overlay.querySelectorAll("[data-revoke-token]").forEach((button) => {
     button.addEventListener("click", async () => {
       if (!(await confirmDialog({ title: t("revoke"), body: t("delete_this_token", { name: button.dataset.name }), confirmLabel: t("revoke"), danger: true }))) return;
@@ -202,6 +204,16 @@ function openDetailDialog(item, initialTab = "") {
   });
   dialog.overlay.querySelectorAll("[data-leave-team]").forEach((button) => {
     button.addEventListener("click", async () => {
+      const row = (item.memberships || []).find((entry) => entry.team_id === button.dataset.leaveTeam);
+      const team = row
+        ? (row.organization_name ? `${row.organization_name} · ${row.team_name}` : row.team_name)
+        : "";
+      if (!(await confirmDialog({
+        title: t("remove"),
+        body: t("remove_membership_body", { name: item.display_name, team }),
+        confirmLabel: t("remove"),
+        danger: true,
+      }))) return;
       try {
         await api("DELETE", `/api/v1/teams/${encodeURIComponent(button.dataset.leaveTeam)}/members/${encodeURIComponent(item.id)}`);
         markSaved();
@@ -221,7 +233,17 @@ function openDetailDialog(item, initialTab = "") {
     } catch (error) { handle(error); }
   };
   const disable = dialog.overlay.querySelector("[data-disable-account]");
-  if (disable) disable.addEventListener("click", () => setDisabled(true));
+  if (disable) {
+    disable.addEventListener("click", async () => {
+      if (!(await confirmDialog({
+        title: t("disable_service_account"),
+        body: t("disable_service_account_body", { name: item.display_name }),
+        confirmLabel: t("disable_service_account"),
+        danger: true,
+      }))) return;
+      await setDisabled(true);
+    });
+  }
   const enable = dialog.overlay.querySelector("[data-enable-account]");
   if (enable) enable.addEventListener("click", () => setDisabled(false));
   const remove = dialog.overlay.querySelector("[data-delete-account]");

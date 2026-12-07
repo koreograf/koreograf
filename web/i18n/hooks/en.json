@@ -1,5 +1,6 @@
 {
   "alert_name": "Alert name",
+  "choose_a_webhook_target": "Choose a target",
   "delete_this_webhook": "Delete webhook \"{name}\"? Its URL stops working.",
   "deliveries": "Deliveries",
   "delivery_retention_note": "Retention removes older deliveries: after 30 days by default and at most 1000 per team.",

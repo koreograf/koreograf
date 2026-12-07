@@ -1784,7 +1784,15 @@ async fn netbox_test_connection_reports_the_version_or_a_mapped_error() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{unreachable}");
     assert_eq!(
-        unreachable["error"], "netbox_is_not_reachable_err",
+        unreachable["error"], "netbox_is_not_reachable",
+        "{unreachable}"
+    );
+    assert_eq!(
+        unreachable["vars"]["host"], "http://127.0.0.1:9",
+        "{unreachable}"
+    );
+    assert!(
+        !unreachable.to_string().contains("error sending request"),
         "{unreachable}"
     );
 

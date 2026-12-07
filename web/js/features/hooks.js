@@ -4,7 +4,7 @@ import { can, go, handle, markSaved, needTeam, route, shell } from "../core/app.
 import { addLink, esc, h, table } from "../core/dom.js";
 import { clearEditHash, editQuery, openEditDialog } from "../core/edit.js";
 import { pill, when } from "../core/format.js";
-import { jsonObject } from "../core/forms.js";
+import { jsonObject, showFieldError } from "../core/forms.js";
 import { t } from "../core/i18n.js";
 import { registerRedirect, registerRoute } from "../core/router.js";
 
@@ -159,6 +159,12 @@ async function openHookDialog(item) {
       <label class="field"><span>${h("extra_variables_json")}</span><textarea name="extra_vars">${editing ? esc(JSON.stringify(item.extra_vars || {}, null, 2)) : "{}"}</textarea></label>`,
     submit: editing ? t("save") : t("create"),
     onSubmit: async ({ form, close }) => {
+      if (!form.target.value) {
+        const hasTargets = templates.length + workflows.length > 0;
+        showFieldError(form.target, t(hasTargets ? "choose_a_webhook_target" : "create_a_template_or_a_workflow_first"));
+        form.target.focus();
+        return;
+      }
       const payload = hookPayload(form);
       if (editing) await api("PUT", `/api/v1/hooks/${encodeURIComponent(item.id)}`, payload);
       else await api("POST", "/api/v1/hooks", payload);
