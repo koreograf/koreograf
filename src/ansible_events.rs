@@ -97,10 +97,6 @@ fn read_host_events(file: std::fs::File, scrub: Vec<String>, host: &str) -> Host
     read_host_events_with_limit(BufReader::new(file), scrub, host, MAX_HOST_SCAN_BYTES)
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "event parser; split in a follow-up (#885)"
-)]
 fn read_host_events_with_limit(
     mut reader: impl BufRead,
     scrub: Vec<String>,
@@ -135,88 +131,124 @@ fn read_host_events_with_limit(
             scan_limited = true;
             break;
         }
-        if line.last() == Some(&b'\n') {
-            line.pop();
-        }
-        if line.last() == Some(&b'\r') {
-            line.pop();
-        }
-        if line.len() > MAX_LINE_BYTES {
-            continue;
-        }
-        let Ok(raw) = std::str::from_utf8(&line) else {
-            continue;
-        };
-        let Some((event, stats)) = sanitize(raw, &scrub) else {
-            continue;
-        };
-        if stats {
-            continue;
-        }
-        let Ok(value) = serde_json::from_str::<Value>(&event) else {
-            continue;
-        };
-        match value.get("type").and_then(Value::as_str) {
-            Some("task_start") => {
-                headers.insert(task_key(&value), value);
-            }
-            Some("host_result") => {
-                if value.get("host").and_then(Value::as_str) != Some(host) {
-                    continue;
-                }
+        match scan_event(
+            &line,
+            &scrub,
+            host,
+            &mut headers,
+            &mut emitted,
+            &mut events,
+            &mut bytes,
+        ) {
+            ScanStep::Continue => {}
+            ScanStep::Matched => matched = true,
+            ScanStep::Full => {
                 matched = true;
-                let key = task_key(&value);
-                let mut items = Vec::with_capacity(2);
-                if let Some(header) = headers.get(&key) {
-                    if !emitted.contains(&key) {
-                        items.push(header.clone());
-                    }
-                }
-                items.push(value);
-                let sizes = items
-                    .iter()
-                    .map(|item| {
-                        serde_json::to_string(item)
-                            .map(|text| text.len())
-                            .unwrap_or(0)
-                    })
-                    .collect::<Vec<_>>();
-                let added = sizes
-                    .iter()
-                    .fold(0usize, |sum, size| sum.saturating_add(*size));
-                if events.len().saturating_add(items.len()) > MAX_HOST_EVENTS
-                    || bytes.saturating_add(added) > MAX_HOST_BYTES
-                {
-                    truncated = true;
-                    return HostEvents {
-                        events,
-                        truncated,
-                        reason: None,
-                    };
-                }
-                bytes = bytes.saturating_add(added);
-                events.extend(items);
-                emitted.insert(key);
+                truncated = true;
+                break;
             }
-            _ => {}
         }
     }
     if !matched {
-        return HostEvents {
-            events: Vec::new(),
-            truncated,
-            reason: Some(if scan_limited {
-                SCAN_LIMITED
-            } else {
-                UNKNOWN_HOST
-            }),
-        };
+        return unknown_host(truncated, scan_limited);
     }
     HostEvents {
         events,
         truncated,
         reason: None,
     }
+}
+
+fn unknown_host(truncated: bool, scan_limited: bool) -> HostEvents {
+    HostEvents {
+        events: Vec::new(),
+        truncated,
+        reason: Some(if scan_limited {
+            SCAN_LIMITED
+        } else {
+            UNKNOWN_HOST
+        }),
+    }
+}
+
+enum ScanStep {
+    Continue,
+    Matched,
+    Full,
+}
+
+fn scan_event(
+    line: &[u8],
+    scrub: &[String],
+    host: &str,
+    headers: &mut HashMap<String, Value>,
+    emitted: &mut HashSet<String>,
+    events: &mut Vec<Value>,
+    bytes: &mut usize,
+) -> ScanStep {
+    let Some(value) = parse_event_line(line, scrub) else {
+        return ScanStep::Continue;
+    };
+    match value.get("type").and_then(Value::as_str) {
+        Some("task_start") => {
+            headers.insert(task_key(&value), value);
+            ScanStep::Continue
+        }
+        Some("host_result") => {
+            if value.get("host").and_then(Value::as_str) != Some(host) {
+                return ScanStep::Continue;
+            }
+            if push_host_result(value, headers, emitted, events, bytes) {
+                ScanStep::Matched
+            } else {
+                ScanStep::Full
+            }
+        }
+        _ => ScanStep::Continue,
+    }
+}
+
+fn parse_event_line(line: &[u8], scrub: &[String]) -> Option<Value> {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    if line.len() > MAX_LINE_BYTES {
+        return None;
+    }
+    let raw = std::str::from_utf8(line).ok()?;
+    let (event, stats) = sanitize(raw, scrub)?;
+    if stats {
+        return None;
+    }
+    serde_json::from_str(&event).ok()
+}
+
+fn push_host_result(
+    value: Value,
+    headers: &HashMap<String, Value>,
+    emitted: &mut HashSet<String>,
+    events: &mut Vec<Value>,
+    bytes: &mut usize,
+) -> bool {
+    let key = task_key(&value);
+    let mut items = Vec::with_capacity(2);
+    if let Some(header) = headers.get(&key) {
+        if !emitted.contains(&key) {
+            items.push(header.clone());
+        }
+    }
+    items.push(value);
+    let added = items.iter().fold(0usize, |sum, item| {
+        sum.saturating_add(serde_json::to_string(item).map_or(0, |text| text.len()))
+    });
+    if events.len().saturating_add(items.len()) > MAX_HOST_EVENTS
+        || bytes.saturating_add(added) > MAX_HOST_BYTES
+    {
+        return false;
+    }
+    *bytes = bytes.saturating_add(added);
+    events.extend(items);
+    emitted.insert(key);
+    true
 }
 
 fn task_key(event: &Value) -> String {
@@ -430,126 +462,16 @@ impl Capture {
     }
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "event parser; split in a follow-up (#885)"
-)]
 fn sanitize(raw: &str, scrub: &[String]) -> Option<(String, bool)> {
     let value: Value = serde_json::from_str(raw).ok()?;
     let input = value.as_object()?;
     let kind = input.get("type")?.as_str()?;
     let mut out = Map::new();
     let stats = match kind {
-        "play_start" => {
-            let play = text_field(input, "play", scrub)?;
-            out.insert("type".into(), Value::String(kind.into()));
-            out.insert("play".into(), Value::String(play));
-            copy_numbers(input, &mut out, &["index"]);
-            false
-        }
-        "task_start" => {
-            let task = text_field(input, "task", scrub)?;
-            out.insert("type".into(), Value::String(kind.into()));
-            out.insert("task".into(), Value::String(task));
-            if let Some(play) = text_field(input, "play", scrub) {
-                out.insert("play".into(), Value::String(play));
-            }
-            if let Some(role) = text_field(input, "role", scrub) {
-                out.insert("role".into(), Value::String(role));
-            }
-            copy_numbers(input, &mut out, &["index", "play_index"]);
-            if let Some(handler) = input.get("handler").and_then(Value::as_bool) {
-                if handler {
-                    out.insert("handler".into(), Value::Bool(true));
-                }
-            }
-            false
-        }
-        "host_result" => {
-            let host = text_field(input, "host", scrub)?;
-            let status = input.get("status")?.as_str()?;
-            if !matches!(
-                status,
-                "ok" | "changed" | "failed" | "skipped" | "unreachable"
-            ) {
-                return None;
-            }
-            out.insert("type".into(), Value::String(kind.into()));
-            out.insert("host".into(), Value::String(host));
-            out.insert("status".into(), Value::String(status.into()));
-            for key in ["play", "task", "role"] {
-                if let Some(text) = text_field(input, key, scrub) {
-                    out.insert(key.into(), Value::String(text));
-                }
-            }
-            copy_numbers(input, &mut out, &["index", "play_index", "rc"]);
-            if let Some(duration) = input.get("duration").and_then(Value::as_f64) {
-                if let Some(number) = serde_json::Number::from_f64(duration) {
-                    if duration >= 0.0 {
-                        out.insert("duration".into(), Value::Number(number));
-                    }
-                }
-            }
-            for key in ["changed", "ignored"] {
-                if input.get(key).and_then(Value::as_bool) == Some(true) {
-                    out.insert(key.into(), Value::Bool(true));
-                }
-            }
-            let censored = input.get("censored").and_then(Value::as_bool) == Some(true)
-                || input.get("_ansible_no_log").and_then(Value::as_bool) == Some(true);
-            if censored {
-                out.insert("censored".into(), Value::Bool(true));
-            } else {
-                for key in ["msg", "stdout", "stderr"] {
-                    if let Some(text) = text_field(input, key, scrub) {
-                        out.insert(key.into(), Value::String(text));
-                    }
-                }
-                if let Some(text) = diff_field(input, scrub) {
-                    out.insert("diff".into(), Value::String(text));
-                }
-            }
-            false
-        }
-        "stats" => {
-            let total = input
-                .get("total")
-                .and_then(Value::as_i64)
-                .unwrap_or(0)
-                .max(0);
-            let part = input
-                .get("part")
-                .and_then(Value::as_i64)
-                .unwrap_or(0)
-                .max(0);
-            let parts = input
-                .get("parts")
-                .and_then(Value::as_i64)
-                .unwrap_or(0)
-                .max(0);
-            let hosts = input.get("hosts")?.as_array()?;
-            if hosts.len() > MAX_STATS_HOSTS {
-                return None;
-            }
-            let mut rows = Vec::with_capacity(hosts.len());
-            for host in hosts {
-                let row = host.as_object()?;
-                let name = text_field(row, "host", scrub)?;
-                let mut entry = Map::new();
-                entry.insert("host".into(), Value::String(name));
-                for key in STATS_FIELDS {
-                    let count = row.get(*key).and_then(Value::as_i64).unwrap_or(0).max(0);
-                    entry.insert((*key).into(), Value::Number(count.into()));
-                }
-                rows.push(Value::Object(entry));
-            }
-            out.insert("type".into(), Value::String(kind.into()));
-            out.insert("total".into(), Value::Number(total.into()));
-            out.insert("part".into(), Value::Number(part.into()));
-            out.insert("parts".into(), Value::Number(parts.into()));
-            out.insert("hosts".into(), Value::Array(rows));
-            true
-        }
+        "play_start" => sanitize_play_start(input, scrub, &mut out)?,
+        "task_start" => sanitize_task_start(input, scrub, &mut out)?,
+        "host_result" => sanitize_host_result(input, scrub, &mut out)?,
+        "stats" => sanitize_stats(input, scrub, &mut out)?,
         "playbook_end" => {
             out.insert("type".into(), Value::String(kind.into()));
             false
@@ -558,6 +480,134 @@ fn sanitize(raw: &str, scrub: &[String]) -> Option<(String, bool)> {
     };
     let line = serde_json::to_string(&Value::Object(out)).ok()?;
     Some((line, stats))
+}
+
+fn sanitize_play_start(
+    input: &Map<String, Value>,
+    scrub: &[String],
+    out: &mut Map<String, Value>,
+) -> Option<bool> {
+    let play = text_field(input, "play", scrub)?;
+    out.insert("type".into(), Value::String("play_start".into()));
+    out.insert("play".into(), Value::String(play));
+    copy_numbers(input, out, &["index"]);
+    Some(false)
+}
+
+fn sanitize_task_start(
+    input: &Map<String, Value>,
+    scrub: &[String],
+    out: &mut Map<String, Value>,
+) -> Option<bool> {
+    let task = text_field(input, "task", scrub)?;
+    out.insert("type".into(), Value::String("task_start".into()));
+    out.insert("task".into(), Value::String(task));
+    if let Some(play) = text_field(input, "play", scrub) {
+        out.insert("play".into(), Value::String(play));
+    }
+    if let Some(role) = text_field(input, "role", scrub) {
+        out.insert("role".into(), Value::String(role));
+    }
+    copy_numbers(input, out, &["index", "play_index"]);
+    if input.get("handler").and_then(Value::as_bool) == Some(true) {
+        out.insert("handler".into(), Value::Bool(true));
+    }
+    Some(false)
+}
+
+fn sanitize_host_result(
+    input: &Map<String, Value>,
+    scrub: &[String],
+    out: &mut Map<String, Value>,
+) -> Option<bool> {
+    let host = text_field(input, "host", scrub)?;
+    let status = input.get("status")?.as_str()?;
+    if !matches!(
+        status,
+        "ok" | "changed" | "failed" | "skipped" | "unreachable"
+    ) {
+        return None;
+    }
+    out.insert("type".into(), Value::String("host_result".into()));
+    out.insert("host".into(), Value::String(host));
+    out.insert("status".into(), Value::String(status.into()));
+    for key in ["play", "task", "role"] {
+        if let Some(text) = text_field(input, key, scrub) {
+            out.insert(key.into(), Value::String(text));
+        }
+    }
+    copy_numbers(input, out, &["index", "play_index", "rc"]);
+    if let Some(duration) = input.get("duration").and_then(Value::as_f64) {
+        if let Some(number) = serde_json::Number::from_f64(duration) {
+            if duration >= 0.0 {
+                out.insert("duration".into(), Value::Number(number));
+            }
+        }
+    }
+    for key in ["changed", "ignored"] {
+        if input.get(key).and_then(Value::as_bool) == Some(true) {
+            out.insert(key.into(), Value::Bool(true));
+        }
+    }
+    let censored = input.get("censored").and_then(Value::as_bool) == Some(true)
+        || input.get("_ansible_no_log").and_then(Value::as_bool) == Some(true);
+    if censored {
+        out.insert("censored".into(), Value::Bool(true));
+    } else {
+        for key in ["msg", "stdout", "stderr"] {
+            if let Some(text) = text_field(input, key, scrub) {
+                out.insert(key.into(), Value::String(text));
+            }
+        }
+        if let Some(text) = diff_field(input, scrub) {
+            out.insert("diff".into(), Value::String(text));
+        }
+    }
+    Some(false)
+}
+
+fn sanitize_stats(
+    input: &Map<String, Value>,
+    scrub: &[String],
+    out: &mut Map<String, Value>,
+) -> Option<bool> {
+    let total = input
+        .get("total")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0);
+    let part = input
+        .get("part")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0);
+    let parts = input
+        .get("parts")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+        .max(0);
+    let hosts = input.get("hosts")?.as_array()?;
+    if hosts.len() > MAX_STATS_HOSTS {
+        return None;
+    }
+    let mut rows = Vec::with_capacity(hosts.len());
+    for host in hosts {
+        let row = host.as_object()?;
+        let name = text_field(row, "host", scrub)?;
+        let mut entry = Map::new();
+        entry.insert("host".into(), Value::String(name));
+        for key in STATS_FIELDS {
+            let count = row.get(*key).and_then(Value::as_i64).unwrap_or(0).max(0);
+            entry.insert((*key).into(), Value::Number(count.into()));
+        }
+        rows.push(Value::Object(entry));
+    }
+    out.insert("type".into(), Value::String("stats".into()));
+    out.insert("total".into(), Value::Number(total.into()));
+    out.insert("part".into(), Value::Number(part.into()));
+    out.insert("parts".into(), Value::Number(parts.into()));
+    out.insert("hosts".into(), Value::Array(rows));
+    Some(true)
 }
 
 fn text_field(input: &Map<String, Value>, key: &str, scrub: &[String]) -> Option<String> {
