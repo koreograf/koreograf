@@ -224,6 +224,22 @@ test("a blank group name is rejected instead of dropped from the payload", async
   assert.throws(() => templateGroupPayload(rows), /name_is_missing_or_too_long/);
 });
 
+test("a duplicate group name is found before the payload is sent", async () => {
+  const { duplicateTemplateGroupIndex } = await load();
+  assert.equal(duplicateTemplateGroupIndex([
+    { id: "g1", name: "Order 1" },
+    { id: "g2", name: "Order 2" },
+  ]), -1);
+  assert.equal(duplicateTemplateGroupIndex([
+    { id: "g1", name: "Order 1" },
+    { id: null, name: " Order 1 " },
+  ]), 1);
+  assert.equal(duplicateTemplateGroupIndex([
+    { id: null, name: "  " },
+    { id: null, name: " " },
+  ]), -1);
+});
+
 test("the group delete note counts the affected templates", async () => {
   const { templateGroupDeleteMessage } = await load();
   const i18n = await import(pathToFileURL(join(__dirname, "..", "js", "core", "i18n.js")).href);

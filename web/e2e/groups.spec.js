@@ -1,6 +1,7 @@
 "use strict";
 
 const { expect, test } = require("@playwright/test");
+const AxeBuilder = require("@axe-core/playwright").default;
 const { password, username } = require("./env");
 const { post } = require("./api");
 
@@ -50,6 +51,17 @@ async function signInEnglish(page) {
 async function teamHeaders(page) {
   const profile = await page.evaluate(async () => (await fetch("/api/v1/me")).json());
   return { "X-Team-Id": profile.teams[0].id };
+}
+
+async function createGroups(page, names) {
+  const headers = await teamHeaders(page);
+  for (const [index, name] of names.entries()) {
+    const response = await post(page.request, "/api/v1/template-groups", {
+      headers,
+      data: { name, position: index },
+    });
+    expect(response.status()).toBe(201);
+  }
 }
 
 function escapeRegex(value) {
@@ -225,6 +237,94 @@ test("a blank group name shows an error and keeps the group and its template", a
   expect(groups.some((item) => item.id === group.id)).toBe(true);
   const templates = await (await page.request.get("/api/v1/templates", { headers })).json();
   expect(templates.find((item) => item.id === template.id).group_id).toBe(group.id);
+});
+
+test("moving a group with the keyboard keeps focus in its row and announces the position", async ({ page }) => {
+  test.setTimeout(60000);
+  const suffix = `${test.info().project.name}-${Date.now()}`.replace(/\s+/g, "-");
+  const names = [`Alpha ${suffix}`, `Beta ${suffix}`, `Gamma ${suffix}`];
+
+  await signInEnglish(page);
+  await createGroups(page, names);
+  await page.goto("/#/templates");
+  await expect(page.getByRole("heading", { level: 1, name: "Templates" })).toBeVisible();
+  await page.getByRole("button", { name: "Groups", exact: true }).click();
+  const groupDialog = page.locator("#template-groups-dialog");
+  await expect(groupDialog).toBeVisible();
+
+  const movedRow = groupDialog.locator(".group-row").filter({
+    has: page.getByRole("button", { name: `Delete group ${names[1]}`, exact: true }),
+  });
+  const up = movedRow.getByRole("button", { name: "Move group up", exact: true });
+  await up.focus();
+  await page.keyboard.press("Enter");
+
+  await expect.poll(
+    () => page.evaluate(() => {
+      const active = document.activeElement;
+      const row = active && active.closest ? active.closest("[data-group-row]") : null;
+      const input = row ? row.querySelector('input[name="group_name"]') : null;
+      return input ? input.value : null;
+    }),
+    { message: "focus stays inside the moved group row" },
+  ).toBe(names[1]);
+  await expect(groupDialog.locator("#template-group-status")).toHaveText(`Group ${names[1]} is now at position 1.`);
+  await expect(groupDialog.locator(".group-row").first().locator('input[name="group_name"]')).toHaveValue(names[1]);
+});
+
+test("every group name input has a unique accessible name", async ({ page }) => {
+  test.setTimeout(60000);
+  const suffix = `${test.info().project.name}-${Date.now()}`.replace(/\s+/g, "-");
+  const name = `Labelled ${suffix}`;
+
+  await signInEnglish(page);
+  await createGroups(page, [name]);
+  await page.goto("/#/templates");
+  await expect(page.getByRole("heading", { level: 1, name: "Templates" })).toBeVisible();
+  await page.getByRole("button", { name: "Groups", exact: true }).click();
+  const groupDialog = page.locator("#template-groups-dialog");
+  await expect(groupDialog).toBeVisible();
+
+  const labels = await groupDialog.locator('input[name="group_name"]').evaluateAll(
+    (inputs) => inputs.map((input) => input.getAttribute("aria-label")),
+  );
+  expect(new Set(labels).size).toBe(labels.length);
+  const namedRow = groupDialog.locator(".group-row").filter({
+    has: page.getByRole("button", { name: `Delete group ${name}`, exact: true }),
+  });
+  await expect(namedRow.locator('input[name="group_name"]')).toHaveAttribute("aria-label", /^Group \d+ name$/);
+
+  const result = await new AxeBuilder({ page }).include("#template-groups-dialog").withRules(["label"]).analyze();
+  expect(result.violations).toEqual([]);
+});
+
+test("duplicate group names are flagged before the dialog submits", async ({ page }) => {
+  test.setTimeout(60000);
+  const suffix = `${test.info().project.name}-${Date.now()}`.replace(/\s+/g, "-");
+  const name = `Duplicate ${suffix}`;
+
+  await signInEnglish(page);
+  await createGroups(page, [name]);
+  await page.goto("/#/templates");
+  await expect(page.getByRole("heading", { level: 1, name: "Templates" })).toBeVisible();
+  await page.getByRole("button", { name: "Groups", exact: true }).click();
+  const groupDialog = page.locator("#template-groups-dialog");
+  await expect(groupDialog).toBeVisible();
+
+  await groupDialog.locator('input[name="new_group_name"]').fill(name);
+  await groupDialog.getByRole("button", { name: "Add group", exact: true }).click();
+  const duplicateRow = groupDialog.locator(".group-row").last();
+  await expect(duplicateRow.locator('input[name="group_name"]')).toHaveValue(name);
+
+  let puts = 0;
+  page.on("request", (request) => {
+    if (request.method() === "PUT" && request.url().includes("/api/v1/template-groups")) puts += 1;
+  });
+  await groupDialog.getByRole("button", { name: "Save groups", exact: true }).click();
+  await expect(groupDialog).toBeVisible();
+  await expect(duplicateRow.locator('input[name="group_name"]')).toHaveAttribute("aria-invalid", "true");
+  await expect(duplicateRow.locator(".field-error")).toHaveText("That name is already used in this team.");
+  expect(puts).toBe(0);
 });
 
 test("keeps a long unspaced group name inside the phone header and form", async ({ page }) => {
