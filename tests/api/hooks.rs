@@ -505,3 +505,93 @@ async fn a_hook_can_be_edited_and_keeps_its_token() {
     assert_eq!(stored["created_at"], created["created_at"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deliveries_from_every_hook_are_listed_for_the_team() {
+    let harness = TestApp::boot("hook-deliveries-all", Options::default());
+    let (cookie, team) = harness.sign_in().await;
+
+    let (status, templates) = harness
+        .call("GET", "/api/templates", Some(&cookie), Some(&team), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{templates}");
+    let template_id = templates
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "Healthcheck")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let mut first_hook = String::new();
+    for name in ["Delivery Hook A", "Delivery Hook B"] {
+        let (status, hook) = harness
+            .call(
+                "POST",
+                "/api/hooks",
+                Some(&cookie),
+                Some(&team),
+                Some(json!({
+                    "name": name,
+                    "match_alertname": "DiskSpaceLow",
+                    "template_id": template_id
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{hook}");
+        let id = hook["id"].as_str().unwrap();
+        if first_hook.is_empty() {
+            first_hook = id.to_string();
+        }
+        let token = hook["token"].as_str().unwrap();
+        let (status, accepted) = harness
+            .call(
+                "POST",
+                &format!("/hooks/{id}/{token}"),
+                None,
+                None,
+                Some(json!({
+                    "status": "firing",
+                    "alerts": [{
+                        "status": "firing",
+                        "labels": {"alertname": "DiskSpaceLow", "instance": "web-1"}
+                    }]
+                })),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{accepted}");
+    }
+
+    let (status, deliveries) = harness
+        .call(
+            "GET",
+            "/api/hooks/deliveries",
+            Some(&cookie),
+            Some(&team),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{deliveries}");
+    let rows = deliveries.as_array().unwrap();
+    assert_eq!(rows.len(), 2, "{deliveries}");
+    let names: Vec<&str> = rows
+        .iter()
+        .filter_map(|item| item["hook_name"].as_str())
+        .collect();
+    assert!(names.contains(&"Delivery Hook A"), "{deliveries}");
+    assert!(names.contains(&"Delivery Hook B"), "{deliveries}");
+
+    let (status, alias) = harness
+        .call(
+            "GET",
+            &format!("/api/hooks/{first_hook}/deliveries"),
+            Some(&cookie),
+            Some(&team),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{alias}");
+    assert_eq!(alias, deliveries);
+}

@@ -40,6 +40,7 @@ pub(crate) fn routes() -> Router<Shared> {
         .route("/workflow-jobs/{id}/cancel", post(cancel_workflow_job))
         .route("/workflow-jobs/{id}/relaunch", post(relaunch_workflow_job))
         .route("/hooks", get(list_hooks).post(create_hook))
+        .route("/hooks/deliveries", get(list_deliveries))
         .route("/hooks/{id}", delete(delete_hook).put(update_hook))
         .route("/hooks/{id}/test", post(test_hook))
         .route("/hooks/{id}/deliveries", get(list_deliveries))

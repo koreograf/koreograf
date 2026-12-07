@@ -48,14 +48,12 @@ export function hookPayload(form) {
 
 async function pageHooks() {
   if (!needTeam()) return;
-  const [hooks, templates, workflows] = await Promise.all([
+  const [hooks, templates, workflows, deliveryRows] = await Promise.all([
     api("GET", "/api/v1/hooks"),
     api("GET", "/api/v1/templates"),
     api("GET", "/api/v1/workflows"),
+    api("GET", "/api/v1/hooks/deliveries"),
   ]);
-  const deliveryRows = hooks.length
-    ? await api("GET", `/api/v1/hooks/${encodeURIComponent(hooks[0].id)}/deliveries`)
-    : [];
   const origin = location.origin;
   const incoming = deliveryRows.map((item) =>
     `<tr><td>${esc(item.hook_name)}</td><td>${pill(item.status)}</td><td>${esc(item.summary)}</td><td class="small muted">${esc(when(item.created_at))}</td></tr>`
@@ -65,7 +63,7 @@ async function pageHooks() {
       <input class="search" id="hook-search" placeholder="${h("search_webhooks")}" autocomplete="off">
       <div id="hook-table"></div>
     </section>
-    <section class="card"><h2>${h("deliveries")}</h2><p class="small muted">${h("delivery_retention_note")}</p>${table([t("hook"), t("status"), t("summary"), t("time")], incoming)}</section>`,
+    <section class="card" id="delivery-table"><h2>${h("deliveries")}</h2><p class="small muted">${h("delivery_retention_note")}</p>${table([t("hook"), t("status"), t("summary"), t("time")], incoming)}</section>`,
     can("operator") ? addLink("#/hooks?new=1", "webhook_2") : "");
   const drawHooks = () => {
     const needle = document.querySelector("#hook-search").value.trim().toLowerCase();
