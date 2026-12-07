@@ -2,7 +2,7 @@
 
 const { expect, test } = require("@playwright/test");
 const { password, username } = require("./env");
-const { origin, post } = require("./api");
+const { post } = require("./api");
 
 async function signInEnglish(page) {
   await page.goto("/");
@@ -107,18 +107,11 @@ test("the deliveries table lists every webhook of the team", async ({ page }) =>
   const template = await createTemplate(page, `Hook delivery target ${suffix}`);
   const first = await createHook(page, `Hook delivery A ${suffix}`, template.id);
   const second = await createHook(page, `Hook delivery B ${suffix}`, template.id);
+  const headers = await teamHeaders(page);
 
   for (const hook of [first, second]) {
-    const response = await page.request.post(`${origin}/hooks/${hook.id}/${hook.token}`, {
-      data: {
-        status: "firing",
-        alerts: [{
-          status: "firing",
-          labels: { alertname: "DiskSpaceLow", instance: "web-1" },
-        }],
-      },
-    });
-    expect(response.ok()).toBeTruthy();
+    const response = await post(page.request, `/api/v1/hooks/${hook.id}/test`, { headers });
+    expect(response.status()).toBe(202);
   }
 
   await page.goto("/#/hooks");
