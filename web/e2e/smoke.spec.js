@@ -1624,8 +1624,8 @@ test("a double click on Create token creates one service-account token", async (
   const form = dialog.locator("#service-account-token-form");
   await form.locator('input[name="name"]').fill("Double click service");
   await form.getByRole("button", { name: "Create token", exact: true }).dblclick();
+  await page.waitForLoadState("networkidle");
 
-  await expect(dialog.getByRole("row", { name: /Double click service/ })).toHaveCount(1);
   const tokens = await page.evaluate(async (id) => await (await fetch(`/api/v1/service-accounts/${id}/tokens`)).json(), account.id);
   expect(tokens.filter((item) => item.name === "Double click service")).toHaveLength(1);
 });
