@@ -21,7 +21,8 @@ async function profile(page) {
 
 async function createMember(page, teamId, prefix, role) {
   const suffix = `${test.info().project.name}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`.replace(/\s+/g, "-");
-  const member = `${prefix}-${suffix}`;
+  const slug = prefix.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const member = `${slug}-${suffix}`;
   const displayName = `${prefix} ${suffix}`;
   const created = await post(page.request, "/api/v1/users", {
     data: {
