@@ -261,9 +261,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Shellcheck
         run: |
-          curl -fsSL -o /tmp/shellcheck.tar.xz https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
+          curl -fsSL -o /tmp/shellcheck.tar.xz https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz
           tar -xJf /tmp/shellcheck.tar.xz -C /tmp
-          /tmp/shellcheck-v0.11.0/shellcheck src/wrapper.sh examples/demo/health.sh examples/demo/escalate.sh packaging/*.sh tests/harness/scripts/image-entrypoint.sh tests/harness/scripts/image-smoke.sh
+          /tmp/shellcheck-v0.12.0/shellcheck src/wrapper.sh examples/demo/health.sh examples/demo/escalate.sh packaging/*.sh tests/harness/scripts/image-entrypoint.sh tests/harness/scripts/image-smoke.sh
 
   hooks:
     name: pre-commit
