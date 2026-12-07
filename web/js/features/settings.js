@@ -123,6 +123,7 @@ async function pageSettings(notice) {
   const panelHidden = (id) => activeTab === id ? "" : " hidden";
   shell(t("settings"), `<form class="card form" id="settings-form">
     ${saved}
+    <p class="banner bad" id="settings-error" role="alert" hidden></p>
     <p class="small muted">${h(source)}</p>
     <p class="small muted">${h("the_bind_address_data_directory_and_first_admin")}</p>
     ${settingsTabBar(activeTab)}
@@ -221,6 +222,20 @@ async function pageSettings(notice) {
     database: document.querySelector("#settings-panel-database"),
   };
   let currentTab = activeTab;
+  const errorBanner = document.querySelector("#settings-error");
+  const markTab = (tab) => {
+    const button = tabButtons.find((item) => item.dataset.settingsTab === tab);
+    if (!button) return;
+    button.classList.add("has-error");
+    button.setAttribute("aria-invalid", "true");
+  };
+  const unmarkTab = (tab) => {
+    const button = tabButtons.find((item) => item.dataset.settingsTab === tab);
+    if (!button) return;
+    button.classList.remove("has-error");
+    button.removeAttribute("aria-invalid");
+  };
+  const panelTab = (panel) => panel.id.replace("settings-panel-", "");
   const chooseTab = (next, focus) => {
     currentTab = ["directory", "proxy", "jobs", "assistant", "database"].includes(next) ? next : "directory";
     tabButtons.forEach((button) => {
@@ -258,6 +273,26 @@ async function pageSettings(notice) {
     });
   });
   chooseTab(activeTab, false);
+  form.addEventListener("invalid", (event) => {
+    const control = event.target;
+    const panel = control && control.closest ? control.closest(".settings-panel") : null;
+    if (!panel) return;
+    const tab = panelTab(panel);
+    markTab(tab);
+    chooseTab(tab, false);
+    errorBanner.textContent = t("the_marked_tab_has_an_invalid_field");
+    errorBanner.hidden = false;
+    control.focus();
+  }, true);
+  form.addEventListener("input", (event) => {
+    const panel = event.target && event.target.closest ? event.target.closest(".settings-panel") : null;
+    if (!panel || panel.querySelector(":invalid")) return;
+    unmarkTab(panelTab(panel));
+    if (!tabButtons.some((button) => button.classList.contains("has-error"))) {
+      errorBanner.hidden = true;
+      errorBanner.textContent = "";
+    }
+  });
   form.ldap_mode.addEventListener("change", () => {
     const ad = form.ldap_mode.value === "ad";
     const next = ad

@@ -801,7 +801,8 @@ textarea.secret-mask { -webkit-text-security: disc; }
 }
 .dialog-tab:hover { color: var(--ink); }
 .dialog-tab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
-.dialog-tab.has-error::after { content: " !"; color: var(--bad); font-weight: 700; }
+.dialog-tab.has-error::after,
+[data-settings-tab].has-error::after { content: " !"; color: var(--bad); font-weight: 700; }
 .dialog-panels, .dialog-panel { display: grid; gap: 10px; }
 .dialog-panel[hidden] { display: none; }
 .dialog-hint { margin: 0; }

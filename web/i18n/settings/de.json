@@ -42,6 +42,7 @@
   "the_bind_address_data_directory_and_first_admin": "Bind-Adresse, Datenverzeichnis und das erste Admin-Passwort bleiben am Prozess. Benutzer und die Sicherung haben eigene Seiten.",
   "the_environment_uses_a_proxy_that_is_neither": "Die Umgebung nutzt einen Proxy, der weder HTTP noch HTTPS ist. Speichern schaltet ihn für Git, NetBox und Aufträge aus.",
   "the_log_keeps_the_first_three_quarters_and_the_last": "Stdout und stderr behalten jeweils die ersten drei Viertel dieses Limits und das letzte Viertel. Der Download enthält dieses Protokoll.",
+  "the_marked_tab_has_an_invalid_field": "Der markierte Tab enthält ein ungültiges Feld. Korrigiere es und speichere erneut.",
   "the_mode_and_the_time_limit_apply_to": "Der Modus und das Zeitlimit gelten für den nächsten Auftrag.",
   "these_values_are_saved_and_apply_immediately": "Diese Werte sind gespeichert und gelten sofort.",
   "time_limit_in_seconds": "Zeitlimit in Sekunden",

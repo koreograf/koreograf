@@ -51,6 +51,25 @@ test("settings are one form with tab panels", async () => {
   assert.equal(document.querySelector("#settings-panel-jobs").hidden, true);
 });
 
+test("an invalid field in a hidden settings tab reveals and marks the tab", async () => {
+  await admin();
+  const router = await load("core/router.js");
+  location.hash = "#/settings";
+  await router.matchRoute("#/settings").handler();
+  const form = document.querySelector("#settings-form");
+  const control = document.querySelector('[name="job_timeout_secs"]');
+  document.querySelector('[data-settings-tab="proxy"]').dispatchEvent({ type: "click" });
+  assert.equal(document.querySelector("#settings-panel-jobs").hidden, true);
+  form.dispatchEvent({ type: "invalid", target: control });
+  const tab = document.querySelector("#settings-tab-jobs");
+  assert.equal(tab.getAttribute("aria-selected"), "true", "the invalid tab is not selected");
+  assert.equal(tab.getAttribute("aria-invalid"), "true", "the invalid tab is not marked");
+  assert.ok(tab.classList.contains("has-error"), "the invalid tab has no error mark");
+  assert.equal(document.querySelector("#settings-panel-jobs").hidden, false, "the invalid panel stays hidden");
+  assert.equal(document.activeElement, control, "the invalid field did not receive focus");
+  assert.equal(document.querySelector("#settings-error").hidden, false, "the error message is hidden");
+});
+
 test("the settings route only shows a banner after a save", async () => {
   await admin();
   const router = await load("core/router.js");
@@ -75,6 +94,7 @@ test("settings tab labels and panel styles are present", () => {
     }
   }
   assert.ok(stylesheet().includes(".settings-panel[hidden]"), "hidden settings panels still show");
+  assert.ok(stylesheet().includes("[data-settings-tab].has-error::after"), "a marked settings tab has no error sign");
 });
 
 test("a rejected directory filter marks the user filter field", async () => {
