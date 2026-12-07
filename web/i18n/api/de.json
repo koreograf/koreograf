@@ -108,6 +108,7 @@
   "json_field_is_not_supported": "Das Feld {field} wird hier nicht unterstützt.",
   "kubernetes_needs_a_host": "Kubernetes braucht host.",
   "launch_fields_are_only_for_ansible": "Limit, Tags, übersprungene Tags, Job-Typ und Ausführlichkeit gelten nur für Ansible-Vorlagen.",
+  "launch_trigger_is_unknown": "Unbekannter Startauslöser.",
   "ldap_is_not_fully_configured": "LDAP ist unvollständig konfiguriert.",
   "ldap_rejected_the_password": "LDAP hat das Passwort abgelehnt.",
   "limit.host_invalid": "Host „{host}“ kann nicht als Limit verwendet werden.",

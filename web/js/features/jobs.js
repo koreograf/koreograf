@@ -74,7 +74,7 @@ async function pageJobs() {
         <input class="search" id="job-search" type="search" value="${esc(view.q)}" placeholder="${h("search_jobs")}" aria-label="${h("search_jobs")}" autocomplete="off">
         <label class="field"><span>${h("status")}</span><select id="job-status" aria-label="${h("status")}">${choices(["pending", "running", "successful", "failed", "canceled"], view.status, statusLabel)}</select></label>
         <label class="field"><span>${h("tool")}</span><select id="job-tool" aria-label="${h("tool")}">${choices(["ansible", "opentofu", "shell"], view.tool, (value) => t(value))}</select></label>
-        <label class="field"><span>${h("trigger")}</span><select id="job-trigger" aria-label="${h("trigger")}">${choices(["manual", "schedule", "hook", "workflow", "relaunch"], view.trigger, (value) => t(value))}</select></label>
+        <label class="field"><span>${h("trigger")}</span><select id="job-trigger" aria-label="${h("trigger")}">${choices(["manual", "assistant", "schedule", "hook", "workflow", "relaunch"], view.trigger, (value) => t(value))}</select></label>
         <label class="field"><span>${h("template")}</span><select id="job-template" aria-label="${h("template")}">${templateOptions}</select></label>
         <label class="field"><span>${h("page_size")}</span><select id="job-size" aria-label="${h("page_size")}">${[25, 50, 100].map((size) => `<option value="${size}"${size === view.size ? " selected" : ""}>${size}</option>`).join("")}</select></label>
         <button class="btn pill${view.status === "failed" ? " primary" : ""}" id="job-only-failed" type="button">${h("only_failed")}</button>

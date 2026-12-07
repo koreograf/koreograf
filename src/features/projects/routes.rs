@@ -612,6 +612,7 @@ pub async fn launch_template(
 ) -> AppResult<(StatusCode, Json<JobResponse>)> {
     let team = team_header(&headers)?;
     gate(&state, &user, &team, Role::Operator)?;
+    let trigger = body.trigger()?;
     let extra = body.extra_vars;
     if !extra.is_object() {
         return Err(ApiError::bad("extra_vars_must_be_an_object"));
@@ -623,7 +624,7 @@ pub async fn launch_template(
             template_id: id,
             extra_vars: extra,
             launched_by: user.username,
-            trigger: "manual".into(),
+            trigger,
             workflow_job_id: None,
             workflow_node_id: None,
             parameters_override: None,

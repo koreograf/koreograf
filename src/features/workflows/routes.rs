@@ -374,11 +374,12 @@ pub(crate) async fn launch_workflow(
 ) -> AppResult<(StatusCode, Json<WorkflowJobResponse>)> {
     let team = team_header(&headers)?;
     gate(&state, &user, &team, Role::Operator)?;
+    let trigger = body.trigger()?;
     let extra = body.extra_vars;
     if !extra.is_object() {
         return Err(ApiError::bad("extra_vars_must_be_an_object"));
     }
-    let run_id = jobs::launch_workflow(&state, &team, &id, extra, &user.username, "manual")?;
+    let run_id = jobs::launch_workflow(&state, &team, &id, extra, &user.username, &trigger)?;
     let db = state.store();
     let run = db.workflow_job(&run_id)?.ok_or(ApiError::NotFound)?;
     // The connection mutex is not re-entrant. A second lock here froze every

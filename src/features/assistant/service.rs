@@ -336,6 +336,14 @@ pub(super) async fn run_tools(
                     ));
                 };
                 let id = store_pending(user, &action_team, &call.name, &call.arguments, &name);
+                let arguments = pending_arguments(&call.arguments, &action_team, secrets);
+                let team_name = state
+                    .store()
+                    .team_by_id(&action_team)
+                    .ok()
+                    .flatten()
+                    .map(|team| team.name)
+                    .unwrap_or_else(|| action_team.clone());
                 tracing::info!(
                     user = %user.username,
                     tool = %call.name,
@@ -348,6 +356,8 @@ pub(super) async fn run_tools(
                         id,
                         tool: call.name,
                         target: name,
+                        team: team_name,
+                        arguments,
                     }),
                 });
             }
@@ -711,25 +721,47 @@ async fn job_context(
     Ok(truncate_chars(&body, MAX_CONTEXT_CHARS))
 }
 
-pub(super) fn write_request(tool: &str, arguments: &Value) -> (Method, String, Option<Value>) {
+fn pending_arguments(arguments: &Value, team: &str, secrets: &SecretSet) -> Value {
+    let mut out = Map::new();
+    if let Some(id) = arguments.get("id") {
+        out.insert("id".into(), redact_value(id, secrets));
+    }
+    out.insert("team_id".into(), Value::String(team.to_string()));
+    for key in ["extra_vars", "limit", "tags"] {
+        if let Some(value) = arguments.get(key) {
+            out.insert(key.into(), redact_value(value, secrets));
+        }
+    }
+    Value::Object(out)
+}
+
+pub(super) fn write_request(
+    tool: &str,
+    arguments: &Value,
+    include_extra_vars: bool,
+) -> (Method, String, Option<Value>) {
     let id = arguments.get("id").and_then(Value::as_str).unwrap_or("");
     let segment = encode_segment(id);
-    let extra_vars = || {
-        arguments
-            .get("extra_vars")
-            .cloned()
-            .unwrap_or_else(|| json!({}))
+    let launch_payload = || {
+        let mut payload = json!({"trigger": "assistant"});
+        if include_extra_vars {
+            payload["extra_vars"] = arguments
+                .get("extra_vars")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+        }
+        payload
     };
     match tool {
         "launch_template" => (
             Method::POST,
             format!("/api/templates/{segment}/launch"),
-            Some(json!({"extra_vars": extra_vars()})),
+            Some(launch_payload()),
         ),
         "launch_workflow" => (
             Method::POST,
             format!("/api/workflows/{segment}/launch"),
-            Some(json!({"extra_vars": extra_vars()})),
+            Some(launch_payload()),
         ),
         "cancel_job" => (Method::POST, format!("/api/jobs/{segment}/cancel"), None),
         "relaunch_job" => (

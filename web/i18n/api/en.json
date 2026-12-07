@@ -108,6 +108,7 @@
   "json_field_is_not_supported": "The field {field} is not supported here.",
   "kubernetes_needs_a_host": "Kubernetes needs a host.",
   "launch_fields_are_only_for_ansible": "Limit, tags, skip tags, job type, and verbosity apply to Ansible templates.",
+  "launch_trigger_is_unknown": "Unknown launch trigger.",
   "ldap_is_not_fully_configured": "LDAP is not fully configured.",
   "ldap_rejected_the_password": "LDAP rejected the password.",
   "limit.host_invalid": "Host '{host}' cannot be used as a limit.",

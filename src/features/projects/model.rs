@@ -131,6 +131,8 @@ pub(super) struct SyncProjectResponse {
 pub(crate) struct LaunchBody {
     #[serde(default = "empty_object")]
     pub(crate) extra_vars: Value,
+    #[serde(default)]
+    pub(crate) trigger: Option<String>,
     /// Empty string clears the inventory. Omit the field to keep the template value.
     #[serde(default)]
     pub(crate) inventory_id: Option<String>,
@@ -142,4 +144,20 @@ pub(crate) struct LaunchBody {
     pub(crate) spec: Option<Value>,
     #[serde(default)]
     pub(crate) launch_with_options: bool,
+}
+
+impl LaunchBody {
+    pub(crate) fn trigger(&self) -> AppResult<String> {
+        match self
+            .trigger
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or("manual")
+        {
+            "manual" => Ok("manual".into()),
+            "assistant" => Ok("assistant".into()),
+            _ => Err(ApiError::bad("launch_trigger_is_unknown")),
+        }
+    }
 }

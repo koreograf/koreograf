@@ -499,6 +499,16 @@ a.btn { display: inline-block; text-decoration: none; }
   background: var(--warn-bg);
 }
 .assistant-confirm p { margin: 0; }
+.assistant-arguments {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0;
+  font-size: 13px;
+}
+.assistant-arguments div { display: contents; }
+.assistant-arguments dt { color: var(--muted); overflow-wrap: anywhere; }
+.assistant-arguments dd { margin: 0; overflow-wrap: anywhere; }
 .assistant-compose { display: grid; gap: 10px; }
 .assistant-compose textarea { min-height: 5rem; resize: vertical; }
 .btn.ghost { background: transparent; }

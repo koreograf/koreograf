@@ -161,12 +161,55 @@ export function assistantTurnHtml(turn) {
   </div>`;
 }
 
+function assistantValue(value) {
+  if (typeof value === "string") return value;
+  if (value === undefined || value === null) return "";
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return String(value);
+  }
+}
+
+export function assistantArguments(action) {
+  const args = action && action.arguments;
+  if (!args || typeof args !== "object" || Array.isArray(args)) return [];
+  const rows = [];
+  for (const [key, value] of Object.entries(args)) {
+    if (key === "team_id") continue;
+    if (key === "extra_vars" && value && typeof value === "object" && !Array.isArray(value)) {
+      for (const [name, item] of Object.entries(value)) {
+        rows.push([`extra_vars.${name}`, assistantValue(item)]);
+      }
+      continue;
+    }
+    rows.push([key, assistantValue(value)]);
+  }
+  return rows;
+}
+
+export function assistantHasValues(action) {
+  const extra = action && action.arguments && action.arguments.extra_vars;
+  return Boolean(extra && typeof extra === "object" && !Array.isArray(extra) && Object.keys(extra).length);
+}
+
 export function assistantConfirmHtml(action) {
+  const args = action && action.arguments;
+  const rows = assistantArguments(action)
+    .map(([key, value]) => `<div><dt>${esc(key)}</dt><dd>${esc(value)}</dd></div>`)
+    .join("");
+  const team = (action && action.team) || (args && args.team_id) || "";
+  const without = assistantHasValues(action)
+    ? `<button class="btn pill" type="button" data-assistant-confirm-without>${h("assistant_confirm_without_values")}</button>`
+    : "";
   return `<div class="assistant-confirm" role="group" aria-label="${h("assistant_confirmation")}">
     <p class="small muted">${h("assistant_confirmation")}</p>
     <p><strong>${h(assistantActionKey(action.tool), { name: action.target })}</strong></p>
+    ${team ? `<p class="small muted">${h("assistant_target_team")}: ${esc(team)}</p>` : ""}
+    ${rows ? `<p class="small muted">${h("assistant_arguments_proposed")}</p><dl class="assistant-arguments" aria-label="${h("assistant_arguments")}">${rows}</dl>` : ""}
     <div class="choice-row">
       <button class="btn pill primary" type="button" data-assistant-confirm>${h("confirm")}</button>
+      ${without}
       <button class="btn pill" type="button" data-assistant-cancel>${h("cancel")}</button>
     </div>
   </div>`;
@@ -275,39 +318,41 @@ function showAssistantError(error) {
 
 function bindAssistantAction() {
   const confirm = document.querySelector("[data-assistant-confirm]");
+  const confirmWithout = document.querySelector("[data-assistant-confirm-without]");
   const cancel = document.querySelector("[data-assistant-cancel]");
+  const controls = [confirm, confirmWithout, cancel].filter(Boolean);
+  const setDisabled = (disabled) => {
+    for (const control of controls) control.disabled = disabled;
+  };
   const finish = (text) => {
     pendingAction = null;
     appendTurn("assistant", text);
     renderThread();
   };
-  if (confirm) {
-    confirm.addEventListener("click", async () => {
-      const action = pendingAction;
-      if (!action) return;
-      confirm.disabled = true;
-      if (cancel) cancel.disabled = true;
-      try {
-        await api("POST", "/api/v1/assistant/confirm", { id: action.id });
-        finish(t("assistant_action_done"));
-      } catch (error) {
-        if (cancel) cancel.disabled = false;
-        confirm.disabled = false;
-        showAssistantError(error);
-      }
-    });
-  }
+  const run = async (withoutValues) => {
+    const action = pendingAction;
+    if (!action) return;
+    setDisabled(true);
+    try {
+      const body = withoutValues ? { id: action.id, without_values: true } : { id: action.id };
+      await api("POST", "/api/v1/assistant/confirm", body);
+      finish(t("assistant_action_done"));
+    } catch (error) {
+      setDisabled(false);
+      showAssistantError(error);
+    }
+  };
+  if (confirm) confirm.addEventListener("click", () => run(false));
+  if (confirmWithout) confirmWithout.addEventListener("click", () => run(true));
   if (cancel) {
     cancel.addEventListener("click", async () => {
       const action = pendingAction;
       if (!action) return;
-      confirm.disabled = true;
-      cancel.disabled = true;
+      setDisabled(true);
       try {
         await api("POST", "/api/v1/assistant/cancel", { id: action.id });
       } catch (error) {
-        if (confirm) confirm.disabled = false;
-        cancel.disabled = false;
+        setDisabled(false);
         showAssistantError(error);
         return;
       }

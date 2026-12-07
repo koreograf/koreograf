@@ -319,7 +319,7 @@ async fn a_write_round_trip_waits_for_confirmation_and_cancel_changes_nothing() 
 async fn assistant_endpoints_return_the_documented_shape() {
     let harness = TestApp::boot("assistant-shape", Options::default());
     let admin = harness.login("admin", "test-admin-pass").await;
-    let (team, _) = team(&harness, &admin).await;
+    let (team, team_name) = team(&harness, &admin).await;
     let project = demo_project(&harness, &admin, &team).await;
 
     save_assistant(&harness, &admin, "http://127.0.0.1:9/v1", true).await;
@@ -375,6 +375,11 @@ async fn assistant_endpoints_return_the_documented_shape() {
                 "id": body["pending_action"]["id"].clone(),
                 "tool": "sync_project",
                 "target": "Demo",
+                "team": team_name,
+                "arguments": {
+                    "id": project.clone(),
+                    "team_id": team.clone(),
+                },
             },
         })
     );
@@ -488,4 +493,135 @@ async fn an_unknown_write_target_produces_no_confirmation() {
     assert_eq!(body["error"], "assistant_target_not_found");
     assert!(body.get("pending_action").is_none(), "{body}");
     let _ = server.await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_confirmed_launch_shows_arguments_and_records_the_assistant_trigger() {
+    let harness = TestApp::boot("assistant-launch", Options::default());
+    let admin = harness.login("admin", "test-admin-pass").await;
+    let (team, team_name) = team(&harness, &admin).await;
+
+    let (status, template) = harness
+        .call(
+            "POST",
+            "/api/templates",
+            Some(&admin),
+            Some(&team),
+            Some(json!({
+                "name": "Assistant launch",
+                "tool": "shell",
+                "spec": {"script": "#!/bin/sh\nexit 0\n"},
+                "prompt_on_launch": true,
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{template}");
+    let template_id = template["id"].as_str().unwrap().to_string();
+
+    let arguments = json!({
+        "id": template_id,
+        "team_id": team,
+        "extra_vars": {
+            "heal_action": "restart",
+            "api_password": "raw-assistant-secret",
+        },
+        "limit": "web",
+        "tags": "deploy",
+    });
+    let (endpoint, server) = stub(tool_call("launch_template", arguments.clone())).await;
+    save_assistant(&harness, &admin, &endpoint, true).await;
+
+    let (status, body) = harness
+        .call(
+            "POST",
+            "/api/assistant/chat",
+            Some(&admin),
+            Some(&team),
+            Some(json!({"message": "launch the maintenance template"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let action = &body["pending_action"];
+    assert_eq!(action["tool"], "launch_template", "{body}");
+    assert_eq!(action["target"], "Assistant launch", "{body}");
+    assert_eq!(action["team"], team_name.as_str(), "{body}");
+    let args = &action["arguments"];
+    assert_eq!(args["id"], template_id.as_str(), "{body}");
+    assert_eq!(args["team_id"], team.as_str(), "{body}");
+    assert_eq!(args["extra_vars"]["heal_action"], "restart", "{body}");
+    assert_eq!(args["extra_vars"]["api_password"], "[redacted]", "{body}");
+    assert_eq!(args["limit"], "web", "{body}");
+    assert_eq!(args["tags"], "deploy", "{body}");
+    assert!(!body.to_string().contains("raw-assistant-secret"), "{body}");
+    let _ = server.await;
+
+    let action = action["id"].as_str().unwrap().to_string();
+    let (status, body) = harness
+        .call(
+            "POST",
+            "/api/assistant/confirm",
+            Some(&admin),
+            Some(&team),
+            Some(json!({"id": action})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, listed) = harness
+        .call(
+            "GET",
+            &format!("/api/jobs?template_id={template_id}"),
+            Some(&admin),
+            Some(&team),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let items = listed["items"].as_array().cloned().unwrap_or_default();
+    assert_eq!(items.len(), 1, "{listed}");
+    assert_eq!(items[0]["trigger"], "assistant", "{listed}");
+    assert_eq!(items[0]["extra_vars"]["heal_action"], "restart", "{listed}");
+    let first_job = items[0]["id"].as_str().unwrap().to_string();
+
+    let (endpoint, server) = stub(tool_call("launch_template", arguments)).await;
+    save_assistant(&harness, &admin, &endpoint, true).await;
+    let (status, body) = harness
+        .call(
+            "POST",
+            "/api/assistant/chat",
+            Some(&admin),
+            Some(&team),
+            Some(json!({"message": "launch it again without the values"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let action = body["pending_action"]["id"].as_str().unwrap().to_string();
+    let _ = server.await;
+    let (status, body) = harness
+        .call(
+            "POST",
+            "/api/assistant/confirm",
+            Some(&admin),
+            Some(&team),
+            Some(json!({"id": action, "without_values": true})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, listed) = harness
+        .call(
+            "GET",
+            &format!("/api/jobs?template_id={template_id}"),
+            Some(&admin),
+            Some(&team),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let items = listed["items"].as_array().cloned().unwrap_or_default();
+    assert_eq!(items.len(), 2, "{listed}");
+    let second = items
+        .iter()
+        .find(|job| job["id"].as_str() != Some(first_job.as_str()))
+        .expect("second job");
+    assert_eq!(second["trigger"], "assistant", "{listed}");
+    assert_eq!(second["extra_vars"], json!({}), "{listed}");
 }

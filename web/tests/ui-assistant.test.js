@@ -17,7 +17,11 @@ async function setup() {
     assistant_action_done: "Done",
     assistant_action_canceled: "Canceled",
     assistant_answer_forbidden: "Your role cannot run that action.",
+    assistant_arguments: "Arguments",
+    assistant_arguments_proposed: "The assistant proposed these values.",
+    assistant_confirm_without_values: "Launch without assistant values",
     assistant_hint: "Actions need your confirmation. Answers may be wrong.",
+    assistant_target_team: "Target team",
     assistant_context_job: "Job",
     assistant_context_workflow: "Workflow",
     assistant_context_inventory: "Inventory",
@@ -75,7 +79,17 @@ test("explain opens the panel in place, escapes the answer, and confirms and can
         status: 200,
         text: async () => JSON.stringify({
           answer: "<b>Use the deploy template</b>",
-          pending_action: { id: `a${chatCalls}`, tool: "launch_template", target: "Deploy" },
+          pending_action: {
+            id: `a${chatCalls}`,
+            tool: "launch_template",
+            target: "Deploy",
+            team: "Platform",
+            arguments: {
+              id: "t1",
+              team_id: "t1",
+              extra_vars: { heal_action: "restart", api_password: "[redacted]" },
+            },
+          },
         }),
       };
     }
@@ -101,6 +115,11 @@ test("explain opens the panel in place, escapes the answer, and confirms and can
   assert.match(thread.innerHTML, /&lt;b&gt;Use the deploy template&lt;\/b&gt;/, "the panel does not escape answers");
   assert.ok(thread.querySelector("[data-assistant-confirm]"), "a write has no confirmation card");
   assert.ok(thread.querySelector("[data-assistant-cancel]"), "a confirmation card cannot be canceled");
+  assert.match(thread.innerHTML, /extra_vars\.heal_action/, "the card hides an assistant argument");
+  assert.match(thread.innerHTML, /restart/, "the card hides a redacted argument value");
+  assert.match(thread.innerHTML, /Platform/, "the card hides the target team");
+  assert.ok(thread.querySelector("[data-assistant-confirm-without]"), "the card cannot launch without the values");
+  assert.ok(!thread.innerHTML.includes("hunter2"), "a raw secret reached the card");
 
   thread.querySelector("[data-assistant-confirm]").dispatchEvent({ type: "click" });
   await tick();
