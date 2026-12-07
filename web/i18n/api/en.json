@@ -234,6 +234,7 @@
   "the_key_in_the_backup_is_invalid": "The key in the backup is invalid.",
   "the_last_administrator_stays": "The last administrator stays.",
   "the_ldap_address_must_be_ldap_or_ldaps": "The LDAP address must be ldap:// or ldaps://.",
+  "the_ldap_filter_is_invalid": "The LDAP user filter is not valid.",
   "the_ldap_filter_needs_username": "The LDAP filter needs {username}.",
   "the_ldap_mode_is_invalid": "The LDAP mode is invalid.",
   "the_manual_source_is_empty": "The manual source is empty.",

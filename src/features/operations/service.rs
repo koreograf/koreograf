@@ -502,6 +502,11 @@ fn validate(input: &SettingsWrite, current: &Effective, store: &dyn Backend) -> 
         ldap_user_filter = filter_default(ad).to_string();
     } else if !ldap_user_filter.contains("{username}") {
         return Err(ApiError::bad("the_ldap_filter_needs_username"));
+    } else if ldap3::parse_filter(&ldap_user_filter).is_err() {
+        return Err(ApiError::bad_vars(
+            "the_ldap_filter_is_invalid",
+            [("field", "ldap_user_filter")],
+        ));
     }
     let mut ldap_username_attr = plain(&input.ldap_username_attr, 80)?;
     if ldap_username_attr.is_empty() {
