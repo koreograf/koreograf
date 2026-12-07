@@ -1,6 +1,7 @@
 import * as appState from "../core/state.js";
 import { api } from "../core/api.js";
 import { can, handle, markSaved, roleLabel, route, shell } from "../core/app.js";
+import { confirmDialog } from "../core/dialog.js";
 import { addLink, esc, h, orgOptions, roleLegend, roleOptions, table } from "../core/dom.js";
 import { clearEditHash, editQuery, openEditDialog } from "../core/edit.js";
 import { sourceLabel } from "../core/format.js";
@@ -10,7 +11,18 @@ import { registerRedirect, registerRoute } from "../core/router.js";
 
 export function roleSelect(member) {
   const name = member.display_name || member.username;
-  return `<select data-member-role="${esc(member.username)}" data-current="${esc(member.role)}" aria-label="${h("role_of", { name })}">${roleOptions(member.role)}</select>`;
+  return `<select data-member-role="${esc(member.username)}" data-member-name="${esc(name)}" data-current="${esc(member.role)}" aria-label="${h("role_of", { name })}">${roleOptions(member.role)}</select>`;
+}
+
+export function memberRemoval(member) {
+  const name = member.display_name || member.username;
+  const self = member.user_id === appState.me.id;
+  return {
+    title: t("remove_member"),
+    body: self ? t("remove_member_self", { name }) : t("remove_member_body", { name }),
+    confirmLabel: t("remove"),
+    danger: true,
+  };
 }
 
 export function teamPayload(form) {
@@ -94,8 +106,8 @@ async function pageTeam() {
     const sourceCell = member.source === "ldap"
       ? `${esc(sourceLabel(member.source))} <span class="small muted">${h("comes_from_the_directory")}</span>`
       : esc(sourceLabel(member.source));
-    const remove = can("owner")
-      ? `<button class="btn danger" type="button" data-member="${esc(member.user_id)}">${h("remove")}</button>`
+    const remove = can("owner") && member.user_id !== appState.me.id
+      ? `<button class="btn danger" type="button" data-member="${esc(member.user_id)}" data-member-name="${esc(member.display_name || member.username)}">${h("remove")}</button>`
       : "";
     return `<tr><td>${name} <span class="small muted">${esc(member.username)}</span></td><td>${roleCell}</td><td>${sourceCell}</td><td>${remove}</td></tr>`;
   });
@@ -115,6 +127,7 @@ async function pageTeam() {
       <h2>${h("members")}</h2>
       ${roleLegend()}
       ${table([t("name"), t("role"), t("source"), ""], memberRows)}
+      <div class="banner good" id="team-member-status" role="status" aria-live="polite" hidden></div>
     </section>` : `<div class="card">${h("no_team_selected")}</div>`}`, actions);
   const request = editQuery();
   if (request.create === "member") {
@@ -135,6 +148,11 @@ async function pageTeam() {
           role: next,
         });
         select.dataset.current = next;
+        const status = document.querySelector("#team-member-status");
+        if (status) {
+          status.textContent = t("member_role_changed", { name: select.dataset.memberName, role: roleLabel(next) });
+          status.hidden = false;
+        }
       } catch (error) {
         select.value = select.dataset.current;
         handle(error);
@@ -143,9 +161,14 @@ async function pageTeam() {
   });
   document.querySelectorAll("[data-member]").forEach((button) => {
     button.addEventListener("click", async () => {
+      const removal = memberRemoval({
+        user_id: button.dataset.member,
+        display_name: button.dataset.memberName,
+      });
+      if (!(await confirmDialog(removal))) return;
       try {
         await api("DELETE", `/api/v1/teams/${encodeURIComponent(appState.teamId)}/members/${encodeURIComponent(button.dataset.member)}`);
-        route();
+        await route();
       } catch (error) { handle(error); }
     });
   });
