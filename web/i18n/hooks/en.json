@@ -10,7 +10,8 @@
   "new_webhook": "New webhook",
   "search_webhooks": "Search webhooks",
   "select": "Select",
-  "test": "Test",
   "token_is_visible_to_operators": "Token is visible to operators",
+  "trigger_now": "Trigger now",
+  "trigger_webhook_body": "Start \"{target}\" now from the webhook \"{name}\"? This creates a live job.",
   "webhook_2": "+ Webhook"
 }

@@ -7,7 +7,7 @@ const { dataDir, password, port, root, username } = require("./env");
 
 module.exports = defineConfig({
   testDir: __dirname,
-  testMatch: /(smoke|mobile|overview|no-team|structured|tofu|shell|assistant|assistant-phone|relaunch|cancel|dialog|groups|a11y|axe)\.spec\.js/,
+  testMatch: /(smoke|mobile|overview|no-team|structured|tofu|shell|assistant|assistant-phone|relaunch|cancel|dialog|hooks|groups|a11y|axe)\.spec\.js/,
   timeout: 30000,
   fullyParallel: false,
   workers: 1,
@@ -35,6 +35,7 @@ module.exports = defineConfig({
     { name: "relaunch", testMatch: "relaunch.spec.js", use: { ...devices["Desktop Chrome"] } },
     { name: "cancel", testMatch: "cancel.spec.js", use: { ...devices["Desktop Chrome"] } },
     { name: "dialog", testMatch: "dialog.spec.js", use: { ...devices["Desktop Chrome"] } },
+    { name: "hooks", testMatch: "hooks.spec.js", use: { ...devices["Desktop Chrome"] } },
     { name: "groups", testMatch: "groups.spec.js", use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "a11y", testMatch: "a11y.spec.js", use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "axe", testMatch: "axe.spec.js", use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
