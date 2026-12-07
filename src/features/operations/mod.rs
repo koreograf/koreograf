@@ -10,7 +10,9 @@ pub(crate) mod store;
 mod tests;
 
 pub use model::DATABASE_CHECK_IDS;
-pub(crate) use model::{JobMeta, ProxySettings, Runtime, DEFAULT_ENVIRONMENT_KEYS, REPORT_KEY};
+pub(crate) use model::{
+    Effective, JobMeta, ProxySettings, Runtime, DEFAULT_ENVIRONMENT_KEYS, REPORT_KEY,
+};
 pub(crate) use routes::routes;
 #[cfg(test)]
 pub(crate) use service::{audit_entry, audit_line, export, parse_form_target, restore, target_url};

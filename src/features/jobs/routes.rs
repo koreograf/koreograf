@@ -565,10 +565,63 @@ pub async fn relaunch_job(
     Ok((StatusCode::ACCEPTED, Json(JobResponse::new(&job, None))))
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "job execution step; split in a follow-up (#885)"
-)]
+struct JobEventsSnapshot {
+    events: Vec<JobEvent>,
+    status: String,
+    finished_at: Option<String>,
+}
+
+fn job_events_snapshot(state: &Shared, id: &str, after: i64) -> JobEventsSnapshot {
+    let db = state.store();
+    let events = db.events_all_after(id, after, 200).unwrap_or_default();
+    let (status, finished_at) = db
+        .job(id)
+        .ok()
+        .flatten()
+        .map(|job| (job.status, job.finished_at))
+        .unwrap_or_else(|| ("failed".into(), None));
+    JobEventsSnapshot {
+        events,
+        status,
+        finished_at,
+    }
+}
+
+fn job_stream_event(event: &JobEvent) -> Option<Event> {
+    if event.stream == crate::ansible_events::STREAM || event.stream == crate::tofu_events::STREAM {
+        let parsed = serde_json::from_str::<Value>(&event.line).ok()?;
+        let name = if event.stream == crate::tofu_events::STREAM {
+            "tofu"
+        } else {
+            "ansible"
+        };
+        let data = json!({"id": event.id, "ts": event.ts, "event": parsed});
+        return Some(
+            Event::default()
+                .event(name)
+                .id(event.id.to_string())
+                .data(serde_json::to_string(&data).unwrap_or_default()),
+        );
+    }
+    let data = JobEventResponse::new(event);
+    Some(
+        Event::default()
+            .event("log")
+            .id(event.id.to_string())
+            .data(serde_json::to_string(&data).unwrap_or_default()),
+    )
+}
+
+fn job_end_event(status: String, finished_at: Option<String>) -> Event {
+    let data = JobEndResponse {
+        status,
+        finished_at,
+    };
+    Event::default()
+        .event("end")
+        .data(serde_json::to_string(&data).unwrap_or_default())
+}
+
 pub async fn job_events(
     State(state): State<Shared>,
     user: AuthUser,
@@ -585,45 +638,17 @@ pub async fn job_events(
         let mut last = after;
         let mut waits = 0u32;
         loop {
-            let snapshot = {
-                let db = state.store();
-                let events = db.events_all_after(&id, last, 200).unwrap_or_default();
-                let (status, finished_at) = db
-                    .job(&id)
-                    .ok()
-                    .flatten()
-                    .map(|job| (job.status, job.finished_at))
-                    .unwrap_or_else(|| ("failed".into(), None));
-                (events, status, finished_at)
-            };
-            let count = snapshot.0.len();
-            for event in snapshot.0 {
+            let snapshot = job_events_snapshot(&state, &id, last);
+            let count = snapshot.events.len();
+            for event in &snapshot.events {
                 last = event.id;
-                if event.stream == crate::ansible_events::STREAM
-                    || event.stream == crate::tofu_events::STREAM
-                {
-                    let Ok(parsed) = serde_json::from_str::<Value>(&event.line) else {
-                        continue;
-                    };
-                    let name = if event.stream == crate::tofu_events::STREAM {
-                        "tofu"
-                    } else {
-                        "ansible"
-                    };
-                    let data = json!({"id": event.id, "ts": event.ts, "event": parsed});
-                    yield Ok(Event::default().event(name).id(event.id.to_string()).data(serde_json::to_string(&data).unwrap_or_default()));
-                    continue;
+                if let Some(item) = job_stream_event(event) {
+                    yield Ok(item);
                 }
-                let data = JobEventResponse::new(&event);
-                yield Ok(Event::default().event("log").id(event.id.to_string()).data(serde_json::to_string(&data).unwrap_or_default()));
             }
-            let terminal = matches!(snapshot.1.as_str(), "successful" | "failed" | "canceled");
+            let terminal = matches!(snapshot.status.as_str(), "successful" | "failed" | "canceled");
             if terminal && count < 200 {
-                let data = JobEndResponse {
-                    status: snapshot.1,
-                    finished_at: snapshot.2,
-                };
-                yield Ok(Event::default().event("end").data(serde_json::to_string(&data).unwrap_or_default()));
+                yield Ok(job_end_event(snapshot.status, snapshot.finished_at));
                 break;
             }
             if count == 200 {
