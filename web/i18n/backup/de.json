@@ -1,11 +1,13 @@
 {
   "backup_restored_the_previous_installation_is_restore_previous": "Sicherung eingespielt. Die vorherige Installation liegt als restore-previous.zip im Datenverzeichnis. Bitte neu anmelden.",
+  "confirm_the_backup_restore_with_the_checkbox": "Setze das Häkchen zur Bestätigung, um die Sicherung einzuspielen.",
   "download_backup": "Sicherung herunterladen",
   "file": "Datei",
   "include_opentofu_state": "OpenTofu-State einschließen",
   "koreograf_stores_data_in_sqlite_the_backup_contains": "Koreograf speichert in einer Datenbank. Die Sicherung enthält die Datenbank und den Schlüssel für die Zugänge. Cache, Git-Checkouts und Auftragsverzeichnisse bleiben außen vor.",
   "opentofu_state_can_contain_secrets": "Der OpenTofu-State kann Geheimnisse enthalten.",
   "restore_backup": "Sicherung einspielen",
+  "the_backup_file_may_be_at_most": "Die Sicherungsdatei darf höchstens {limit} groß sein.",
   "the_current_installation_will_be_replaced": "Die aktuelle Installation wird ersetzt.",
   "this_replaces_organizations_teams_users_projects_inventories_credentials": "Das ersetzt Organisationen, Teams, Benutzer, Projekte, Inventare, Zugänge, Vorlagen, Workflows und Webhooks. Laufende Aufträge müssen vorher beendet sein. Danach ist eine neue Anmeldung nötig."
 }

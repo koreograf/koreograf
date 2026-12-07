@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use axum::body::Bytes;
+use axum::extract::rejection::{BytesRejection, FailedToBufferBody};
 use axum::extract::{DefaultBodyLimit, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -1168,7 +1169,19 @@ fn admin_routes() -> Router<Shared> {
         .route("/admin/database/status", get(database_status))
         .route("/admin/database/check", post(database_check))
         .route("/admin/database/migrate", post(database_migrate))
-        .layer(DefaultBodyLimit::max(256 * 1024 * 1024))
+        .layer(DefaultBodyLimit::max(MAX_UPLOAD_BYTES))
+}
+
+const MAX_UPLOAD_BYTES: usize = super::service::MAX_BYTES as usize;
+const MAX_UPLOAD_LABEL: &str = "256 MiB";
+
+fn upload_error(rejection: BytesRejection) -> ApiError {
+    match rejection {
+        BytesRejection::FailedToBufferBody(FailedToBufferBody::LengthLimitError(_)) => {
+            ApiError::too_large_vars("the_backup_is_too_large", [("limit", MAX_UPLOAD_LABEL)])
+        }
+        _ => ApiError::Internal("the upload cannot be read".into()),
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -1251,7 +1264,7 @@ pub async fn restore(
     State(state): State<Shared>,
     headers: HeaderMap,
     user: AuthUser,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> AppResult<Response> {
     if !user.is_admin {
         return Err(ApiError::Forbidden);
@@ -1263,6 +1276,7 @@ pub async fn restore(
     {
         return Err(ApiError::bad("confirm_the_replacement_with_ersetzen"));
     }
+    let body = body.map_err(upload_error)?;
     super::service::restore(&state, &body)?;
     let mut response = (
         StatusCode::OK,

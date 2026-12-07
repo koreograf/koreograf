@@ -1,9 +1,67 @@
+use axum::body::{Body, Bytes};
+use axum::http::Request;
 use axum::http::StatusCode;
+use http_body_util::BodyExt;
 use serde_json::json;
+use std::io::{Cursor, Read, Write};
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use tower::ServiceExt;
 
 use crate::common::{call_cookie as call, call_raw_headers as call_raw};
 
 use crate::common::*;
+
+const UPLOAD_LIMIT: usize = 256 * 1024 * 1024;
+
+struct OversizedUpload;
+
+impl http_body::Body for OversizedUpload {
+    type Data = Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        self: Pin<&mut Self>,
+        _cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+        Poll::Ready(Some(Ok(http_body::Frame::data(Bytes::from(vec![
+            b'x';
+            UPLOAD_LIMIT
+                + 1
+        ])))))
+    }
+
+    fn is_end_stream(&self) -> bool {
+        false
+    }
+}
+
+fn replace_database(archive: &[u8], database: &[u8]) -> Vec<u8> {
+    let mut input = zip::ZipArchive::new(Cursor::new(archive)).expect("archive");
+    let mut files = Vec::new();
+    for index in 0..input.len() {
+        let mut file = input.by_index(index).expect("entry");
+        let name = file.name().expect("entry name").to_string();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).expect("entry body");
+        if name == "koreograf.db" {
+            bytes = database.to_vec();
+        }
+        files.push((name, bytes));
+    }
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut cursor);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, bytes) in &files {
+            writer.start_file(name, options).expect("file");
+            writer.write_all(bytes).expect("write");
+        }
+        writer.finish().expect("finish");
+    }
+    cursor.into_inner()
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn admin_responses_have_the_documented_shape() {
@@ -219,6 +277,102 @@ async fn admin_backup_roundtrip_replaces_the_installation() {
     assert!(std::path::Path::new(&dir)
         .join("restore-previous.zip")
         .is_file());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_refuses_a_corrupt_database_with_a_specific_error() {
+    let harness = TestApp::boot("backup-corrupt-db", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/v1/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+
+    let (status, archive, _) = call_raw(
+        &app,
+        "GET",
+        "/api/v1/admin/backup",
+        Some(&cookie),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let corrupt = replace_database(&archive, b"this is not a sqlite database");
+
+    let (status, rejected, _) = call_raw(
+        &app,
+        "POST",
+        "/api/v1/admin/backup",
+        Some(&cookie),
+        &[("x-restore-confirm", "ERSETZEN")],
+        Some(corrupt),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        String::from_utf8_lossy(&rejected)
+    );
+    let rejected: serde_json::Value = serde_json::from_slice(&rejected).expect("error body");
+    assert_eq!(rejected["error"], "the_database_in_the_backup_is_damaged");
+    assert!(!std::path::Path::new(&dir)
+        .join("restore-previous.zip")
+        .exists());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_refuses_an_upload_over_the_limit_with_the_size() {
+    let harness = TestApp::boot("backup-too-large", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/v1/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/v1/admin/backup")
+        .header("cookie", &cookie)
+        .header("host", "example.test")
+        .header("origin", "http://example.test")
+        .header("x-restore-confirm", "ERSETZEN")
+        .body(Body::new(OversizedUpload))
+        .expect("request");
+    let response = app.clone().oneshot(request).await.expect("response");
+    assert_eq!(response.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    let body = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body")
+        .to_bytes();
+    let body: serde_json::Value = serde_json::from_slice(&body).expect("error body");
+    assert_eq!(body["error"], "the_backup_is_too_large");
+    assert_eq!(body["vars"]["limit"], "256 MiB");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1285,6 +1285,7 @@ dependencies = [
  "deadpool-postgres",
  "futures",
  "hex",
+ "http-body",
  "http-body-util",
  "ldap3",
  "nix",

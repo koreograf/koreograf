@@ -140,6 +140,19 @@ impl ApiError {
             vars: BTreeMap::new(),
         })
     }
+
+    pub fn too_large_vars(
+        key: impl Into<String>,
+        vars: impl IntoIterator<Item = (impl Into<String>, impl Into<String>)>,
+    ) -> Self {
+        Self::PayloadTooLarge(UserMessage {
+            key: key.into(),
+            vars: vars
+                .into_iter()
+                .map(|(name, value)| (name.into(), value.into()))
+                .collect(),
+        })
+    }
 }
 
 pub fn message(key: &str, vars: &[(&str, &str)]) -> String {

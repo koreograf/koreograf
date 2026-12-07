@@ -732,8 +732,9 @@ select.group-select { width: 100%; max-width: 100%; field-sizing: fixed; }
 .chip-error:empty,
 .field-error:empty { display: none; }
 textarea.secret-mask { -webkit-text-security: disc; }
-.field.check { display: flex; align-items: center; gap: 8px; }
+.field.check { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .field.check input { width: 1.15rem; height: 1.15rem; margin: 0; }
+.field.check .field-error { flex-basis: 100%; }
 .check-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr));
