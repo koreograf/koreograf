@@ -35,7 +35,7 @@ pub(crate) struct Input<'a> {
     pub frequency: &'a str,
     pub weekdays: &'a [String],
     pub end_kind: &'a str,
-    pub end_count: Option<u32>,
+    pub end_count: Option<i64>,
     pub end_date: Option<&'a str>,
 }
 

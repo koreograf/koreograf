@@ -94,6 +94,72 @@ async fn a_schedule_runs_the_last_miss_once_and_lists_on_its_target() {
     assert_eq!(occurrences[0], "2027-06-01T04:00:00Z");
     assert_eq!(occurrences[1], "2027-06-02T04:00:00Z");
 
+    let weekly_without_a_weekday = json!({
+        "timezone": "Europe/Berlin",
+        "start_date": "2027-06-01",
+        "start_time": "06:00",
+        "frequency": "weekly",
+        "weekdays": [],
+        "end_kind": "never"
+    });
+    let (status, no_weekday_preview, _) = call(
+        &app,
+        "POST",
+        "/api/schedules/preview",
+        Some(&cookie),
+        Some(&team),
+        Some(weekly_without_a_weekday.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{no_weekday_preview}");
+    assert_eq!(no_weekday_preview["error"], "schedule_needs_a_weekday");
+
+    let mut weekly_save = weekly_without_a_weekday;
+    weekly_save["name"] = json!("No weekday");
+    let (status, no_weekday_save, _) = call(
+        &app,
+        "POST",
+        &format!("/api/templates/{template_id}/schedules"),
+        Some(&cookie),
+        Some(&team),
+        Some(weekly_save),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{no_weekday_save}");
+    assert_eq!(no_weekday_save["error"], "schedule_needs_a_weekday");
+
+    let mut negative_count = daily_schedule("Negative count");
+    negative_count["end_kind"] = json!("after");
+    negative_count["end_count"] = json!(-3);
+    let mut negative_preview = negative_count.clone();
+    negative_preview
+        .as_object_mut()
+        .expect("schedule object")
+        .remove("name");
+    let (status, negative_preview, _) = call(
+        &app,
+        "POST",
+        "/api/schedules/preview",
+        Some(&cookie),
+        Some(&team),
+        Some(negative_preview),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{negative_preview}");
+    assert_eq!(negative_preview["error"], "schedule_count_is_invalid");
+
+    let (status, negative_save, _) = call(
+        &app,
+        "POST",
+        &format!("/api/templates/{template_id}/schedules"),
+        Some(&cookie),
+        Some(&team),
+        Some(negative_count),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{negative_save}");
+    assert_eq!(negative_save["error"], "schedule_count_is_invalid");
+
     let (status, zone, _) = call(
         &app,
         "POST",

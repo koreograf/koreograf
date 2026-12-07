@@ -5,7 +5,7 @@ import { esc, h } from "../core/dom.js";
 import { currentLanguage, t } from "../core/i18n.js";
 import { registerRoute } from "../core/router.js";
 import { can, handle, needTeam, shell } from "../core/app.js";
-import { showFieldError } from "../core/forms.js";
+import { clearControlError, showFieldError } from "../core/forms.js";
 
 const SCHEDULE_ZONES = [
   "Europe/Berlin", "Europe/Vienna", "Europe/Zurich", "Europe/Paris", "Europe/Amsterdam",
@@ -447,6 +447,16 @@ export function scheduleNameError(name) {
   return String(name || "").trim() ? "" : "this_field_needs_a_valid_value";
 }
 
+export function scheduleWeekdayError(frequency, weekdays) {
+  return frequency === "weekly" && !(weekdays || []).length ? "schedule_needs_a_weekday" : "";
+}
+
+export function scheduleCountError(endKind, count) {
+  if (endKind !== "after") return "";
+  const value = Number(count);
+  return Number.isInteger(value) && value >= 1 && value <= 999 ? "" : "schedule_count_is_invalid";
+}
+
 export function schedulePayload(values) {
   return {
     timezone: values.timezone,
@@ -519,7 +529,7 @@ export function openScheduleForm(kind, target, existing, redraw, options) {
                 ${["once", "hourly", "daily", "weekly", "monthly"].map((value) => `<option value="${value}"${item.frequency === value ? " selected" : ""}>${h(value)}</option>`).join("")}
               </select>
             </label>
-            <div class="field" id="schedule-weekdays">
+            <div class="field" id="schedule-weekdays" role="group" aria-label="${h("weekdays")}">
               <span>${h("weekdays")}</span>
               <div class="weekday-row">${days}</div>
             </div>
@@ -555,6 +565,19 @@ export function openScheduleForm(kind, target, existing, redraw, options) {
         form.name.focus();
         return;
       }
+      const weekdays = [...form.querySelectorAll("input[name=weekday]:checked")].map((box) => box.value);
+      const weekdayProblem = scheduleWeekdayError(form.frequency.value, weekdays);
+      if (weekdayProblem) {
+        showWeekdayError(t(weekdayProblem), true);
+        return;
+      }
+      const endKind = form.frequency.value === "once" ? "never" : form.end_kind.value;
+      const countProblem = scheduleCountError(endKind, form.end_count.value);
+      if (countProblem) {
+        showFieldError(form.end_count, t(countProblem));
+        form.end_count.focus();
+        return;
+      }
       const body = { ...payload(), name: form.name.value };
       if (existing) await api("PUT", `/api/v1/schedules/${encodeURIComponent(existing.id)}`, body);
       else {
@@ -583,6 +606,37 @@ export function openScheduleForm(kind, target, existing, redraw, options) {
       control.disabled = true;
     });
   }
+  const weekdayBoxes = () => [...form.querySelectorAll("input[name=weekday]")];
+  const clearWeekdayError = () => {
+    const group = dialog.overlay.querySelector("#schedule-weekdays");
+    group.removeAttribute("aria-invalid");
+    group.querySelectorAll(".field-error").forEach((node) => node.remove());
+    weekdayBoxes().forEach((box) => box.removeAttribute("aria-invalid"));
+  };
+  const showWeekdayError = (message, focus) => {
+    const group = dialog.overlay.querySelector("#schedule-weekdays");
+    group.setAttribute("aria-invalid", "true");
+    let note = group.querySelector(".field-error");
+    if (!note) {
+      note = document.createElement("span");
+      note.className = "field-error";
+      note.setAttribute("aria-live", "polite");
+      group.appendChild(note);
+    }
+    note.textContent = message;
+    const boxes = weekdayBoxes();
+    boxes.forEach((box) => box.setAttribute("aria-invalid", "true"));
+    if (focus && boxes.length) boxes[0].focus();
+  };
+  const validateParts = (body) => {
+    const weekdayProblem = scheduleWeekdayError(body.frequency, body.weekdays);
+    if (weekdayProblem) showWeekdayError(t(weekdayProblem));
+    else clearWeekdayError();
+    const countProblem = scheduleCountError(body.end_kind, form.end_count.value);
+    if (countProblem) showFieldError(form.end_count, t(countProblem));
+    else clearControlError(form.end_count);
+    return !weekdayProblem && !countProblem;
+  };
   const showParts = () => {
     const weekly = form.frequency.value === "weekly";
     const ends = form.frequency.value !== "once";
@@ -618,6 +672,10 @@ export function openScheduleForm(kind, target, existing, redraw, options) {
       if (readOnly) {
         const line = existing?.next_run_at ? `<li>${esc(formatWhen(existing.next_run_at, body.timezone))}</li>` : "";
         dialog.overlay.querySelector("#schedule-next").innerHTML = line || `<li>${h("schedule_no_upcoming")}</li>`;
+        return;
+      }
+      if (!validateParts(body)) {
+        dialog.overlay.querySelector("#schedule-next").innerHTML = "";
         return;
       }
       try {

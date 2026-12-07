@@ -65,6 +65,24 @@ test("an end date is sent only for the on-date end kind", async () => {
   assert.equal(payload.end_date, "2026-12-01");
 });
 
+test("a weekly schedule needs at least one weekday", async () => {
+  const { scheduleWeekdayError } = await load();
+  assert.equal(scheduleWeekdayError("weekly", []), "schedule_needs_a_weekday");
+  assert.equal(scheduleWeekdayError("weekly", ["MO"]), "");
+  assert.equal(scheduleWeekdayError("daily", []), "");
+});
+
+test("an end count stays between 1 and 999", async () => {
+  const { scheduleCountError } = await load();
+  assert.equal(scheduleCountError("after", "-3"), "schedule_count_is_invalid");
+  assert.equal(scheduleCountError("after", "0"), "schedule_count_is_invalid");
+  assert.equal(scheduleCountError("after", "1"), "");
+  assert.equal(scheduleCountError("after", "999"), "");
+  assert.equal(scheduleCountError("after", "1000"), "schedule_count_is_invalid");
+  assert.equal(scheduleCountError("after", ""), "schedule_count_is_invalid");
+  assert.equal(scheduleCountError("never", "-3"), "");
+});
+
 test("the schedule form needs a non-empty name", async () => {
   const { scheduleNameError } = await load();
   assert.equal(scheduleNameError(""), "this_field_needs_a_valid_value");
