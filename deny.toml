@@ -5,8 +5,8 @@ all-features = true
 version = 2
 yanked = "deny"
 ignore = [
-  { id = "RUSTSEC-2026-0543", reason = "chrono stays the project time library; a jiff migration is separate work" },
-  { id = "RUSTSEC-2026-0555", reason = "chrono-tz follows chrono; a jiff migration is separate work" },
+  { id = "RUSTSEC-2026-0543", reason = "chrono stays the project time library; a jiff migration is separate work (#887)" },
+  { id = "RUSTSEC-2026-0555", reason = "chrono-tz follows chrono; a jiff migration is separate work (#887)" },
 ]
 
 [licenses]

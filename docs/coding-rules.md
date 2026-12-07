@@ -14,7 +14,7 @@ Bound every loop in the job runner. Set a timeout for every external call. Set a
 
 ### 3. Keep functions short
 
-The Clippy `too_many_lines` limit is about 60 lines. The `cognitive_complexity` limit also applies. Split a function when the split removes complexity. Prefer less code.
+The Clippy `too_many_lines` limit is 60 lines. The `cognitive_complexity` limit is 30. `clippy.toml` sets both thresholds. `Cargo.toml` denies both lints. Split a function when the split removes complexity. Prefer less code.
 
 ### 4. Keep variables in the smallest scope
 
@@ -22,7 +22,7 @@ Declare a variable near its first use. Do not keep state that a shorter scope ca
 
 ### 5. Check every result
 
-Do not use `unwrap`, `expect`, `panic!`, `todo!`, or panicking index syntax in non-test code. Return an error or handle the error. Use `#[must_use]` only where dropping a result is a bug.
+Do not use `unwrap`, `expect`, `panic!`, `todo!`, or code that `clippy::indexing_slicing` rejects in non-test code. Return an error or handle the error. Use `#[must_use]` only where dropping a result is a bug.
 
 ### 6. Assert invariants
 
