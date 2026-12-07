@@ -1,4 +1,4 @@
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -16,7 +16,8 @@ use crate::Shared;
 use super::model::{
     AccountDetailResponse, AccountListResponse, AccountResponse, AuthUser, ClientPeer,
     CreatedTokenResponse, LoginBody, MeUpdate, ProfileResponse, Role, SessionListResponse,
-    SessionResponse, TokenBody, TokenListResponse, TokenResponse, UserBody, UserUpdate,
+    SessionPageResponse, SessionResponse, TokenBody, TokenListResponse, TokenResponse, UserBody,
+    UserUpdate,
 };
 use super::service::{
     authenticate, clear_cookie, client_source, directory_unreachable, disabled_sign_in,
@@ -174,21 +175,57 @@ fn end_other_sessions(state: &Shared, headers: &HeaderMap, user_id: &str) -> App
     }
 }
 
+const SESSION_PAGE_SIZE: i64 = 10;
+const SESSION_PAGE_SIZE_MAX: i64 = 100;
+
+#[derive(Deserialize)]
+pub struct SessionListQuery {
+    limit: Option<String>,
+    offset: Option<String>,
+}
+
+fn session_page_number(value: Option<String>, field: &str) -> AppResult<Option<i64>> {
+    match value.map(|item| item.trim().to_string()) {
+        Some(item) if !item.is_empty() => item
+            .parse::<i64>()
+            .map(Some)
+            .map_err(|_| ApiError::bad_vars("invalid_query_parameter", [("field", field)])),
+        _ => Ok(None),
+    }
+}
+
 pub async fn list_sessions(
     State(state): State<Shared>,
     headers: HeaderMap,
     user: AuthUser,
+    Query(query): Query<SessionListQuery>,
 ) -> AppResult<Json<SessionListResponse>> {
     let current = current_session_id(&state, &headers)?;
-    let sessions = state.store().list_sessions(&user.id)?;
-    Ok(Json(SessionListResponse(
-        sessions
-            .iter()
-            .map(|session| {
-                SessionResponse::new(session, current.as_deref() == Some(session.id.as_str()))
-            })
-            .collect(),
-    )))
+    let sessions = state
+        .store()
+        .list_sessions(&user.id)?
+        .iter()
+        .map(|session| {
+            SessionResponse::new(session, current.as_deref() == Some(session.id.as_str()))
+        })
+        .collect::<Vec<_>>();
+    let limit = session_page_number(query.limit, "limit")?;
+    let offset = session_page_number(query.offset, "offset")?;
+    if limit.is_none() && offset.is_none() {
+        return Ok(Json(SessionListResponse::All(sessions)));
+    }
+    let page_size = limit
+        .unwrap_or(SESSION_PAGE_SIZE)
+        .clamp(1, SESSION_PAGE_SIZE_MAX);
+    let offset = offset.unwrap_or(0).max(0);
+    let total = sessions.len();
+    let page_size = usize::try_from(page_size).unwrap_or(usize::MAX);
+    let offset = usize::try_from(offset).unwrap_or(usize::MAX);
+    let sessions = sessions.into_iter().skip(offset).take(page_size).collect();
+    Ok(Json(SessionListResponse::Page(SessionPageResponse {
+        sessions,
+        total,
+    })))
 }
 
 pub async fn end_sessions(

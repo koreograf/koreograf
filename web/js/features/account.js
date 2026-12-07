@@ -1,7 +1,7 @@
 import * as appState from "../core/state.js";
 import { api } from "../core/api.js";
 import { confirmDialog } from "../core/dialog.js";
-import { handle, markSaved, roleLabel, route, shell } from "../core/app.js";
+import { go, handle, markSaved, roleLabel, route, shell } from "../core/app.js";
 import { esc, h, table } from "../core/dom.js";
 import { authSourceLabel, emailLine, sourceLabel, tokenExpiryCell, tokenScopeCell, when } from "../core/format.js";
 import { DISPLAY_NAME_MAX_LENGTH, PASSWORD_MIN_LENGTH, displayNameError, displayNameHint, passwordHint, showFieldError } from "../core/forms.js";
@@ -9,6 +9,8 @@ import { t } from "../core/i18n.js";
 import { registerRoute } from "../core/router.js";
 
 let revealToken = null;
+
+export const SESSIONS_PER_PAGE = 10;
 
 export function accountPayload(form) {
   const payload = {
@@ -74,11 +76,51 @@ export function sessionRows(sessions) {
   });
 }
 
+export function accountPage(hash = location.hash || "") {
+  const params = new URLSearchParams((hash || "").split("?")[1] || "");
+  return Math.max(1, Number(params.get("page")) || 1);
+}
+
+export function accountHash(page) {
+  return page > 1 ? `#/account?page=${page}` : "#/account";
+}
+
+export function sessionsUrl(page, size = SESSIONS_PER_PAGE) {
+  return `/api/v1/me/sessions?limit=${size}&offset=${(page - 1) * size}`;
+}
+
+export function sessionPage(data, page, size = SESSIONS_PER_PAGE) {
+  const all = Array.isArray(data);
+  const sessions = all ? data : data.sessions;
+  return {
+    sessions: all ? sessions.slice((page - 1) * size, page * size) : sessions,
+    total: all ? sessions.length : data.total,
+  };
+}
+
+export function sessionPager(page, total, size = SESSIONS_PER_PAGE) {
+  const pages = Math.max(1, Math.ceil(Number(total) / size));
+  if (pages <= 1) return "";
+  return `<div class="row" id="session-pager" tabindex="-1">
+      <button class="btn" type="button" data-session-page="${page - 1}"${page <= 1 ? " disabled" : ""}>${h("previous_page")}</button>
+      <span class="small muted">${h("page_of_pages", { page, pages })}</span>
+      <button class="btn" type="button" data-session-page="${page + 1}"${page >= pages ? " disabled" : ""}>${h("next_page")}</button>
+    </div>`;
+}
+
 export { tokenExpiryCell, tokenScopeCell };
 
 async function pageAccount() {
+  const page = accountPage();
   appState.setMe(await api("GET", "/api/v1/me"));
-  const sessions = await api("GET", "/api/v1/me/sessions");
+  const listed = sessionPage(await api("GET", sessionsUrl(page)), page);
+  const total = listed.total;
+  const pages = Math.max(1, Math.ceil(Number(total) / SESSIONS_PER_PAGE));
+  if (page > pages) {
+    go(accountHash(pages));
+    return;
+  }
+  const sessions = listed.sessions;
   const tokens = await api("GET", "/api/v1/me/tokens");
   const revealed = revealToken;
   revealToken = null;
@@ -118,9 +160,10 @@ async function pageAccount() {
       <section class="card">
         <div class="spread">
           <h2>${h("sessions")}</h2>
-          ${sessions.some((item) => !item.current) ? `<button class="btn compact danger" type="button" data-end-other-sessions>${h("end_other_sessions")}</button>` : ""}
+          ${total > 1 ? `<button class="btn compact danger" type="button" data-end-other-sessions>${h("end_other_sessions")}</button>` : ""}
         </div>
         ${table([t("device"), t("created"), t("last_seen"), t("expires"), t("actions")], sessionRows(sessions))}
+        ${sessionPager(page, total)}
       </section>
       <section class="card">
         <h2>${h("memberships")}</h2>
@@ -193,6 +236,9 @@ async function pageAccount() {
         button.textContent = t("copied");
       } catch {}
     });
+  });
+  document.querySelectorAll("[data-session-page]").forEach((button) => {
+    button.addEventListener("click", () => go(accountHash(Number(button.dataset.sessionPage))));
   });
   document.querySelectorAll("[data-end-session]").forEach((button) => {
     button.addEventListener("click", async () => {

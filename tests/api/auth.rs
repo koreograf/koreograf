@@ -2136,6 +2136,111 @@ async fn browser_sessions_list_current_flags_and_revoke_one_owner_at_a_time() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn browser_sessions_page_with_a_limit_and_keep_the_unpaged_list() {
+    let harness = TestApp::boot("browser-session-pages", Options::default());
+    let app = harness.app.clone();
+    let admin = json!({"username": "admin", "password": "test-admin-pass"});
+    let (status, me, cookie) = call(&app, "POST", "/api/v1/login", None, None, Some(admin)).await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("admin cookie");
+    let admin_id = me["id"].as_str().expect("admin id");
+    let values = (0..60)
+        .map(|index| {
+            format!(
+                "('session-token-{index}', 'session-page-{index}', '{admin_id}', \
+                 '2026-01-01T00:00:00Z', '2026-01-02T00:00:{index:02}Z', \
+                 '2099-01-01T00:00:00Z')"
+            )
+        })
+        .collect::<Vec<_>>();
+    harness
+        .execute_sql(&format!(
+            "INSERT INTO sessions (token, id, user_id, created_at, last_seen_at, expires_at) \
+             VALUES {}",
+            values.join(", ")
+        ))
+        .await;
+
+    let (status, first, _) = call(
+        &app,
+        "GET",
+        "/api/v1/me/sessions?limit=10&offset=0",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["total"], 61, "{first}");
+    let first = first["sessions"].as_array().expect("session page");
+    assert_eq!(first.len(), 10, "{first:?}");
+
+    let (status, second, _) = call(
+        &app,
+        "GET",
+        "/api/v1/me/sessions?limit=10&offset=10",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    let second = second["sessions"].as_array().expect("session page");
+    assert_eq!(second.len(), 10, "{second:?}");
+    assert!(
+        first
+            .iter()
+            .all(|one| second.iter().all(|two| one["id"] != two["id"])),
+        "the pages overlap"
+    );
+
+    let (status, tail, _) = call(
+        &app,
+        "GET",
+        "/api/v1/me/sessions?offset=59",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{tail}");
+    assert_eq!(tail["total"], 61, "{tail}");
+    assert_eq!(
+        tail["sessions"].as_array().expect("session page").len(),
+        2,
+        "{tail}"
+    );
+
+    let (status, unpaged, _) = call(
+        &app,
+        "GET",
+        "/api/v1/me/sessions",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{unpaged}");
+    assert_eq!(
+        unpaged.as_array().expect("plain session array").len(),
+        61,
+        "{unpaged}"
+    );
+
+    let (status, invalid, _) = call(
+        &app,
+        "GET",
+        "/api/v1/me/sessions?limit=nope",
+        Some(&cookie),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{invalid}");
+    assert_eq!(invalid["error"], "invalid_query_parameter");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn account_responses_are_not_cached_and_ending_other_sessions_keeps_the_current_one() {
     let harness = TestApp::boot("bulk-session-revoke", Options::default());
     let app = harness.app.clone();
