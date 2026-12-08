@@ -472,6 +472,61 @@ function failureKind(text) {
   return "";
 }
 
+const RECAP_CLASS = {
+  ok: "log-ok",
+  changed: "log-changed",
+  failed: "log-error",
+  unreachable: "log-error",
+};
+
+const RECAP_COUNTER = /(ok|changed|failed|unreachable)=(\d+)/g;
+const ANSI_SGR = /\u001b\[[0-9;:]*m/;
+
+function patternClass(text, tool) {
+  if (tool === "opentofu") {
+    if (/^[│\s]*Error:/.test(text)) return "log-error";
+    if (text.startsWith("Plan:") || text.startsWith("Apply complete!")) return "log-head";
+    return "";
+  }
+  if (tool !== "ansible") return "";
+  if (text.startsWith("PLAY [") || text.startsWith("PLAY RECAP") || text.startsWith("TASK [")
+    || text.startsWith("RUNNING HANDLER [") || text.startsWith("HANDLER [")) return "log-head";
+  if (/^ok: \[/.test(text)) return "log-ok";
+  if (/^changed: \[/.test(text)) return "log-changed";
+  if (/^(skipping|included):/.test(text)) return "log-quiet";
+  return "";
+}
+
+function recapCounterRuns(text) {
+  const runs = [];
+  let start = 0;
+  RECAP_COUNTER.lastIndex = 0;
+  let match = RECAP_COUNTER.exec(text);
+  while (match) {
+    if (match.index > start) runs.push({ text: text.slice(start, match.index), classes: [] });
+    const classes = Number(match[2]) > 0 ? [RECAP_CLASS[match[1]]] : [];
+    runs.push({ text: match[0], classes });
+    start = match.index + match[0].length;
+    match = RECAP_COUNTER.exec(text);
+  }
+  if (start < text.length) runs.push({ text: text.slice(start), classes: [] });
+  return runs;
+}
+
+export function patternRuns(text, tool) {
+  const plain = String(text ?? "");
+  if (!plain) return [];
+  if (tool === "ansible" && parseRecapLine(plain)) return recapCounterRuns(plain);
+  const classes = patternClass(plain, tool);
+  return [{ text: plain, classes: classes ? [classes] : [] }];
+}
+
+function patternAllowed(kind, tool, runs, raw, log) {
+  if (kind || log.dataset.galaxy === "1") return false;
+  if (tool !== "ansible" && tool !== "opentofu") return false;
+  return runs.every((run) => !run.classes.length) && !ANSI_SGR.test(String(raw ?? ""));
+}
+
 const RECAP_FIELDS = ["ok", "changed", "unreachable", "failed", "skipped", "rescued", "ignored"];
 
 /** The order of the clickable counts in the totals bar. */
@@ -1276,9 +1331,13 @@ export function appendLog(row) {
   if (tagFilterNote(row)) showTagFilterBanner();
   if (kind) line.className = kind;
   const sgr = state.sgr.get(row.stream) || ansiState();
-  line.koreografRuns = ansiRuns(row.line, sgr);
+  const runs = ansiRuns(row.line, sgr);
   state.sgr.set(row.stream, sgr);
-  line.koreografRaw = ansiText(line.koreografRuns);
+  const plain = ansiText(runs);
+  line.koreografRuns = patternAllowed(kind, state.tool, runs, row.line, log)
+    ? patternRuns(plain, state.tool)
+    : runs;
+  line.koreografRaw = plain;
   paintLogLine(line, "");
   log.appendChild(line);
   if (kind === "fail") {
