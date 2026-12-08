@@ -5,8 +5,10 @@ use serde_yaml_ng::{Mapping, Value};
 
 use crate::error::{ApiError, AppResult};
 
-use super::model::{InventoryData, InventoryGroup, MAX_STATIC_GROUPS, MAX_STATIC_HOSTS};
-use super::service::effective_vars;
+use super::model::{
+    InventoryData, InventoryGroup, InventoryHost, MAX_STATIC_GROUPS, MAX_STATIC_HOSTS,
+};
+use super::service::{effective_vars, host_groups};
 
 /// At most this many input inventories may feed one constructed inventory.
 pub const MAX_CONSTRUCTED_INPUTS: usize = 8;
@@ -431,22 +433,50 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 fn expression_contexts(data: &InventoryData) -> BTreeMap<String, BTreeMap<String, String>> {
     let mut contexts = BTreeMap::new();
     for host in &data.hosts {
-        let vars = effective_vars(data, &host.name)
+        let mut vars: BTreeMap<String, String> = effective_vars(data, &host.name)
             .into_iter()
             .map(|item| (item.name, item.value))
             .collect();
+        for (name, value) in &host.vars {
+            vars.insert(name.clone(), value.clone());
+        }
         contexts.insert(host.name.clone(), vars);
     }
     contexts
 }
 
+fn unsafe_names(data: &InventoryData, host: &InventoryHost) -> BTreeSet<String> {
+    let mut names = host.unsafe_vars.clone();
+    for name in host_groups(data, &host.name) {
+        if let Some(group) = data.groups.iter().find(|item| item.name == name) {
+            names.extend(group.unsafe_vars.iter().cloned());
+        }
+    }
+    names
+}
+
 fn apply_compose(data: &mut InventoryData, config: &ConstructedConfig) -> AppResult<()> {
     let mut contexts = expression_contexts(data);
+    let mut unsafe_contexts: BTreeMap<String, BTreeSet<String>> = data
+        .hosts
+        .iter()
+        .map(|host| (host.name.clone(), unsafe_names(data, host)))
+        .collect();
     for host in &mut data.hosts {
         let Some(context) = contexts.get_mut(&host.name) else {
             continue;
         };
+        let mut unsafe_context = unsafe_contexts.get_mut(&host.name);
         for (name, expression) in &config.compose {
+            if let Some(unsafe_context) = unsafe_context.as_deref_mut() {
+                if expression_variables(expression)
+                    .iter()
+                    .any(|item| unsafe_context.contains(item))
+                {
+                    unsafe_context.insert(name.clone());
+                    host.unsafe_vars.insert(name.clone());
+                }
+            }
             match evaluate_value(expression, context) {
                 Ok(value) => {
                     if expression_uses_secret(expression) {
@@ -539,14 +569,25 @@ fn push_unique(items: &mut Vec<String>, value: &str) {
     }
 }
 
+fn expression_variables(expression: &str) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for part in template_parts(expression) {
+        let Ok(tokens) = tokenize(part) else {
+            continue;
+        };
+        for token in tokens {
+            if let Token::Var(name) = token {
+                names.insert(name);
+            }
+        }
+    }
+    names
+}
+
 fn expression_uses_secret(expression: &str) -> bool {
-    let Ok(tokens) = tokenize(expression) else {
-        return false;
-    };
-    tokens.iter().any(|token| match token {
-        Token::Var(name) => looks_secret(name),
-        _ => false,
-    })
+    expression_variables(expression)
+        .iter()
+        .any(|name| looks_secret(name))
 }
 
 fn looks_secret(name: &str) -> bool {
@@ -1484,7 +1525,6 @@ pub fn render_vars_yaml(
 
 #[cfg(test)]
 mod tests {
-    use super::super::model::InventoryHost;
     use super::*;
 
     fn host(name: &str, vars: &[(&str, &str)]) -> InventoryHost {
@@ -1672,5 +1712,54 @@ mod tests {
         )
         .unwrap();
         assert!(vars.contains("!unsafe"), "{vars}");
+    }
+    #[test]
+    fn composed_copies_of_unsafe_values_keep_the_tag() {
+        let config = parse_config(
+            "plugin: ansible.builtin.constructed\n\
+             compose:\n  copied: cc\n  templated: \"{{ cc }}\"\n",
+        )
+        .unwrap();
+        let mut item = host("web-1", &[("cc", "{{ 7 * 7 }}")]);
+        item.unsafe_vars.insert("cc".into());
+        let input = InventoryData {
+            hosts: vec![item],
+            groups: Vec::new(),
+        };
+        let result = apply(input, &config).unwrap();
+        let web = result.hosts.first().unwrap();
+        assert!(web.unsafe_vars.contains("copied"), "{web:?}");
+        assert!(web.unsafe_vars.contains("templated"), "{web:?}");
+        let body = render_inventory_yaml(&result).unwrap();
+        assert!(body.matches("!unsafe").count() >= 3, "{body}");
+    }
+
+    #[test]
+    fn a_group_condition_sees_a_masked_compose_value() {
+        let config = parse_config(
+            "plugin: ansible.builtin.constructed\n\
+             compose:\n  label: ansible_password\n\
+             groups:\n  hit: label == \"hunter2\"\n",
+        )
+        .unwrap();
+        let input = InventoryData {
+            hosts: vec![host("web-1", &[("ansible_password", "hunter2")])],
+            groups: Vec::new(),
+        };
+        let result = apply(input, &config).unwrap();
+        let web = result.hosts.first().unwrap();
+        assert!(web.groups.iter().any(|item| item == "hit"));
+        assert!(web.masked.iter().any(|item| item == "label"));
+    }
+
+    #[test]
+    fn secret_templates_and_keyed_groups_are_detected() {
+        assert!(expression_uses_secret("{{ ansible_password }}"));
+        assert!(expression_uses_secret("token | lower"));
+        assert!(!expression_uses_secret("role"));
+        assert_eq!(
+            expression_variables("{{ os }} {{ role }}"),
+            BTreeSet::from(["os".to_string(), "role".to_string()])
+        );
     }
 }
