@@ -462,11 +462,17 @@ fn apply_compose(data: &mut InventoryData, config: &ConstructedConfig) -> AppRes
         .iter()
         .map(|host| (host.name.clone(), unsafe_names(data, host)))
         .collect();
+    let mut masked_contexts: BTreeMap<String, BTreeSet<String>> = data
+        .hosts
+        .iter()
+        .map(|host| (host.name.clone(), host.masked.iter().cloned().collect()))
+        .collect();
     for host in &mut data.hosts {
         let Some(context) = contexts.get_mut(&host.name) else {
             continue;
         };
         let mut unsafe_context = unsafe_contexts.get_mut(&host.name);
+        let mut masked_context = masked_contexts.get_mut(&host.name);
         for (name, expression) in &config.compose {
             if let Some(unsafe_context) = unsafe_context.as_deref_mut() {
                 if expression_variables(expression)
@@ -477,11 +483,14 @@ fn apply_compose(data: &mut InventoryData, config: &ConstructedConfig) -> AppRes
                     host.unsafe_vars.insert(name.clone());
                 }
             }
+            if let Some(masked_context) = masked_context.as_deref_mut() {
+                if expression_reads_masked(expression, masked_context) {
+                    masked_context.insert(name.clone());
+                    push_unique(&mut host.masked, name);
+                }
+            }
             match evaluate_value(expression, context) {
                 Ok(value) => {
-                    if expression_uses_secret(expression) {
-                        push_unique(&mut host.masked, name);
-                    }
                     host.vars.insert(name.clone(), value.clone());
                     context.insert(name.clone(), value);
                 }
@@ -527,7 +536,11 @@ fn apply_keyed_groups(data: &mut InventoryData, config: &ConstructedConfig) -> A
     let mut members: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut parents: BTreeMap<String, String> = BTreeMap::new();
     for rule in &config.keyed_groups {
-        if expression_uses_secret(&rule.key) {
+        let masked = data.hosts.iter().any(|host| {
+            let names: BTreeSet<String> = host.masked.iter().cloned().collect();
+            expression_reads_masked(&rule.key, &names)
+        });
+        if masked {
             continue;
         }
         for host in &data.hosts {
@@ -588,6 +601,13 @@ fn expression_uses_secret(expression: &str) -> bool {
     expression_variables(expression)
         .iter()
         .any(|name| looks_secret(name))
+}
+
+fn expression_reads_masked(expression: &str, masked: &BTreeSet<String>) -> bool {
+    expression_uses_secret(expression)
+        || expression_variables(expression)
+            .iter()
+            .any(|name| masked.contains(name))
 }
 
 fn looks_secret(name: &str) -> bool {
@@ -1760,6 +1780,47 @@ mod tests {
         assert_eq!(
             expression_variables("{{ os }} {{ role }}"),
             BTreeSet::from(["os".to_string(), "role".to_string()])
+        );
+    }
+    #[test]
+    fn a_masked_value_stays_masked_through_later_compose_and_keyed_groups() {
+        let config = parse_config(
+            "plugin: ansible.builtin.constructed\n\
+             compose:\n  a: ansible_password\n  b: a\n  t: \"x-{{ a }}\"\n\
+             keyed_groups:\n  - key: a\n    prefix: pw\n",
+        )
+        .unwrap();
+        let input = InventoryData {
+            hosts: vec![host("web-1", &[("ansible_password", "hunter2")])],
+            groups: Vec::new(),
+        };
+        let result = apply(input, &config).unwrap();
+        let web = result.hosts.first().unwrap();
+        assert!(web.masked.iter().any(|item| item == "a"), "{web:?}");
+        assert!(web.masked.iter().any(|item| item == "b"), "{web:?}");
+        assert!(web.masked.iter().any(|item| item == "t"), "{web:?}");
+        assert!(
+            !web.groups.iter().any(|item| item.starts_with("pw_")),
+            "{web:?}"
+        );
+    }
+
+    #[test]
+    fn a_masked_keyed_group_is_skipped_for_templates() {
+        let config = parse_config(
+            "plugin: ansible.builtin.constructed\n\
+             keyed_groups:\n  - key: \"{{ ansible_password }}\"\n    prefix: pw\n",
+        )
+        .unwrap();
+        let input = InventoryData {
+            hosts: vec![host("web-1", &[("ansible_password", "hunter2")])],
+            groups: Vec::new(),
+        };
+        let result = apply(input, &config).unwrap();
+        let web = result.hosts.first().unwrap();
+        assert!(
+            !web.groups.iter().any(|item| item.starts_with("pw_")),
+            "{web:?}"
         );
     }
 }

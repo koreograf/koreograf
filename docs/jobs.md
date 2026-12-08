@@ -410,7 +410,7 @@ Expressions use a small safe subset. They can read only host variables. They can
 - Filters: `lower`, `upper`, `trim`, `length`, `int`, `float`, `string`, and `default()`.
 - Templates: `{{ expression }}` inside a text value.
 
-An expression stops at 512 bytes. The YAML stops at 64 KiB. The result uses the normal inventory host and group limits. A bad expression or an unknown key returns an error. It does not stop the server. Koreograf masks a composed value when its expression reads a secret-looking variable. A keyed group never uses a secret-looking variable.
+An expression stops at 512 bytes. The YAML stops at 64 KiB. The result uses the normal inventory host and group limits. A bad expression or an unknown key returns an error. It does not stop the server. Koreograf masks a composed value when its expression reads a secret-looking variable or a value that is already masked. A keyed group never uses such a variable.
 
 The host and group pages show the computed result. A job writes the result to `inventory` and keeps the `group_vars/` and `host_vars/` files of the inputs beside it. It writes the computed host variables to `host_vars/<host>/zz-constructed.yml`, so a `compose` value wins over an input file. A later input wins only on a conflicting key. A constructed inventory has no source to sync. Koreograf hides the Sync button, and the sync route returns an error. Deleting an input that a constructed inventory uses returns 409 `inventory_is_in_use`.
 
