@@ -59,6 +59,19 @@ pub(crate) const TEMPLATES_USING_INVENTORY: &str = "SELECT name FROM templates
      WHERE inventory_id = ?1 AND team_id = ?2 ORDER BY name";
 pub(crate) const WORKFLOW_GRAPHS: &str = "SELECT name, graph FROM workflows WHERE team_id = ?1";
 
+pub(crate) const LIST_CONSTRUCTED_INPUTS: &str =
+    "SELECT input_inventory_id FROM constructed_inventory_inputs
+     WHERE inventory_id = ?1 ORDER BY position";
+pub(crate) const DELETE_CONSTRUCTED_INPUTS: &str =
+    "DELETE FROM constructed_inventory_inputs WHERE inventory_id = ?1";
+pub(crate) const INSERT_CONSTRUCTED_INPUT: &str =
+    "INSERT INTO constructed_inventory_inputs (inventory_id, input_inventory_id, position)
+     VALUES (?1, ?2, ?3)";
+pub(crate) const CONSTRUCTED_USING_INVENTORY: &str = "SELECT i.name
+     FROM constructed_inventory_inputs c
+     JOIN inventories i ON i.id = c.inventory_id
+     WHERE c.input_inventory_id = ?1 AND i.team_id = ?2 ORDER BY i.name";
+
 pub(crate) fn insert_inventory(c: &Connection, item: &Inventory) -> AppResult<()> {
     c.execute(
         INSERT_INVENTORY,
@@ -316,6 +329,41 @@ pub(crate) fn workflow_references_inventory(graph: &str, inventory_id: &str) -> 
     }
 }
 
+pub(crate) fn constructed_inputs(c: &Connection, inventory_id: &str) -> AppResult<Vec<String>> {
+    sql::sqlite_all(c, LIST_CONSTRUCTED_INPUTS, [inventory_id], |row| {
+        SqlRow::get(row, 0)
+    })
+}
+
+pub(crate) fn set_constructed_inputs(
+    c: &Connection,
+    inventory_id: &str,
+    input_ids: &[String],
+) -> AppResult<()> {
+    c.execute(DELETE_CONSTRUCTED_INPUTS, [inventory_id])?;
+    for (position, input_id) in input_ids.iter().enumerate() {
+        let position = i64::try_from(position).unwrap_or(i64::MAX);
+        c.execute(
+            INSERT_CONSTRUCTED_INPUT,
+            params![inventory_id, input_id, position],
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn constructed_using_inventory(
+    c: &Connection,
+    inventory_id: &str,
+    team_id: &str,
+) -> AppResult<Vec<String>> {
+    sql::sqlite_all(
+        c,
+        CONSTRUCTED_USING_INVENTORY,
+        params![inventory_id, team_id],
+        |row| SqlRow::get(row, 0),
+    )
+}
+
 pub(crate) fn delete_inventory(c: &mut Connection, id: &str, team_id: &str) -> AppResult<()> {
     let tx = c.transaction()?;
     let changed = tx.execute(DELETE_INVENTORY, params![id, team_id])?;
@@ -381,6 +429,59 @@ where
         )
         .await?;
     Ok(())
+}
+
+pub(crate) async fn postgres_constructed_inputs<C>(
+    client: &C,
+    inventory_id: &str,
+) -> AppResult<Vec<String>>
+where
+    C: deadpool_postgres::GenericClient,
+{
+    let rows = client
+        .query(&sql::postgres(LIST_CONSTRUCTED_INPUTS), &[&inventory_id])
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
+pub(crate) async fn postgres_set_constructed_inputs<C>(
+    client: &C,
+    inventory_id: &str,
+    input_ids: &[String],
+) -> AppResult<()>
+where
+    C: deadpool_postgres::GenericClient,
+{
+    client
+        .execute(&sql::postgres(DELETE_CONSTRUCTED_INPUTS), &[&inventory_id])
+        .await?;
+    for (position, input_id) in input_ids.iter().enumerate() {
+        let position = i32::try_from(position).unwrap_or(i32::MAX);
+        client
+            .execute(
+                &sql::postgres(INSERT_CONSTRUCTED_INPUT),
+                &[&inventory_id, input_id, &position],
+            )
+            .await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn postgres_constructed_using_inventory<C>(
+    client: &C,
+    inventory_id: &str,
+    team_id: &str,
+) -> AppResult<Vec<String>>
+where
+    C: deadpool_postgres::GenericClient,
+{
+    let rows = client
+        .query(
+            &sql::postgres(CONSTRUCTED_USING_INVENTORY),
+            &[&inventory_id, &team_id],
+        )
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
 }
 
 pub(crate) async fn postgres_refresh_summary<C>(client: &C, inventory_id: &str) -> AppResult<()>

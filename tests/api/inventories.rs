@@ -3537,3 +3537,363 @@ async fn deleting_an_inventory_removes_only_its_fact_cache() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn constructed_inventory_computes_hosts_groups_and_variables() {
+    let harness = TestApp::boot("constructed", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().unwrap().to_string();
+
+    let first = "[web]\n\
+web-1 role=web env=prod\n\
+web-2 role=web env=dev\n\
+[db]\n\
+db-1 role=db env=prod\n";
+    let second = "[web]\n\
+web-1 role=web env=prod owner=later\n\
+web-3 role=web env=prod\n";
+    let mut ids = Vec::new();
+    for (name, body) in [("First", first), ("Second", second)] {
+        let (status, created, _) = call(
+            &app,
+            "POST",
+            "/api/inventories",
+            Some(&cookie),
+            Some(&team),
+            Some(json!({"name": name, "body": body})),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        ids.push(created["id"].as_str().unwrap().to_string());
+    }
+
+    let body = "plugin: ansible.builtin.constructed\n\
+strict: false\n\
+source_vars:\n  region: eu\n\
+limit: web\n\
+compose:\n  label: role ~ \"-\" ~ env\n  upper: role | upper\n\
+groups:\n  production: env == \"prod\"\n  only_web: role == \"web\"\n\
+keyed_groups:\n  - key: role\n    prefix: role\n";
+    let (status, created, _) = call(
+        &app,
+        "POST",
+        "/api/inventories",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Constructed",
+            "kind": "constructed",
+            "input_ids": ids.clone(),
+            "body": body,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(created["host_count"], 3);
+    assert_eq!(created["source_kind"], "constructed");
+    assert_eq!(created["input_ids"], json!(ids));
+
+    let (status, hosts, _) = call(
+        &app,
+        "GET",
+        &format!("/api/inventories/{id}/hosts"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{hosts}");
+    assert_eq!(hosts["total"], 3);
+    let names: Vec<&str> = hosts["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|host| host["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["web-1", "web-2", "web-3"]);
+
+    let (status, host, _) = call(
+        &app,
+        "GET",
+        &format!("/api/inventories/{id}/hosts/web-1"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{host}");
+    let vars: std::collections::BTreeMap<&str, &str> = host["vars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                item["name"].as_str().unwrap(),
+                item["value"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(vars.get("owner"), Some(&"later"));
+    assert_eq!(vars.get("label"), Some(&"web-prod"));
+    assert_eq!(vars.get("upper"), Some(&"WEB"));
+    assert_eq!(vars.get("region"), Some(&"eu"));
+    let groups: Vec<&str> = host["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item.as_str().unwrap())
+        .collect();
+    assert!(groups.contains(&"production"), "{groups:?}");
+    assert!(groups.contains(&"only_web"), "{groups:?}");
+    assert!(groups.contains(&"role_web"), "{groups:?}");
+
+    let (status, groups, _) = call(
+        &app,
+        "GET",
+        &format!("/api/inventories/{id}/groups"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{groups}");
+    let group = groups["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|group| group["name"] == "production")
+        .unwrap();
+    assert_eq!(group["host_count"], 2);
+
+    let (status, refused, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/inventories/{}", ids[0]),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "inventory_is_in_use");
+    assert!(refused["vars"]["names"]
+        .as_str()
+        .unwrap()
+        .contains("Constructed"));
+
+    let (status, refused, _) = call(
+        &app,
+        "POST",
+        &format!("/api/inventories/{id}/sync"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["error"], "constructed_inventory_cannot_be_synced");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn constructed_inventory_rejects_bad_inputs_and_config() {
+    let harness = TestApp::boot("constructed-reject", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().unwrap().to_string();
+
+    let (status, input, _) = call(
+        &app,
+        "POST",
+        "/api/inventories",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"name": "Input", "body": "[web]\nweb-1\n"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{input}");
+    let input_id = input["id"].as_str().unwrap().to_string();
+
+    let valid = "plugin: ansible.builtin.constructed\nlimit: web\n";
+    let cases = [
+        (
+            "bad yaml",
+            "plugin: [",
+            "constructed_inventory_yaml_is_invalid",
+        ),
+        (
+            "unknown key",
+            "plugin: ansible.builtin.constructed\nextra: true\n",
+            "constructed_inventory_key_is_unknown",
+        ),
+        (
+            "other plugin",
+            "plugin: other.inventory\n",
+            "constructed_inventory_plugin_is_unknown",
+        ),
+    ];
+    for (name, body, key) in cases {
+        let (status, refused, _) = call(
+            &app,
+            "POST",
+            "/api/inventories",
+            Some(&cookie),
+            Some(&team),
+            Some(json!({
+                "name": name,
+                "kind": "constructed",
+                "input_ids": [input_id],
+                "body": body,
+            })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(refused["error"], key, "{refused}");
+    }
+
+    let (status, other_team, _) = call(
+        &app,
+        "POST",
+        "/api/teams",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"name": "Other team"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{other_team}");
+    let other_team_id = other_team["id"].as_str().unwrap().to_string();
+    let (status, foreign, _) = call(
+        &app,
+        "POST",
+        "/api/inventories",
+        Some(&cookie),
+        Some(&other_team_id),
+        Some(json!({"name": "Foreign", "body": "[web]\nweb-9\n"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{foreign}");
+    let foreign_id = foreign["id"].as_str().unwrap().to_string();
+    let (status, refused, _) = call(
+        &app,
+        "POST",
+        "/api/inventories",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Cross team",
+            "kind": "constructed",
+            "input_ids": [foreign_id],
+            "body": valid,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["error"],
+        "constructed_inventory_input_is_outside_the_team"
+    );
+
+    let (status, constructed, _) = call(
+        &app,
+        "POST",
+        "/api/inventories",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Constructed",
+            "kind": "constructed",
+            "input_ids": [input_id],
+            "body": valid,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{constructed}");
+    let constructed_id = constructed["id"].as_str().unwrap().to_string();
+
+    let (status, refused, _) = call(
+        &app,
+        "PUT",
+        &format!("/api/inventories/{constructed_id}"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Constructed",
+            "input_ids": [constructed_id],
+            "body": valid,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["error"],
+        "constructed_inventory_input_is_the_inventory_itself"
+    );
+
+    let (status, refused, _) = call(
+        &app,
+        "POST",
+        "/api/inventories",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Nested",
+            "kind": "constructed",
+            "input_ids": [constructed_id],
+            "body": valid,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["error"],
+        "constructed_inventory_input_is_constructed"
+    );
+
+    let too_many: Vec<String> = (0..9).map(|index| format!("missing-{index}")).collect();
+    let (status, refused, _) = call(
+        &app,
+        "POST",
+        "/api/inventories",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Too many",
+            "kind": "constructed",
+            "input_ids": too_many,
+            "body": valid,
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(
+        refused["error"],
+        "constructed_inventory_has_too_many_inputs"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
