@@ -151,7 +151,7 @@ test("dark links, primary buttons and logs meet WCAG AA", () => {
 
 test("job log pattern colours meet WCAG AA in both themes", () => {
   const css = stylesheet();
-  const pairs = ["--log-key", "--log-value", "--log-ansi-yellow", "--log-ansi-black", "--log-ansi-red"];
+  const pairs = ["--log-key", "--log-ansi-green", "--log-ansi-yellow", "--log-ansi-black", "--log-ansi-red"];
   for (const [theme, tokens] of [["light", rootTokens(css)], ["dark", themeTokens(css, "dark")]]) {
     for (const name of pairs) {
       const foreground = token(tokens, name);
