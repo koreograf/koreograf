@@ -14,7 +14,7 @@ let sourceNotice = null;
 let variablesSerial = 0;
 
 function sourceKindLabel(kind) {
-  return { ini: t("manual"), project: t("project"), netbox: t("netbox"), mixed: t("several") }[kind] || kind || t("manual");
+  return { ini: t("manual"), project: t("project"), netbox: t("netbox"), mixed: t("several"), constructed: t("constructed") }[kind] || kind || t("manual");
 }
 
 function sourceTitle(source) {
@@ -35,6 +35,7 @@ function sourceSummary(item, credentials = []) {
 }
 
 export function canSyncInventory(item) {
+  if (item.source_kind === "constructed") return false;
   return can("operator") && (item.sources || []).some((source) => source.kind === "project" || source.kind === "netbox");
 }
 
@@ -411,9 +412,75 @@ function readSourceUpdate(card) {
   return draft;
 }
 
-function bindSourcePicks(projects, credentials) {
+const CONSTRUCTED_YAML = `plugin: ansible.builtin.constructed
+strict: false
+source_vars: {}
+limit: ""
+compose: {}
+groups: {}
+keyed_groups: []
+`;
+
+function constructedInputs(inventories, currentId) {
+  return inventories.filter((item) => item.source_kind !== "constructed" && item.id !== currentId);
+}
+
+export function mountConstructedDraft(container, inventories, preset = {}) {
+  const card = document.createElement("section");
+  card.className = "card";
+  card.dataset.kind = "constructed";
+  card.style.marginTop = "10px";
+  const selected = new Set(preset.input_ids || []);
+  const options = constructedInputs(inventories, preset.id)
+    .map((item) => `<option value="${esc(item.id)}"${selected.has(item.id) ? " selected" : ""}>${esc(item.name)}</option>`)
+    .join("");
+  const body = preset.body || CONSTRUCTED_YAML;
+  card.innerHTML = `<div class="spread"><h2>${h("constructed")}</h2><button class="btn ghost" type="button" data-remove-draft>${h(preset.id ? "cancel" : "remove")}</button></div>
+    <div class="form">
+      <p class="small muted">${h("constructed_help")}</p>
+      <label class="field required"><span>${h("input_inventories")}</span>
+        <select name="input_ids" multiple size="6" required>${options || `<option value="" disabled>${h("constructed_no_inputs")}</option>`}</select>
+      </label>
+      <p class="small muted">${h("constructed_inputs_help")}</p>
+      <label class="field required"><span>${h("constructed_yaml")}</span><textarea name="body" class="mono" rows="14" required>${esc(body)}</textarea></label>
+      <p class="small muted" data-constructed-error aria-live="polite"></p>
+    </div>`;
+  container.appendChild(card);
+  card.addEventListener("input", () => { card.dataset.dirty = "1"; });
+  card.addEventListener("change", () => { card.dataset.dirty = "1"; });
+  card.querySelector("[data-remove-draft]").addEventListener("click", () => card.remove());
+  return card;
+}
+
+export function readConstructedDraft(card) {
+  return {
+    kind: "constructed",
+    input_ids: [...card.querySelectorAll("[name=input_ids] option:checked")].map((option) => option.value).filter(Boolean),
+    body: card.querySelector("[name=body]").value,
+  };
+}
+
+function validConstructedDraft(card, draft) {
+  const error = card.querySelector("[data-constructed-error]");
+  if (!draft.input_ids.length) {
+    error.textContent = t("constructed_choose_inputs");
+    return false;
+  }
+  if (!draft.body.trim()) {
+    error.textContent = t("constructed_yaml_is_required");
+    return false;
+  }
+  error.textContent = "";
+  return true;
+}
+
+function bindSourcePicks(projects, credentials, inventories = []) {
   document.querySelectorAll("[data-add-kind]").forEach((button) => {
     button.addEventListener("click", () => {
+      if (button.dataset.addKind === "constructed") {
+        mountConstructedDraft(document.querySelector("#source-drafts"), inventories);
+        return;
+      }
       mountSourceDraft(document.querySelector("#source-drafts"), projects, button.dataset.addKind, undefined, { credentials });
     });
   });
@@ -481,7 +548,7 @@ async function pageInventories() {
   draw();
   const request = editQuery();
   if (request.create !== null) {
-    if (can("operator")) await openInventoryDialog(null);
+    if (can("operator")) await openInventoryDialog(null, items);
     return;
   }
   if (!request.edit) return;
@@ -490,11 +557,13 @@ async function pageInventories() {
     clearEditHash();
     return;
   }
-  if (can("operator")) await openInventoryDialog(item);
+  if (can("operator")) await openInventoryDialog(item, items);
 }
 
-async function openInventoryDialog(item) {
+async function openInventoryDialog(item, inventories = []) {
   const editing = Boolean(item);
+  const constructed = editing && item.source_kind === "constructed";
+  const detail = constructed ? await api("GET", `/api/v1/inventories/${encodeURIComponent(item.id)}`) : item;
   const [projects, credentials] = editing
     ? [[], []]
     : await Promise.all([api("GET", "/api/v1/projects"), api("GET", "/api/v1/credentials")]);
@@ -506,39 +575,77 @@ async function openInventoryDialog(item) {
         <button class="btn pill" type="button" data-add-kind="ini">${h("manual_2")}</button>
         <button class="btn pill" type="button" data-add-kind="project">${h("project_2")}</button>
         <button class="btn pill" type="button" data-add-kind="netbox">${h("netbox_2")}</button>
+        <button class="btn pill" type="button" data-add-kind="constructed">${h("constructed_2")}</button>
       </div>
       <p class="small muted">${h("inventory_can_be_saved_without_source")}</p>
       <div id="source-drafts"></div>
     </div>`;
+  const body = constructed
+    ? `<label class="field required"><span>${h("name")}</span><input name="name" required value="${esc(item.name)}"></label><div id="source-drafts"></div>`
+    : `<label class="field required"><span>${h("name")}</span><input name="name" required value="${editing ? esc(item.name) : ""}"></label>${editing ? "" : sources}`;
   const dialog = openEditDialog({
     id: "inventory-dialog",
     title: editing ? item.name : t("new_inventory"),
-    body: `<label class="field required"><span>${h("name")}</span><input name="name" required value="${editing ? esc(item.name) : ""}"></label>${editing ? "" : sources}`,
+    body,
     submit: editing ? t("save") : t("create"),
     onSubmit: async ({ form, close }) => {
       if (editing) {
-        await api("PUT", `/api/v1/inventories/${encodeURIComponent(item.id)}`, { name: form.name.value });
+        if (constructed) {
+          const card = dialog.overlay.querySelector("#source-drafts [data-kind=constructed]");
+          const draft = readConstructedDraft(card);
+          if (!validConstructedDraft(card, draft)) return;
+          await api("PUT", `/api/v1/inventories/${encodeURIComponent(item.id)}`, {
+            name: form.name.value,
+            body: draft.body,
+            input_ids: draft.input_ids,
+          });
+        } else {
+          await api("PUT", `/api/v1/inventories/${encodeURIComponent(item.id)}`, { name: form.name.value });
+        }
         markSaved();
         close();
         await route();
-      } else {
-        const cards = [...dialog.overlay.querySelectorAll("#source-drafts [data-kind]")];
-        const invalid = cards.find((card) => !markEmptyFilters(card));
-        if (invalid) {
-          invalid.querySelector("[data-source-error]").textContent = t("filter_value_is_required");
-          const control = invalid.querySelector("[aria-invalid=\"true\"]");
-          if (control) control.focus();
+        return;
+      }
+      const cards = [...dialog.overlay.querySelectorAll("#source-drafts [data-kind]")];
+      const constructedCards = cards.filter((card) => card.dataset.kind === "constructed");
+      if (constructedCards.length) {
+        if (cards.length > 1) {
+          constructedCards[0].querySelector("[data-constructed-error]").textContent = t("constructed_is_its_own_inventory");
           return;
         }
-        const drafts = cards.map(readSourceDraft);
-        const created = await api("POST", "/api/v1/inventories", { name: form.name.value, sources: drafts });
+        const draft = readConstructedDraft(constructedCards[0]);
+        if (!validConstructedDraft(constructedCards[0], draft)) return;
+        const created = await api("POST", "/api/v1/inventories", {
+          name: form.name.value,
+          kind: "constructed",
+          input_ids: draft.input_ids,
+          body: draft.body,
+        });
         markSaved();
         close();
         go(`#/inventories/${created.id}`);
+        return;
       }
+      const invalid = cards.find((card) => !markEmptyFilters(card));
+      if (invalid) {
+        invalid.querySelector("[data-source-error]").textContent = t("filter_value_is_required");
+        const control = invalid.querySelector("[aria-invalid=\"true\"]");
+        if (control) control.focus();
+        return;
+      }
+      const drafts = cards.map(readSourceDraft);
+      const created = await api("POST", "/api/v1/inventories", { name: form.name.value, sources: drafts });
+      markSaved();
+      close();
+      go(`#/inventories/${created.id}`);
     },
   });
-  if (!editing) bindSourcePicks(projects, credentials);
+  if (constructed) {
+    mountConstructedDraft(dialog.overlay.querySelector("#source-drafts"), inventories, detail);
+  } else if (!editing) {
+    bindSourcePicks(projects, credentials, inventories);
+  }
 }
 
 export function inventoryHostState() {
@@ -615,10 +722,11 @@ export function inventoryGroupTable(groups, id) {
 async function pageInventory(id) {
   if (!needTeam()) return;
   const view = inventoryHostState();
-  const [item, projects, credentials, firstPage, groupPage] = await Promise.all([
+  const [item, projects, credentials, inventories, firstPage, groupPage] = await Promise.all([
     api("GET", `/api/v1/inventories/${encodeURIComponent(id)}`),
     can("operator") ? api("GET", "/api/v1/projects") : Promise.resolve([]),
     api("GET", "/api/v1/credentials"),
+    api("GET", "/api/v1/inventories"),
     api("GET", inventoryHostUrl(id, view)),
     api("GET", `/api/v1/inventories/${encodeURIComponent(id)}/groups`),
   ]);
@@ -631,7 +739,13 @@ async function pageInventory(id) {
     page = await api("GET", inventoryHostUrl(id, view));
   }
   const notice = sourceNotice && sourceNotice.inventoryId === id ? sourceNotice : null;
-  const external = (item.sources || []).some((source) => source.kind === "project" || source.kind === "netbox");
+  const constructed = item.source_kind === "constructed";
+  const external = !constructed && (item.sources || []).some((source) => source.kind === "project" || source.kind === "netbox");
+  const inputLinks = (item.input_ids || []).map((inputId) => {
+    const input = inventories.find((row) => row.id === inputId);
+    const name = input ? input.name : inputId;
+    return `<a href="#/inventories/${encodeURIComponent(inputId)}">${esc(name)}</a>`;
+  }).join(", ");
   const groups = page.groups || [];
   const groupOptions = [
     `<option value="">${h("all_groups")}</option>`,
@@ -683,7 +797,12 @@ async function pageInventory(id) {
         <div id="group-table"></div>
       </div>
     </section>
-    <section>
+    ${constructed ? `<section class="card" style="margin-top:14px">
+      <h2>${h("constructed_config")}</h2>
+      <p class="small muted">${h("constructed_help")}</p>
+      <p><strong>${h("input_inventories")}:</strong> ${inputLinks || h("none")}</p>
+      <pre class="vars">${esc(item.body || "")}</pre>
+    </section>` : `<section>
       <h2>${h("sources")}</h2>
       ${sourceCards || `<p class="small muted">${h("no_source_yet")}</p>`}
       <div id="source-edit"></div>
@@ -698,7 +817,7 @@ async function pageInventory(id) {
         <div id="source-drafts"></div>
         <button class="btn pill primary" id="add-sources" type="button" style="margin-top:12px">${h("add")}</button>
       </div>` : ""}
-    </section>
+    </section>`}
     ${can("operator") ? `<section class="card danger-zone" style="margin-top:14px">
       <h2>${h("danger_zone")}</h2>
       <p class="small muted">${h("deleting_cannot_be_undone")}</p>
@@ -737,7 +856,7 @@ async function pageInventory(id) {
     if (!hosts.length) {
       hostTable.innerHTML = view.search || view.group
         ? `<p class="small muted">${h("no_hosts_match")}</p><button class="btn" id="clear-host-filter" type="button">${h("clear_filter")}</button>`
-        : `<p class="small muted">${h("no_hosts_yet")}</p>${can("operator") ? `<button class="btn" id="host-add-source" type="button">${h("add_source")}</button>` : ""}`;
+        : `<p class="small muted">${h("no_hosts_yet")}</p>${can("operator") && !constructed ? `<button class="btn" id="host-add-source" type="button">${h("add_source")}</button>` : ""}`;
     } else {
       hostTable.innerHTML = inventoryHostTable(hosts, view, id);
     }
@@ -971,7 +1090,7 @@ async function pageInventory(id) {
       } catch (error) { handle(error); }
     });
   });
-  if (can("operator")) {
+  if (can("operator") && !constructed) {
     bindSourcePicks(projects, credentials);
     document.querySelector("#add-sources").addEventListener("click", async () => {
       const drafts = [...document.querySelectorAll("#source-drafts [data-kind]")].map(readSourceDraft);
@@ -984,6 +1103,8 @@ async function pageInventory(id) {
         route();
       } catch (error) { handle(error); }
     });
+  }
+  if (can("operator")) {
     document.querySelector("#delete-inventory").addEventListener("click", async () => {
       if (!(await confirmDialog({ title: t("delete_inventory"), body: t("delete_this_inventory", { name: item.name }), confirmLabel: t("delete"), danger: true }))) return;
       try {
