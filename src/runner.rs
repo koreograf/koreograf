@@ -2266,6 +2266,7 @@ fn write_constructed_inventory(
         .map_err(|e| RunnerError::internal(e.to_string()))?;
     fs::write(work.join("inventory"), body)
         .map_err(|err| RunnerError::filesystem(err.to_string()))?;
+    write_constructed_host_vars(&data, work)?;
     let input_ids = db
         .constructed_inputs(&inventory.id)
         .map_err(|e| RunnerError::internal(e.to_string()))?;
@@ -2288,6 +2289,27 @@ fn write_constructed_inventory(
         }
     }
     Ok("inventory".into())
+}
+
+fn write_constructed_host_vars(
+    data: &crate::features::inventories::InventoryData,
+    work: &Path,
+) -> Result<(), RunnerError> {
+    for host in &data.hosts {
+        if host.vars.is_empty() {
+            continue;
+        }
+        let body = crate::features::inventories::render_vars_yaml(&host.vars, &host.unsafe_vars)
+            .map_err(|e| RunnerError::internal(e.to_string()))?;
+        let path = format!("host_vars/{}/zz-constructed.yml", host.name);
+        check_relative(&path)?;
+        let target = work.join(&path);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|err| RunnerError::filesystem(err.to_string()))?;
+        }
+        fs::write(&target, body).map_err(|err| RunnerError::filesystem(err.to_string()))?;
+    }
+    Ok(())
 }
 
 /// Write inventory-adjacent variable files where Ansible looks for them.
@@ -8380,7 +8402,10 @@ printf 'GATHERING=%s\n' "${ANSIBLE_GATHERING:-}"
     #[test]
     fn constructed_inventory_writes_the_result_and_input_vars() {
         let (state, team_id) = vars_state();
-        let first_vars = vars_json(&[("group_vars/web.yml", "from_first: yes\n")]);
+        let first_vars = vars_json(&[
+            ("group_vars/web.yml", "from_first: yes\n"),
+            ("host_vars/web-1.yml", "label: from_file\n"),
+        ]);
         insert_vars_inventory(
             &state,
             &team_id,
@@ -8429,6 +8454,62 @@ groups:\n  production: env == \"prod\"\n";
             fs::read_to_string(work.join("group_vars/web/01-web.yml")).unwrap(),
             "from_second: yes\n"
         );
+        let host_vars =
+            fs::read_to_string(work.join("host_vars/web-1/zz-constructed.yml")).unwrap();
+        assert!(host_vars.contains("label: web-prod"), "{host_vars}");
+        if ansible_available("ansible-inventory") {
+            let output = std::process::Command::new("ansible-inventory")
+                .args([
+                    "-i",
+                    &work.join("inventory").to_string_lossy(),
+                    "--host",
+                    "web-1",
+                ])
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(text.contains("web-prod"), "{text}");
+        }
+        let _ = std::fs::remove_dir_all(&state.cfg.data_dir);
+    }
+
+    #[test]
+    fn constructed_inventory_keeps_unsafe_variable_tags() {
+        let (state, team_id) = vars_state();
+        insert_vars_inventory(
+            &state,
+            &team_id,
+            "constructed-unsafe",
+            &[(
+                "project",
+                "all:\n  hosts:\n    web-1:\n      cc: !unsafe '{{ 7 * 7 }}'\n",
+                "[]",
+            )],
+        );
+        let body = "plugin: ansible.builtin.constructed\nlimit: all\n";
+        insert_constructed_inventory(
+            &state,
+            &team_id,
+            "constructed-unsafe-job",
+            body,
+            &["constructed-unsafe"],
+        );
+        let work = state
+            .cfg
+            .data_dir
+            .join("jobs")
+            .join("constructed-unsafe-job");
+        fs::create_dir_all(&work).unwrap();
+        let template = vars_template(&team_id, "constructed-unsafe-job");
+        assert_eq!(
+            write_job_inventory(&state, &template, &work).unwrap(),
+            "inventory"
+        );
+        let inventory = fs::read_to_string(work.join("inventory")).unwrap();
+        assert!(inventory.contains("!unsafe"), "{inventory}");
+        let host_vars =
+            fs::read_to_string(work.join("host_vars/web-1/zz-constructed.yml")).unwrap();
+        assert!(host_vars.contains("!unsafe"), "{host_vars}");
         let _ = std::fs::remove_dir_all(&state.cfg.data_dir);
     }
 

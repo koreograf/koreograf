@@ -2314,8 +2314,8 @@ fn validate_constructed_inputs(
         })?;
         if input.team_id != team {
             return Err(ApiError::bad_vars(
-                "constructed_inventory_input_is_outside_the_team",
-                [("name", input.name), ("field", "input_ids".to_string())],
+                "constructed_inventory_input_is_missing",
+                [("id", id.clone()), ("field", "input_ids".to_string())],
             ));
         }
         if input.source_kind == "constructed" {

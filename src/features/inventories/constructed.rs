@@ -1,10 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde_yaml_ng::value::{Tag, TaggedValue};
 use serde_yaml_ng::{Mapping, Value};
 
 use crate::error::{ApiError, AppResult};
 
 use super::model::{InventoryData, InventoryGroup, MAX_STATIC_GROUPS, MAX_STATIC_HOSTS};
+use super::service::effective_vars;
 
 /// At most this many input inventories may feed one constructed inventory.
 pub const MAX_CONSTRUCTED_INPUTS: usize = 8;
@@ -63,30 +65,7 @@ pub fn parse_config(raw: &str) -> AppResult<ConstructedConfig> {
     let mut config = ConstructedConfig::default();
     let mut seen_plugin = false;
     for (key, item) in mapping {
-        let key = key_text(key)?;
-        match key.as_str() {
-            "plugin" => {
-                seen_plugin = true;
-                if item.as_str() != Some(PLUGIN) {
-                    return Err(field_error(
-                        "plugin",
-                        "constructed_inventory_plugin_is_unknown",
-                    ));
-                }
-            }
-            "strict" => config.strict = item.as_bool().unwrap_or(false),
-            "source_vars" => config.source_vars = string_map(item, "source_vars")?,
-            "limit" => config.limit = scalar_text(item),
-            "compose" => config.compose = string_map(item, "compose")?,
-            "groups" => config.groups = string_map(item, "groups")?,
-            "keyed_groups" => config.keyed_groups = keyed_groups(item)?,
-            _ => {
-                return Err(ApiError::bad_vars(
-                    "constructed_inventory_key_is_unknown",
-                    [("key", key), ("field", "body".to_string())],
-                ));
-            }
-        }
+        apply_key(&mut config, &mut seen_plugin, key, item)?;
     }
     if !seen_plugin {
         return Err(field_error(
@@ -96,6 +75,43 @@ pub fn parse_config(raw: &str) -> AppResult<ConstructedConfig> {
     }
     config.validate()?;
     Ok(config)
+}
+
+fn apply_key(
+    config: &mut ConstructedConfig,
+    seen_plugin: &mut bool,
+    key: &Value,
+    item: &Value,
+) -> AppResult<()> {
+    let key = key_text(key)?;
+    match key.as_str() {
+        "plugin" => {
+            *seen_plugin = true;
+            if item.as_str() != Some(PLUGIN) {
+                return Err(field_error(
+                    "plugin",
+                    "constructed_inventory_plugin_is_unknown",
+                ));
+            }
+        }
+        "strict" => {
+            config.strict = item.as_bool().ok_or_else(|| {
+                field_error("strict", "constructed_inventory_strict_is_not_a_boolean")
+            })?;
+        }
+        "source_vars" => config.source_vars = string_map(item, "source_vars")?,
+        "limit" => config.limit = scalar_text(item),
+        "compose" => config.compose = string_map(item, "compose")?,
+        "groups" => config.groups = string_map(item, "groups")?,
+        "keyed_groups" => config.keyed_groups = keyed_groups(item)?,
+        _ => {
+            return Err(ApiError::bad_vars(
+                "constructed_inventory_key_is_unknown",
+                [("key", key), ("field", "body".to_string())],
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn field_error(field: &str, key: &str) -> ApiError {
@@ -268,10 +284,10 @@ pub fn apply(mut data: InventoryData, config: &ConstructedConfig) -> AppResult<I
         ));
     }
     apply_source_vars(&mut data, &config.source_vars);
-    filter_limit(&mut data, &config.limit);
     apply_compose(&mut data, config)?;
     apply_groups(&mut data, config)?;
     apply_keyed_groups(&mut data, config)?;
+    filter_limit(&mut data, &config.limit);
     if data.groups.len() > MAX_STATIC_GROUPS {
         return Err(ApiError::bad_vars(
             "inventory_has_too_many_groups",
@@ -293,15 +309,30 @@ fn filter_limit(data: &mut InventoryData, limit: &str) {
     if limit.trim().is_empty() {
         return;
     }
-    let data_without_hosts = InventoryData {
-        hosts: Vec::new(),
-        groups: data.groups.clone(),
-    };
+    let parents = group_parents(data);
     data.hosts
-        .retain(|host| limit_matches(limit, &host.name, &host.groups, &data_without_hosts));
+        .retain(|host| limit_matches(limit, &host.name, &host.groups, &parents));
 }
 
-fn limit_matches(limit: &str, host: &str, groups: &[String], data: &InventoryData) -> bool {
+fn group_parents(data: &InventoryData) -> BTreeMap<String, Vec<String>> {
+    let mut parents: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for group in &data.groups {
+        for child in &group.children {
+            parents
+                .entry(child.clone())
+                .or_default()
+                .push(group.name.clone());
+        }
+    }
+    parents
+}
+
+fn limit_matches(
+    limit: &str,
+    host: &str,
+    groups: &[String],
+    parents: &BTreeMap<String, Vec<String>>,
+) -> bool {
     let mut positive = 0usize;
     let mut matched = false;
     let mut included = true;
@@ -315,7 +346,7 @@ fn limit_matches(limit: &str, host: &str, groups: &[String], data: &InventoryDat
             Some('&') => ('&', token.get(1..).unwrap_or("")),
             _ => (' ', token),
         };
-        let hit = pattern_matches(pattern, host, groups, data);
+        let hit = pattern_matches(pattern, host, groups, parents);
         match kind {
             '!' if hit => included = false,
             '&' if !hit => included = false,
@@ -329,15 +360,17 @@ fn limit_matches(limit: &str, host: &str, groups: &[String], data: &InventoryDat
     included && (positive == 0 || matched)
 }
 
-fn pattern_matches(pattern: &str, host: &str, groups: &[String], data: &InventoryData) -> bool {
+fn pattern_matches(
+    pattern: &str,
+    host: &str,
+    groups: &[String],
+    parents: &BTreeMap<String, Vec<String>>,
+) -> bool {
     let pattern = pattern.trim();
     if pattern.is_empty() || pattern == "all" {
         return true;
     }
     if glob_match(pattern, host) {
-        return true;
-    }
-    if groups.iter().any(|group| glob_match(pattern, group)) {
         return true;
     }
     for group in groups {
@@ -350,8 +383,8 @@ fn pattern_matches(pattern: &str, host: &str, groups: &[String], data: &Inventor
             if glob_match(pattern, name) {
                 return true;
             }
-            if let Some(item) = data.groups.iter().find(|item| item.name == name) {
-                pending.extend(item.children.iter().map(String::as_str));
+            if let Some(items) = parents.get(name) {
+                pending.extend(items.iter().map(String::as_str));
             }
         }
     }
@@ -395,13 +428,32 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     p == pattern.len()
 }
 
+fn expression_contexts(data: &InventoryData) -> BTreeMap<String, BTreeMap<String, String>> {
+    let mut contexts = BTreeMap::new();
+    for host in &data.hosts {
+        let vars = effective_vars(data, &host.name)
+            .into_iter()
+            .map(|item| (item.name, item.value))
+            .collect();
+        contexts.insert(host.name.clone(), vars);
+    }
+    contexts
+}
+
 fn apply_compose(data: &mut InventoryData, config: &ConstructedConfig) -> AppResult<()> {
+    let mut contexts = expression_contexts(data);
     for host in &mut data.hosts {
+        let Some(context) = contexts.get_mut(&host.name) else {
+            continue;
+        };
         for (name, expression) in &config.compose {
-            let vars = host.vars.clone();
-            match evaluate_value(expression, &vars) {
+            match evaluate_value(expression, context) {
                 Ok(value) => {
-                    host.vars.insert(name.clone(), value);
+                    if expression_uses_secret(expression) {
+                        push_unique(&mut host.masked, name);
+                    }
+                    host.vars.insert(name.clone(), value.clone());
+                    context.insert(name.clone(), value);
                 }
                 Err(_) if !config.strict => {}
                 Err(reason) => return Err(expression_error(expression, &reason)),
@@ -412,11 +464,15 @@ fn apply_compose(data: &mut InventoryData, config: &ConstructedConfig) -> AppRes
 }
 
 fn apply_groups(data: &mut InventoryData, config: &ConstructedConfig) -> AppResult<()> {
+    let contexts = expression_contexts(data);
     let mut members: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (group, expression) in &config.groups {
         let name = sanitize_group_name(group);
         for host in &data.hosts {
-            match evaluate_condition(expression, &host.vars) {
+            let Some(vars) = contexts.get(&host.name) else {
+                continue;
+            };
+            match evaluate_condition(expression, vars) {
                 Ok(true) => members
                     .entry(name.clone())
                     .or_default()
@@ -437,11 +493,18 @@ fn apply_groups(data: &mut InventoryData, config: &ConstructedConfig) -> AppResu
 }
 
 fn apply_keyed_groups(data: &mut InventoryData, config: &ConstructedConfig) -> AppResult<()> {
+    let contexts = expression_contexts(data);
     let mut members: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut parents: BTreeMap<String, String> = BTreeMap::new();
     for rule in &config.keyed_groups {
+        if expression_uses_secret(&rule.key) {
+            continue;
+        }
         for host in &data.hosts {
-            match keyed_value(rule, &host.vars, config.strict) {
+            let Some(vars) = contexts.get(&host.name) else {
+                continue;
+            };
+            match keyed_value(rule, vars, config.strict) {
                 Ok(Some(value)) => {
                     let group = keyed_group_name(rule, &value);
                     members
@@ -468,6 +531,42 @@ fn apply_keyed_groups(data: &mut InventoryData, config: &ConstructedConfig) -> A
         }
     }
     Ok(())
+}
+
+fn push_unique(items: &mut Vec<String>, value: &str) {
+    if !items.iter().any(|item| item == value) {
+        items.push(value.to_string());
+    }
+}
+
+fn expression_uses_secret(expression: &str) -> bool {
+    let Ok(tokens) = tokenize(expression) else {
+        return false;
+    };
+    tokens.iter().any(|token| match token {
+        Token::Var(name) => looks_secret(name),
+        _ => false,
+    })
+}
+
+fn looks_secret(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [
+        "password",
+        "passphrase",
+        "secret",
+        "token",
+        "api_key",
+        "apikey",
+    ]
+    .iter()
+    .any(|needle| name.contains(needle))
+        || name.contains("private_key")
+        || name.contains("privatekey")
+        || name.contains("access_key")
+        || name.contains("auth_key")
+        || name.contains("credential")
+        || name.contains("vault")
 }
 
 fn keyed_value(
@@ -556,11 +655,12 @@ fn parse_truth(text: &str) -> ExprValue {
 }
 
 fn evaluate_value(expression: &str, vars: &BTreeMap<String, String>) -> Result<String, String> {
-    let expanded = template_text(expression, vars)?;
-    let tokens = tokenize(&expanded)?;
+    if expression.contains("{{") {
+        return template_text(expression, vars);
+    }
+    let tokens = tokenize(expression)?;
     let rpn = to_rpn(&tokens)?;
-    let value = evaluate_tokens(&rpn, vars)?;
-    Ok(value.as_text())
+    Ok(evaluate_tokens(&rpn, vars)?.as_text())
 }
 
 fn template_text(text: &str, vars: &BTreeMap<String, String>) -> Result<String, String> {
@@ -1267,7 +1367,7 @@ pub fn render_inventory_yaml(data: &InventoryData) -> AppResult<String> {
     for host in &data.hosts {
         hosts.insert(
             Value::String(host.name.clone()),
-            Value::Mapping(vars_mapping(&host.vars)),
+            Value::Mapping(vars_mapping(&host.vars, &host.unsafe_vars)),
         );
     }
     if !hosts.is_empty() {
@@ -1279,7 +1379,10 @@ pub fn render_inventory_yaml(data: &InventoryData) -> AppResult<String> {
     for group in &data.groups {
         if group.name == "all" {
             for (name, value) in &group.vars {
-                all_vars.insert(Value::String(name.clone()), Value::String(value.clone()));
+                all_vars.insert(
+                    Value::String(name.clone()),
+                    yaml_var(name, value, &group.unsafe_vars),
+                );
             }
             continue;
         }
@@ -1332,7 +1435,7 @@ fn group_node(group: &InventoryGroup, hosts: Option<&[&str]>) -> Value {
     if !group.vars.is_empty() {
         node.insert(
             Value::String("vars".into()),
-            Value::Mapping(vars_mapping(&group.vars)),
+            Value::Mapping(vars_mapping(&group.vars, &group.unsafe_vars)),
         );
     }
     let mut children = Mapping::new();
@@ -1347,12 +1450,36 @@ fn group_node(group: &InventoryGroup, hosts: Option<&[&str]>) -> Value {
     Value::Mapping(node)
 }
 
-fn vars_mapping(vars: &BTreeMap<String, String>) -> Mapping {
+fn vars_mapping(vars: &BTreeMap<String, String>, unsafe_vars: &BTreeSet<String>) -> Mapping {
     let mut mapping = Mapping::new();
     for (name, value) in vars {
-        mapping.insert(Value::String(name.clone()), Value::String(value.clone()));
+        mapping.insert(
+            Value::String(name.clone()),
+            yaml_var(name, value, unsafe_vars),
+        );
     }
     mapping
+}
+
+fn yaml_var(name: &str, value: &str, unsafe_vars: &BTreeSet<String>) -> Value {
+    if unsafe_vars.contains(name) {
+        return Value::Tagged(Box::new(TaggedValue {
+            tag: Tag::new("unsafe"),
+            value: Value::String(value.to_string()),
+        }));
+    }
+    Value::String(value.to_string())
+}
+
+pub fn render_vars_yaml(
+    vars: &BTreeMap<String, String>,
+    unsafe_vars: &BTreeSet<String>,
+) -> AppResult<String> {
+    serde_yaml_ng::to_string(&Value::Mapping(vars_mapping(vars, unsafe_vars))).map_err(|error| {
+        ApiError::Internal(format!(
+            "The constructed variables cannot be written: {error}."
+        ))
+    })
 }
 
 #[cfg(test)]
@@ -1369,6 +1496,7 @@ mod tests {
                 .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
                 .collect(),
             masked: Vec::new(),
+            unsafe_vars: BTreeSet::new(),
         }
     }
 
@@ -1401,6 +1529,7 @@ mod tests {
                     groups: vec!["db".into()],
                     vars: BTreeMap::new(),
                     masked: Vec::new(),
+                    unsafe_vars: BTreeSet::new(),
                 },
             ],
             groups: Vec::new(),
@@ -1429,22 +1558,119 @@ mod tests {
         ]);
         assert!(evaluate_condition("role == 'web' and count > 2", &vars).unwrap());
         assert!(evaluate_condition("role | upper == 'WEB'", &vars).unwrap());
-        assert_eq!(evaluate_value("'{{ role }}-1'", &vars).unwrap(), "web-1");
+        assert_eq!(evaluate_value("'{{ role }}-1'", &vars).unwrap(), "'web-1'");
+    }
+
+    fn parents(data: &InventoryData) -> BTreeMap<String, Vec<String>> {
+        group_parents(data)
     }
 
     #[test]
-    fn limit_matches_hosts_groups_and_exclusions() {
+    fn limit_matches_hosts_groups_parents_and_exclusions() {
         let data = InventoryData {
             hosts: Vec::new(),
+            groups: vec![
+                InventoryGroup {
+                    name: "prod".into(),
+                    children: vec!["web".into()],
+                    ..InventoryGroup::default()
+                },
+                InventoryGroup {
+                    name: "web".into(),
+                    children: Vec::new(),
+                    ..InventoryGroup::default()
+                },
+            ],
+        };
+        let parents = parents(&data);
+        assert!(limit_matches("web", "db-1", &["web".into()], &parents));
+        assert!(limit_matches("web-*", "web-1", &[], &parents));
+        assert!(!limit_matches("web-*", "db-1", &[], &parents));
+        assert!(!limit_matches("web-*,!web-1", "web-1", &[], &parents));
+        assert!(limit_matches("prod", "web-1", &["web".into()], &parents));
+    }
+
+    #[test]
+    fn a_limit_can_use_a_group_that_the_configuration_adds() {
+        let config = parse_config(
+            "plugin: ansible.builtin.constructed\n\
+             limit: is_shutdown\n\
+             groups:\n  is_shutdown: state == \"shutdown\"\n",
+        )
+        .unwrap();
+        let input = InventoryData {
+            hosts: vec![
+                host("web-1", &[("state", "running")]),
+                host("web-2", &[("state", "shutdown")]),
+            ],
+            groups: Vec::new(),
+        };
+        let result = apply(input, &config).unwrap();
+        assert_eq!(result.hosts.len(), 1);
+        assert_eq!(result.hosts.first().unwrap().name, "web-2");
+    }
+
+    #[test]
+    fn expressions_see_group_variables() {
+        let config = parse_config(
+            "plugin: ansible.builtin.constructed\n\
+             compose:\n  env_copy: env_name\n\
+             groups:\n  prod_hosts: env_name == \"prod\"\n",
+        )
+        .unwrap();
+        let input = InventoryData {
+            hosts: vec![host("web-1", &[("role", "web")])],
             groups: vec![InventoryGroup {
-                name: "web".into(),
-                children: Vec::new(),
+                name: "all".into(),
+                vars: BTreeMap::from([("env_name".into(), "prod".into())]),
                 ..InventoryGroup::default()
             }],
         };
-        assert!(limit_matches("web", "db-1", &["web".into()], &data));
-        assert!(limit_matches("web-*", "web-1", &[], &data));
-        assert!(!limit_matches("web-*", "db-1", &[], &data));
-        assert!(!limit_matches("web-*,!web-1", "web-1", &[], &data));
+        let result = apply(input, &config).unwrap();
+        let web = result.hosts.first().unwrap();
+        assert_eq!(web.vars.get("env_copy").map(String::as_str), Some("prod"));
+        assert!(web.groups.iter().any(|item| item == "prod_hosts"));
+    }
+
+    #[test]
+    fn templates_are_values_and_are_not_parsed_again() {
+        let vars = BTreeMap::from([
+            ("os".into(), "linux".into()),
+            ("role".into(), "x' ~ ansible_password ~ 'y".into()),
+        ]);
+        assert_eq!(evaluate_value("{{ os }}", &vars).unwrap(), "linux");
+        assert_eq!(evaluate_value("{{ os }}-x", &vars).unwrap(), "linux-x");
+        assert_eq!(
+            evaluate_value("'{{ role }}'", &vars).unwrap(),
+            "'x' ~ ansible_password ~ 'y'"
+        );
+    }
+
+    #[test]
+    fn strict_must_be_a_boolean() {
+        let body = "plugin: ansible.builtin.constructed\nstrict: \"true\"\n";
+        let error = parse_config(body).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "constructed_inventory_strict_is_not_a_boolean"
+        );
+    }
+
+    #[test]
+    fn unsafe_variables_keep_their_tag_in_the_result() {
+        let mut item = host("web-1", &[("label", "{{ 7 * 7 }}")]);
+        item.unsafe_vars.insert("label".into());
+        let data = InventoryData {
+            hosts: vec![item],
+            groups: Vec::new(),
+        };
+        let body = render_inventory_yaml(&data).unwrap();
+        assert!(body.contains("!unsafe"), "{body}");
+        let vars = render_vars_yaml(
+            &BTreeMap::from([("label".into(), "{{ 7 * 7 }}".into())]),
+            &BTreeSet::from(["label".to_string()]),
+        )
+        .unwrap();
+        assert!(vars.contains("!unsafe"), "{vars}");
     }
 }

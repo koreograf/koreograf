@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +23,9 @@ pub struct InventoryHost {
     /// masked placeholders and never decrypted.
     #[serde(skip)]
     pub masked: Vec<String>,
+    /// Variable names that carried the `!unsafe` YAML tag in the input.
+    #[serde(skip)]
+    pub unsafe_vars: BTreeSet<String>,
 }
 
 /// One group parsed from an Ansible INI or YAML inventory.
@@ -35,6 +38,9 @@ pub struct InventoryGroup {
     /// masked placeholders and never decrypted.
     #[serde(skip)]
     pub masked: Vec<String>,
+    /// Variable names that carried the `!unsafe` YAML tag in the input.
+    #[serde(skip)]
+    pub unsafe_vars: BTreeSet<String>,
 }
 
 /// Hosts and groups of one or more inventory texts.

@@ -3813,10 +3813,7 @@ async fn constructed_inventory_rejects_bad_inputs_and_config() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
-    assert_eq!(
-        refused["error"],
-        "constructed_inventory_input_is_outside_the_team"
-    );
+    assert_eq!(refused["error"], "constructed_inventory_input_is_missing");
 
     let (status, constructed, _) = call(
         &app,

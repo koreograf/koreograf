@@ -60,6 +60,7 @@ pub fn merge_data(data: &mut InventoryData, parsed: InventoryData) {
                 }
             }
             existing.vars.extend(host.vars);
+            existing.unsafe_vars.extend(host.unsafe_vars);
             for path in host.masked {
                 if !existing.masked.iter().any(|item| item == &path) {
                     existing.masked.push(path);
@@ -81,6 +82,7 @@ pub fn merge_data(data: &mut InventoryData, parsed: InventoryData) {
                 }
             }
             existing.vars.extend(group.vars);
+            existing.unsafe_vars.extend(group.unsafe_vars);
             for path in group.masked {
                 if !existing.masked.iter().any(|item| item == &path) {
                     existing.masked.push(path);
@@ -139,8 +141,8 @@ fn constructed_data(c: &dyn Backend, item: &Inventory) -> AppResult<InventoryDat
         })?;
         if input.team_id != item.team_id {
             return Err(ApiError::bad_vars(
-                "constructed_inventory_input_is_outside_the_team",
-                [("name", input.name), ("field", "input_ids".to_string())],
+                "constructed_inventory_input_is_missing",
+                [("id", input_id.clone()), ("field", "input_ids".to_string())],
             ));
         }
         if input.source_kind == "constructed" {
@@ -189,7 +191,9 @@ pub fn apply_inventory_vars(data: &mut InventoryData, var_files: &[InventoryVarF
                 if vaulted {
                     push_unique(&mut group.masked, &file.path);
                 } else {
-                    group.vars.extend(parse_vars_document(&file.body));
+                    let (vars, unsafe_vars) = parse_vars_document_with_unsafe(&file.body);
+                    group.vars.extend(vars);
+                    group.unsafe_vars.extend(unsafe_vars);
                 }
             }
             "host_vars" => {
@@ -199,7 +203,9 @@ pub fn apply_inventory_vars(data: &mut InventoryData, var_files: &[InventoryVarF
                 if vaulted {
                     push_unique(&mut host.masked, &file.path);
                 } else {
-                    host.vars.extend(parse_vars_document(&file.body));
+                    let (vars, unsafe_vars) = parse_vars_document_with_unsafe(&file.body);
+                    host.vars.extend(vars);
+                    host.unsafe_vars.extend(unsafe_vars);
                 }
             }
             _ => {}
@@ -879,7 +885,7 @@ fn parse_ini_vars(
     for part in host_line_tokens(line) {
         if let Some((key, value)) = part.split_once('=') {
             if !key.is_empty() {
-                set_group_var(&mut data.groups, group_index, group, key, value);
+                set_group_var(&mut data.groups, group_index, group, key, value, false);
             }
         }
     }
@@ -940,6 +946,7 @@ fn parse_ini_host(
             groups: vec![group.to_string()],
             vars,
             masked: Vec::new(),
+            unsafe_vars: BTreeSet::new(),
         });
     }
 }
@@ -974,12 +981,16 @@ fn set_group_var(
     name: &str,
     key: &str,
     value: &str,
+    unsafe_value: bool,
 ) {
     if let Some(group) = index
         .get(name)
         .and_then(|position| groups.get_mut(*position))
     {
         group.vars.insert(key.to_string(), value.to_string());
+        if unsafe_value {
+            group.unsafe_vars.insert(key.to_string());
+        }
     }
 }
 
@@ -1098,28 +1109,37 @@ impl YamlInventoryParser {
                 continue;
             };
             let key = yaml_key_text(key.trim());
-            let value = yaml_text(value.trim());
+            let raw_value = value.trim();
+            let unsafe_value = raw_value.starts_with("!unsafe");
+            let value = yaml_text(raw_value);
             if key.is_empty() {
                 continue;
             }
-            self.line(indent, &key, value);
+            self.line(indent, &key, value, unsafe_value);
         }
         self.data
     }
 
-    fn line(&mut self, indent: usize, key: &str, value: &str) {
+    fn line(&mut self, indent: usize, key: &str, value: &str, unsafe_value: bool) {
         self.close_blocks(indent);
         let group = self.group();
         if self.open_block(indent, key, value, &group) {
             return;
         }
         if self.hosts_indent.is_some() {
-            self.host_line(indent, key, value, &group);
+            self.host_line(indent, key, value, &group, unsafe_value);
             return;
         }
         if self.vars_indent.is_some() {
             if !value.is_empty() {
-                set_group_var(&mut self.data.groups, &self.group_index, &group, key, value);
+                set_group_var(
+                    &mut self.data.groups,
+                    &self.group_index,
+                    &group,
+                    key,
+                    value,
+                    unsafe_value,
+                );
             }
             return;
         }
@@ -1191,7 +1211,14 @@ impl YamlInventoryParser {
         }
     }
 
-    fn host_line(&mut self, indent: usize, key: &str, value: &str, group: &str) {
+    fn host_line(
+        &mut self,
+        indent: usize,
+        key: &str,
+        value: &str,
+        group: &str,
+        unsafe_value: bool,
+    ) {
         while self
             .var_stack
             .last()
@@ -1221,7 +1248,14 @@ impl YamlInventoryParser {
                 full.push('.');
             }
             full.push_str(key);
-            set_var(&mut self.data.hosts, &self.host_index, name, &full, value);
+            set_var(
+                &mut self.data.hosts,
+                &self.host_index,
+                name,
+                &full,
+                value,
+                unsafe_value,
+            );
         }
     }
 }
@@ -1253,7 +1287,9 @@ fn yaml_key_text(value: &str) -> Cow<'_, str> {
 /// compact JSON so Ansible's replace-by-key precedence survives in the UI.
 /// JSON files are read as JSON and YAML files through the small block parser
 /// below.
-pub fn parse_vars_document(body: &str) -> BTreeMap<String, String> {
+/// Read a `group_vars` or `host_vars` document and keep the names that carried
+/// the `!unsafe` YAML tag.
+pub fn parse_vars_document_with_unsafe(body: &str) -> (BTreeMap<String, String>, BTreeSet<String>) {
     let trimmed = body.trim_start();
     let value = if trimmed.starts_with('{') {
         match serde_json::from_str::<Value>(body) {
@@ -1269,12 +1305,24 @@ pub fn parse_vars_document(body: &str) -> BTreeMap<String, String> {
         value
     };
     let mut vars = BTreeMap::new();
+    let mut unsafe_vars = BTreeSet::new();
     if let Value::Object(map) = value {
         for (name, value) in map {
-            vars.insert(name, render_var_value(&value));
+            let rendered = render_var_value(&value);
+            if let Some(stripped) = strip_unsafe(&rendered) {
+                unsafe_vars.insert(name.clone());
+                vars.insert(name, stripped);
+            } else {
+                vars.insert(name, rendered);
+            }
         }
     }
-    vars
+    (vars, unsafe_vars)
+}
+
+fn strip_unsafe(text: &str) -> Option<String> {
+    let rest = text.strip_prefix("!unsafe")?.trim_start();
+    Some(rest.trim_matches('"').trim_matches('\'').to_string())
 }
 
 fn render_var_value(value: &Value) -> String {
@@ -1508,6 +1556,7 @@ fn remember_host(
             groups: vec![group.to_string()],
             vars: BTreeMap::new(),
             masked: Vec::new(),
+            unsafe_vars: BTreeSet::new(),
         });
     }
 }
@@ -1518,12 +1567,16 @@ fn set_var(
     name: &str,
     key: &str,
     value: &str,
+    unsafe_value: bool,
 ) {
     if let Some(host) = index
         .get(name)
         .and_then(|position| hosts.get_mut(*position))
     {
         host.vars.insert(key.to_string(), value.to_string());
+        if unsafe_value {
+            host.unsafe_vars.insert(key.to_string());
+        }
     }
 }
 

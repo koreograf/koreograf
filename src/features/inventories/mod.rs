@@ -5,7 +5,8 @@ mod service;
 pub(crate) mod store;
 
 pub(crate) use constructed::{
-    parse_config as parse_constructed_config, render_inventory_yaml, MAX_CONSTRUCTED_INPUTS,
+    parse_config as parse_constructed_config, render_inventory_yaml, render_vars_yaml,
+    MAX_CONSTRUCTED_INPUTS,
 };
 pub(crate) use model::{EffectiveVar, InventoryData, InventoryHost, ProjectContents};
 pub(crate) use routes::{create_with_sources, routes, SourceInput};
