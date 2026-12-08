@@ -1018,6 +1018,12 @@ textarea { min-height: 88px; resize: vertical; }
 }
 .log div.warn { color: #fbbf24; }
 .log div.fail { color: #fb7185; font-weight: 700; }
+.log .log-head { color: var(--log-key); font-weight: 700; }
+.log .log-ok { color: var(--log-value); }
+.log .log-changed { color: var(--log-ansi-yellow); }
+.log .log-quiet { color: var(--log-ansi-black); }
+.log .log-error { color: var(--log-ansi-red); font-weight: 700; }
+.log div.fail span.log-head { color: inherit; }
 .log-setup { margin-bottom: 8px; }
 .log-setup summary { cursor: pointer; color: #fdba74; }
 .st-recap {

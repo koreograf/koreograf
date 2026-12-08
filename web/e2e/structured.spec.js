@@ -133,6 +133,7 @@ test("an Ansible job shows a structured tree, the recap, and the unchanged raw l
   await page.setViewportSize({ width: 1280, height: 900 });
   await signIn(page);
   await launchStructuredJob(page);
+  const jobId = page.url().split("/").pop();
 
   const tree = page.locator("#structured-output");
   await expect(tree).toBeVisible();
@@ -183,11 +184,28 @@ test("an Ansible job shows a structured tree, the recap, and the unchanged raw l
   await expect(page.locator("#log")).toBeVisible();
   await expect(page.locator("#log")).toContainText("RAW LOG MARKER");
   await expect(page.locator("#log div.fail").first()).toBeVisible();
+  await expect(page.locator("#log span.log-head", { hasText: "PLAY [Structured demo]" })).toBeVisible();
+  await expect(page.locator("#log span.log-ok", { hasText: "ok: [localhost]" }).first()).toBeVisible();
+  await expect(page.locator("#log span.log-changed", { hasText: "changed: [localhost]" }).first()).toBeVisible();
   await expect(page.locator("#log-search")).toBeVisible();
   await expect(page.locator("#log-wrap")).toBeVisible();
   await page.locator("#log-search").fill("RAW LOG MARKER");
   await expect(page.locator("#log-search-count")).toHaveText("1 of 1");
   await noHorizontalScroll(page);
+
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: "Download output", exact: true }).click(),
+  ]);
+  const file = await download.path();
+  expect(file).toBeTruthy();
+  const downloaded = fs.readFileSync(file, "utf8");
+  const me = await (await page.request.get("/api/v1/me")).json();
+  const output = await page.request.get(`/api/v1/jobs/${jobId}/output`, {
+    headers: { "X-Team-Id": me.teams[0].id },
+  });
+  expect(downloaded).toBe(await output.text());
+  expect(downloaded).toContain("RAW LOG MARKER: the raw log stays unchanged.");
 
   await page.reload();
   await expect(page.getByRole("button", { name: "Raw log", exact: true })).toHaveClass(/primary/);
@@ -227,6 +245,11 @@ test("a successful job opens the host list on all hosts", async ({ page }) => {
   await expect(page.locator("#host-table")).toContainText("No failed or unreachable hosts.");
   await page.locator("#host-status").selectOption("all");
   await expect(rows).toHaveCount(2);
+
+  await page.getByRole("button", { name: "Raw log", exact: true }).click();
+  await expect(page.locator("#log span.log-head", { hasText: "PLAY [OK demo]" })).toBeVisible();
+  await expect(page.locator("#log span.log-ok", { hasText: "ok: [ok-1]" })).toBeVisible();
+  await expect(page.locator("#log span.log-ok", { hasText: "ok=1" }).first()).toBeVisible();
 });
 
 test("the structured job page reflows at phone and desktop widths", async ({ page }) => {
