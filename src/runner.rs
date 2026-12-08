@@ -2206,6 +2206,9 @@ fn write_job_inventory(
     if inventory.team_id != template.team_id {
         return Err(RunnerError::spec("The inventory belongs to another team."));
     }
+    if inventory.source_kind == "constructed" {
+        return write_constructed_inventory(db, &inventory, work);
+    }
     let sources = db
         .list_inventory_sources(id)
         .map_err(|e| RunnerError::internal(e.to_string()))?;
@@ -2250,6 +2253,41 @@ fn write_job_inventory(
         write_inventory_vars(&dir, &source.vars_json, Some(position))?;
     }
     Ok("inventory.d".into())
+}
+
+fn write_constructed_inventory(
+    db: &dyn crate::backend::Backend,
+    inventory: &db::Inventory,
+    work: &Path,
+) -> Result<String, RunnerError> {
+    let data = crate::features::inventories::inventory_data(db, inventory)
+        .map_err(|e| RunnerError::spec(format!("The constructed inventory is invalid: {e}.")))?;
+    let body = crate::features::inventories::render_inventory_yaml(&data)
+        .map_err(|e| RunnerError::internal(e.to_string()))?;
+    fs::write(work.join("inventory"), body)
+        .map_err(|err| RunnerError::filesystem(err.to_string()))?;
+    let input_ids = db
+        .constructed_inputs(&inventory.id)
+        .map_err(|e| RunnerError::internal(e.to_string()))?;
+    let mut position = 0usize;
+    for input_id in input_ids {
+        let input = db
+            .inventory(&input_id)
+            .map_err(|e| RunnerError::internal(e.to_string()))?
+            .ok_or_else(|| RunnerError::spec("An input inventory is missing."))?;
+        let sources = db
+            .list_inventory_sources(&input_id)
+            .map_err(|e| RunnerError::internal(e.to_string()))?;
+        if sources.is_empty() {
+            write_inventory_vars(work, &input.vars_json, Some(position))?;
+            position = position.saturating_add(1);
+        }
+        for source in &sources {
+            write_inventory_vars(work, &source.vars_json, Some(position))?;
+            position = position.saturating_add(1);
+        }
+    }
+    Ok("inventory".into())
 }
 
 /// Write inventory-adjacent variable files where Ansible looks for them.
@@ -8235,6 +8273,33 @@ printf 'GATHERING=%s\n' "${ANSIBLE_GATHERING:-}"
         template
     }
 
+    fn insert_constructed_inventory(
+        state: &Shared,
+        team_id: &str,
+        id: &str,
+        body: &str,
+        inputs: &[&str],
+    ) {
+        let item = db::Inventory {
+            id: id.into(),
+            team_id: team_id.into(),
+            name: id.into(),
+            body: body.into(),
+            created_at: db::now(),
+            source_kind: "constructed".into(),
+            source_json: "{}".into(),
+            credential_id: None,
+            last_sync_at: String::new(),
+            last_sync_status: String::new(),
+            last_sync_by: String::new(),
+            vars_json: "[]".into(),
+            admin_saved: true,
+        };
+        state.store().insert_inventory(&item, &[], false).unwrap();
+        let ids: Vec<String> = inputs.iter().map(|input| (*input).to_string()).collect();
+        state.store().set_constructed_inputs(id, &ids).unwrap();
+    }
+
     fn ansible_available(binary: &str) -> bool {
         std::process::Command::new(binary)
             .arg("--version")
@@ -8309,6 +8374,61 @@ printf 'GATHERING=%s\n' "${ANSIBLE_GATHERING:-}"
         assert!(work.join("inventory.d/00.ini").is_file());
         assert!(work.join("inventory.d/01.ini").is_file());
 
+        let _ = std::fs::remove_dir_all(&state.cfg.data_dir);
+    }
+
+    #[test]
+    fn constructed_inventory_writes_the_result_and_input_vars() {
+        let (state, team_id) = vars_state();
+        let first_vars = vars_json(&[("group_vars/web.yml", "from_first: yes\n")]);
+        insert_vars_inventory(
+            &state,
+            &team_id,
+            "constructed-first",
+            &[(
+                "project",
+                "[web]\nweb-1 role=web env=prod\n[db]\ndb-1\n",
+                &first_vars,
+            )],
+        );
+        let second_vars = vars_json(&[("group_vars/web.yml", "from_second: yes\n")]);
+        insert_vars_inventory(
+            &state,
+            &team_id,
+            "constructed-second",
+            &[("manual", "[web]\nweb-2 role=web env=dev\n", &second_vars)],
+        );
+        let body = "plugin: ansible.builtin.constructed\n\
+limit: web\n\
+compose:\n  label: role ~ \"-\" ~ env\n\
+groups:\n  production: env == \"prod\"\n";
+        insert_constructed_inventory(
+            &state,
+            &team_id,
+            "constructed-job",
+            body,
+            &["constructed-first", "constructed-second"],
+        );
+        let work = state.cfg.data_dir.join("jobs").join("constructed-job");
+        fs::create_dir_all(&work).unwrap();
+        let template = vars_template(&team_id, "constructed-job");
+        assert_eq!(
+            write_job_inventory(&state, &template, &work).unwrap(),
+            "inventory"
+        );
+        let inventory = fs::read_to_string(work.join("inventory")).unwrap();
+        assert!(inventory.contains("web-1"), "{inventory}");
+        assert!(inventory.contains("web-2"), "{inventory}");
+        assert!(!inventory.contains("db-1"), "{inventory}");
+        assert!(inventory.contains("production"), "{inventory}");
+        assert_eq!(
+            fs::read_to_string(work.join("group_vars/web/00-web.yml")).unwrap(),
+            "from_first: yes\n"
+        );
+        assert_eq!(
+            fs::read_to_string(work.join("group_vars/web/01-web.yml")).unwrap(),
+            "from_second: yes\n"
+        );
         let _ = std::fs::remove_dir_all(&state.cfg.data_dir);
     }
 
