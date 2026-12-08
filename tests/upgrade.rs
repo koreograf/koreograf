@@ -23,7 +23,7 @@ const ALPHA15: &str = "alpha15";
 /// The schema version the released `0.1.0-alpha.15` image wrote.
 const ALPHA15_SCHEMA_VERSION: u32 = 10;
 const PREVIOUS_SCHEMA_VERSION: u32 = 17;
-const CURRENT_SCHEMA_VERSION: u32 = 20;
+const CURRENT_SCHEMA_VERSION: u32 = 21;
 
 fn previous_migrations(backend: &str) -> Vec<String> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))

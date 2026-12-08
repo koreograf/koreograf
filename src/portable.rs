@@ -20,6 +20,7 @@ pub(crate) const TABLES: &[&str] = &[
     "templates",
     "memberships",
     "inventory_sources",
+    "constructed_inventory_inputs",
     "template_credentials",
     "workflows",
     "workflow_jobs",

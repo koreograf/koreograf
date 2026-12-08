@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::error::{ApiError, AppResult};
 
-pub(crate) const SCHEMA_VERSION: u32 = 20;
+pub(crate) const SCHEMA_VERSION: u32 = 21;
 const BASELINE_VERSION: u32 = 1;
 
 /// Stored timestamps keep the UTC RFC 3339 shape with second precision.
@@ -154,6 +154,11 @@ pub(crate) const SQLITE_MIGRATIONS: &[Migration] = &[
         name: "0020_session_client",
         sql: include_str!("../migrations/sqlite/0020_session_client.sql"),
     },
+    Migration {
+        version: 21,
+        name: "0021_constructed_inventories",
+        sql: include_str!("../migrations/sqlite/0021_constructed_inventories.sql"),
+    },
 ];
 
 pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -256,6 +261,11 @@ pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 20,
         name: "0020_session_client",
         sql: include_str!("../migrations/postgres/0020_session_client.sql"),
+    },
+    Migration {
+        version: 21,
+        name: "0021_constructed_inventories",
+        sql: include_str!("../migrations/postgres/0021_constructed_inventories.sql"),
     },
 ];
 
