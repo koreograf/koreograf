@@ -390,6 +390,30 @@ group_by:
 
 A group name contains only letters, digits, and underscores. A `-` or `.` in a NetBox slug becomes `_`. Repeated underscores collapse into one, and underscores at either end are removed. The tag `prod-fake` is the group `tags_prod_fake`, and the site `lab.west` is the group `sites_lab_west`; with `group_names_raw` they are `prod_fake` and `lab_west`. The host name keeps `-` and `.`. An inventory synced before this change receives the new group names on the next sync.
 
+### Constructed inventories
+
+A constructed inventory is a new inventory that uses the hosts of other inventories. It has at least one input inventory and at most eight. Every input belongs to the same team. An input cannot be a constructed inventory. Koreograf evaluates the constructed inventory again on each read and at job start. It stores no copy of the result.
+
+The form selects the input inventories and edits a YAML document. The document uses only these keys: `plugin`, `strict`, `source_vars`, `limit`, `compose`, `groups`, and `keyed_groups`. `plugin` must be `ansible.builtin.constructed`. Koreograf does not run `ansible-inventory` or the plugin on the controller.
+
+Koreograf merges the inputs in the saved order. A later input wins on a conflicting variable. `source_vars` adds variables to every host. `limit` keeps the hosts that match a host pattern. A pattern uses `*` and `?`. It matches the host name or a group name. A leading `!` removes a match. A leading `&` requires a match. Separate patterns with a comma.
+
+`compose` sets a host variable. The value is an expression. `groups` adds a host to a group when its expression is true. `keyed_groups` adds one group for each value of a variable. These keys are optional: `prefix`, `separator` (default `_`), `parent_group`, and `default_value`. `strict` is false by default. With `strict: true`, an expression that fails stops the evaluation. With `strict: false`, Koreograf skips that value for that host.
+
+Expressions use a small safe subset. They can read only host variables. They cannot read files or run commands.
+
+- Values: quoted strings, numbers, `true`, `false`, and `null`.
+- Variables: a name such as `ansible_os_family`. A missing variable is empty.
+- Operators: `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not in`, `and`, `or`, `not`, and `~`.
+- Tests: `is defined` and `is not defined`.
+- Methods: `.startswith()`, `.endswith()`, `.lower()`, `.upper()`, `.strip()`, and `.length()`.
+- Filters: `lower`, `upper`, `trim`, `length`, `int`, `float`, `string`, and `default()`.
+- Templates: `{{ expression }}` inside a text value.
+
+An expression stops at 512 characters. The YAML stops at 64 KiB. The result uses the normal inventory host and group limits. A bad expression or an unknown key returns an error. It does not stop the server.
+
+The host and group pages show the computed result. A job writes the result to `inventory` and keeps the `group_vars/` and `host_vars/` files of the inputs beside it. A later input wins only on a conflicting key. A constructed inventory has no source to sync. The Sync button is hidden, and the sync route returns an error. Deleting an input that a constructed inventory uses returns 409 `inventory_is_in_use`.
+
 An Ansible template stores the run in `spec`. The fields are `job_type` `run` or `check`, `tags`, `skip_tags`, `limit`, and `diff`. They also include `verbosity` from 0 to 4 and `forks` from 1 to 50. Check starts `ansible-playbook --check`. When `tags` or `skip_tags` is set, the play can reach hosts without a task other than Gathering Facts. The job then stays `successful`, and Ansible exits 0.
 
 The job page shows a warning and the log repeats it. A tag that runs a task does not warn. This includes a playbook that is only facts plus tasks for that tag. A limit that matches no hosts does not use this warning.
