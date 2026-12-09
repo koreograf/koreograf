@@ -7,7 +7,7 @@ const { dataDir, password, port, root, username } = require("./env");
 
 module.exports = defineConfig({
   testDir: __dirname,
-  testMatch: /(smoke|mobile|overview|no-team|structured|tofu|shell|assistant|assistant-phone|relaunch|cancel|dialog|team|hooks|groups|a11y|axe)\.spec\.js/,
+  testMatch: /(smoke|mobile|overview|no-team|structured|tofu|shell|assistant|assistant-phone|relaunch|cancel|dialog|team|hooks|groups|constructed|a11y|axe)\.spec\.js/,
   timeout: 30000,
   fullyParallel: false,
   workers: 1,
@@ -38,6 +38,7 @@ module.exports = defineConfig({
     { name: "team", testMatch: "team.spec.js", use: { ...devices["Desktop Chrome"] } },
     { name: "hooks", testMatch: "hooks.spec.js", use: { ...devices["Desktop Chrome"] } },
     { name: "groups", testMatch: "groups.spec.js", use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
+    { name: "constructed", testMatch: "constructed.spec.js", use: { ...devices["Desktop Chrome"] } },
     { name: "a11y", testMatch: "a11y.spec.js", use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "axe", testMatch: "axe.spec.js", use: { ...devices["Desktop Chrome"], viewport: { width: 1440, height: 900 } } },
     { name: "Pixel 9 groups", testMatch: "groups.spec.js", use: { ...devices["Pixel 9"], viewport: { width: 412, height: 923 } } },

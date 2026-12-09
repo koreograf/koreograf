@@ -5,14 +5,14 @@ mod service;
 pub(crate) mod store;
 
 pub(crate) use constructed::{
-    parse_config as parse_constructed_config, render_inventory_yaml, render_vars_yaml,
-    MAX_CONSTRUCTED_INPUTS,
+    looks_secret, parse_config as parse_constructed_config, preview as constructed_preview,
+    render_inventory_yaml, render_vars_yaml, PreviewWarning, MAX_CONSTRUCTED_INPUTS,
 };
 pub(crate) use model::{EffectiveVar, InventoryData, InventoryHost, ProjectContents};
 pub(crate) use routes::{create_with_sources, routes, SourceInput};
 pub(crate) use service::{
-    check_request_endpoint, decode_inventory_vars, effective_group_vars, effective_vars,
-    encode_inventory_vars, group_hosts, host_groups, inventory_data, loads_config_context,
-    parse_hosts, read_inventory_vars, scan_project, valid_endpoint_syntax,
+    check_request_endpoint, constructed_input_data, decode_inventory_vars, effective_group_vars,
+    effective_vars, encode_inventory_vars, group_hosts, host_groups, inventory_data,
+    loads_config_context, parse_hosts, read_inventory_vars, scan_project, valid_endpoint_syntax,
     validate_static_inventory,
 };

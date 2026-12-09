@@ -3715,6 +3715,20 @@ keyed_groups:\n  - key: role\n    prefix: role\n";
     assert_eq!(created["host_count"], 3);
     assert_eq!(created["source_kind"], "constructed");
     assert_eq!(created["input_ids"], json!(ids));
+    let (status, detail, _) = call(
+        &app,
+        "GET",
+        &format!("/api/inventories/{id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert!(
+        detail["body"].as_str().unwrap_or("").contains("groups:"),
+        "{detail}"
+    );
 
     let (status, hosts, _) = call(
         &app,
@@ -3815,6 +3829,222 @@ keyed_groups:\n  - key: role\n    prefix: role\n";
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     assert_eq!(refused["error"], "constructed_inventory_cannot_be_synced");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn constructed_preview_reports_counts_warnings_and_masks_values() {
+    let harness = TestApp::boot("constructed-preview", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().unwrap().to_string();
+
+    let (status, input, _) = call(
+        &app,
+        "POST",
+        "/api/inventories",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Preview input",
+            "body": "[web]\nweb-1 os_family=Debian db_password=hunter2\n[prod]\nweb-1\n[db]\ndb-1 os_family=Debian\n",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{input}");
+    let input_id = input["id"].as_str().unwrap().to_string();
+
+    let body = "plugin: ansible.builtin.constructed\n\
+limit: web:&prod:ghost\n\
+compose:\n  missing: missing_var\n\
+groups:\n  empty_group: inventory_hostname == \"ghost\"\n  known: inventory_hostname == \"web-1\"\n\
+keyed_groups:\n  - key: os_family\n    prefix: os\n";
+    let (status, preview, _) = call(
+        &app,
+        "POST",
+        "/api/inventories/constructed/preview",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"input_ids": [input_id.clone()], "body": body})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["host_count"], 1);
+    assert_eq!(preview["hosts"], json!(["web-1"]));
+    assert!(preview["group_count"].as_u64().unwrap() >= 4, "{preview}");
+    let groups: Vec<&str> = preview["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|group| group["name"].as_str().unwrap())
+        .collect();
+    for name in ["web", "prod", "empty_group", "known", "os_debian"] {
+        assert!(groups.contains(&name), "{name} missing from {groups:?}");
+    }
+    let warnings: Vec<&str> = preview["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|warning| warning["key"].as_str().unwrap())
+        .collect();
+    assert!(
+        warnings.contains(&"constructed_preview_empty_group"),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings.contains(&"constructed_preview_limit_matches_nothing"),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings.contains(&"constructed_preview_unknown_variable"),
+        "{warnings:?}"
+    );
+    let variables: Vec<&str> = preview["variables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|name| name.as_str().unwrap())
+        .collect();
+    assert!(variables.contains(&"os_family"), "{variables:?}");
+    let sample = &preview["sample_host"];
+    assert_eq!(sample["name"], "web-1");
+    let masked = sample["vars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["name"] == "db_password")
+        .expect("db_password");
+    assert_eq!(masked["value"], "••••••");
+    assert_eq!(masked["masked"], true);
+    assert!(!preview.to_string().contains("hunter2"), "{preview}");
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/users",
+        Some(&cookie),
+        None,
+        Some(json!({
+            "username": "preview-viewer",
+            "password": "viewer-pass",
+            "display_name": "Preview viewer"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/teams/{team}/members"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"username": "preview-viewer", "role": "viewer"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _, viewer_cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "preview-viewer", "password": "viewer-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let viewer_cookie = viewer_cookie.expect("viewer cookie");
+    let (status, allowed, _) = call(
+        &app,
+        "POST",
+        "/api/inventories/constructed/preview",
+        Some(&viewer_cookie),
+        Some(&team),
+        Some(json!({"input_ids": [input_id.clone()], "body": body})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{allowed}");
+
+    let (status, other_team, _) = call(
+        &app,
+        "POST",
+        "/api/teams",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"name": "Preview other team"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{other_team}");
+    let other_team_id = other_team["id"].as_str().unwrap().to_string();
+    let (status, foreign, _) = call(
+        &app,
+        "POST",
+        "/api/inventories",
+        Some(&cookie),
+        Some(&other_team_id),
+        Some(json!({"name": "Foreign input", "body": "[web]\nweb-9\n"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{foreign}");
+    let foreign_id = foreign["id"].as_str().unwrap().to_string();
+    let (status, refused, _) = call(
+        &app,
+        "POST",
+        "/api/inventories/constructed/preview",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"input_ids": [foreign_id], "body": body})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["error"], "constructed_inventory_input_is_missing");
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/users",
+        Some(&cookie),
+        None,
+        Some(json!({
+            "username": "preview-outsider",
+            "password": "outsider-pass",
+            "display_name": "Preview outsider"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _, outsider_cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "preview-outsider", "password": "outsider-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let outsider_cookie = outsider_cookie.expect("outsider cookie");
+    let (status, refused, _) = call(
+        &app,
+        "POST",
+        "/api/inventories/constructed/preview",
+        Some(&outsider_cookie),
+        Some(&team),
+        Some(json!({"input_ids": [input_id], "body": body})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

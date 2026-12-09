@@ -22,10 +22,10 @@ use crate::http::{
 use crate::runner;
 use crate::Shared;
 
-use super::model::{NetboxResult, NetboxSource, DEFAULT_MAX_HOSTS, MAX_HOSTS_LIMIT};
+use super::model::{NetboxResult, NetboxSource, DEFAULT_MAX_HOSTS, MASKED_VALUE, MAX_HOSTS_LIMIT};
 use super::service::{
-    check_request_endpoint, classify_inventory, fetch, parse_filters, parse_hosts, preview,
-    source_json_with_collisions, test_connection, valid_token,
+    check_request_endpoint, classify_inventory, effective_vars, fetch, parse_filters, parse_hosts,
+    preview, source_json_with_collisions, test_connection, valid_token,
 };
 
 pub(crate) fn routes() -> Router<Shared> {
@@ -34,6 +34,10 @@ pub(crate) fn routes() -> Router<Shared> {
         .route("/inventories/netbox", post(create_netbox))
         .route("/inventories/netbox/test", post(test_netbox))
         .route("/inventories/netbox/preview", post(preview_netbox))
+        .route(
+            "/inventories/constructed/preview",
+            post(preview_constructed),
+        )
         .route("/inventories/{id}/sync", post(sync_inventory))
         .route("/inventories/{id}/sources", post(add_source))
         .route(
@@ -209,6 +213,57 @@ struct StoredNetbox {
     query: Vec<(String, String)>,
     #[serde(default = "yes")]
     virtual_machines: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ConstructedPreviewBody {
+    #[serde(default)]
+    id: String,
+    #[serde(default)]
+    input_ids: Vec<String>,
+    #[serde(default)]
+    body: String,
+}
+
+#[derive(Serialize)]
+pub(super) struct ConstructedPreviewResponse {
+    host_count: usize,
+    group_count: usize,
+    hosts: Vec<String>,
+    groups: Vec<ConstructedPreviewGroupResponse>,
+    warnings: Vec<ConstructedPreviewWarningResponse>,
+    sample_host: Option<ConstructedPreviewHostResponse>,
+    variables: Vec<String>,
+    hosts_truncated: bool,
+    groups_truncated: bool,
+}
+
+#[derive(Serialize)]
+struct ConstructedPreviewGroupResponse {
+    name: String,
+    host_count: usize,
+}
+
+#[derive(Serialize)]
+struct ConstructedPreviewWarningResponse {
+    key: String,
+    name: String,
+    field: String,
+}
+
+#[derive(Serialize)]
+struct ConstructedPreviewHostResponse {
+    name: String,
+    vars: Vec<ConstructedPreviewVarResponse>,
+}
+
+#[derive(Serialize)]
+struct ConstructedPreviewVarResponse {
+    name: String,
+    value: String,
+    origin: String,
+    masked: bool,
 }
 
 #[derive(Serialize)]
@@ -440,6 +495,131 @@ pub async fn preview_netbox(
         collisions: fetched.collisions,
         dropped_vars: fetched.dropped_vars,
     }))
+}
+
+const CONSTRUCTED_PREVIEW_LIST_LIMIT: usize = 200;
+
+pub async fn preview_constructed(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    user: AuthUser,
+    ApiJson(body): ApiJson<ConstructedPreviewBody>,
+) -> AppResult<Json<ConstructedPreviewResponse>> {
+    let team = team_header(&headers)?;
+    gate(&state, &user, &team, Role::Viewer)?;
+    let config = inventory::parse_constructed_config(&body.body)?;
+    let db = state.store();
+    let current = Some(body.id.as_str()).filter(|id| !id.trim().is_empty());
+    validate_constructed_inputs(db, &team, current, &body.input_ids)?;
+    let inputs = inventory::constructed_input_data(db, &team, &body.input_ids)?;
+    let variables = constructed_preview_variables(&inputs);
+    let (data, warnings) = inventory::constructed_preview(inputs, &config)?;
+    Ok(Json(constructed_preview_response(
+        data, warnings, variables,
+    )))
+}
+
+fn constructed_preview_response(
+    data: InventoryData,
+    warnings: Vec<inventory::PreviewWarning>,
+    variables: Vec<String>,
+) -> ConstructedPreviewResponse {
+    let groups = constructed_preview_groups(&data, &warnings);
+    let hosts_truncated = data.hosts.len() > CONSTRUCTED_PREVIEW_LIST_LIMIT;
+    let groups_truncated = groups.len() > CONSTRUCTED_PREVIEW_LIST_LIMIT;
+    ConstructedPreviewResponse {
+        host_count: data.hosts.len(),
+        group_count: groups.len(),
+        hosts: data
+            .hosts
+            .iter()
+            .take(CONSTRUCTED_PREVIEW_LIST_LIMIT)
+            .map(|host| host.name.clone())
+            .collect(),
+        groups: groups
+            .into_iter()
+            .take(CONSTRUCTED_PREVIEW_LIST_LIMIT)
+            .collect(),
+        warnings: warnings
+            .into_iter()
+            .map(|warning| ConstructedPreviewWarningResponse {
+                key: warning.key.to_string(),
+                name: warning.name,
+                field: warning.field.to_string(),
+            })
+            .collect(),
+        sample_host: constructed_preview_sample(&data),
+        variables,
+        hosts_truncated,
+        groups_truncated,
+    }
+}
+
+fn constructed_preview_groups(
+    data: &InventoryData,
+    warnings: &[inventory::PreviewWarning],
+) -> Vec<ConstructedPreviewGroupResponse> {
+    let counts = group_host_counts(data);
+    let mut groups: Vec<ConstructedPreviewGroupResponse> = data
+        .groups
+        .iter()
+        .filter(|group| group.name != "all" && group.name != "ungrouped")
+        .map(|group| ConstructedPreviewGroupResponse {
+            name: group.name.clone(),
+            host_count: counts.get(&group.name).copied().unwrap_or(0),
+        })
+        .collect();
+    for warning in warnings {
+        if warning.key != "constructed_preview_empty_group" {
+            continue;
+        }
+        if groups.iter().any(|group| group.name == warning.name) {
+            continue;
+        }
+        groups.push(ConstructedPreviewGroupResponse {
+            name: warning.name.clone(),
+            host_count: 0,
+        });
+    }
+    groups.sort_by(|left, right| left.name.cmp(&right.name));
+    groups
+}
+
+fn constructed_preview_sample(data: &InventoryData) -> Option<ConstructedPreviewHostResponse> {
+    let host = data.hosts.first()?;
+    let vars = effective_vars(data, &host.name)
+        .into_iter()
+        .map(|item| {
+            let masked = item.masked || inventory::looks_secret(&item.name);
+            ConstructedPreviewVarResponse {
+                name: item.name.clone(),
+                value: if masked {
+                    MASKED_VALUE.to_string()
+                } else {
+                    item.value
+                },
+                origin: item.origin,
+                masked,
+            }
+        })
+        .collect();
+    Some(ConstructedPreviewHostResponse {
+        name: host.name.clone(),
+        vars,
+    })
+}
+
+fn constructed_preview_variables(data: &InventoryData) -> Vec<String> {
+    let mut names = BTreeSet::new();
+    for host in &data.hosts {
+        for item in effective_vars(data, &host.name) {
+            names.insert(item.name);
+        }
+        for name in host.vars.keys() {
+            names.insert(name.clone());
+        }
+    }
+    names.into_iter().collect()
 }
 
 pub async fn sync_inventory(
@@ -1579,6 +1759,8 @@ pub(super) struct InventorySummaryResponse {
     id: String,
     team_id: String,
     name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<String>,
     created_at: String,
     source_kind: String,
     source: Value,
@@ -2519,6 +2701,7 @@ fn inventory_summary(c: &dyn Backend, item: &Inventory) -> AppResult<InventorySu
         id: item.id.clone(),
         team_id: item.team_id.clone(),
         name: item.name.clone(),
+        body: (item.source_kind == "constructed").then(|| item.body.clone()),
         created_at: item.created_at.clone(),
         source_kind: item.source_kind.clone(),
         source: db::json_object(&item.source_json),

@@ -41,6 +41,13 @@ pub struct KeyedGroup {
     pub default_value: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PreviewWarning {
+    pub key: &'static str,
+    pub name: String,
+    pub field: &'static str,
+}
+
 pub fn parse_config(raw: &str) -> AppResult<ConstructedConfig> {
     if raw.len() > MAX_CONSTRUCTED_BYTES {
         return Err(ApiError::bad_vars(
@@ -299,6 +306,153 @@ pub fn apply(mut data: InventoryData, config: &ConstructedConfig) -> AppResult<I
     Ok(data)
 }
 
+pub fn preview(
+    data: InventoryData,
+    config: &ConstructedConfig,
+) -> AppResult<(InventoryData, Vec<PreviewWarning>)> {
+    let before = data.clone();
+    let after = apply(data, config)?;
+    let warnings = preview_warnings(&before, &after, config);
+    Ok((after, warnings))
+}
+
+fn preview_warnings(
+    before: &InventoryData,
+    after: &InventoryData,
+    config: &ConstructedConfig,
+) -> Vec<PreviewWarning> {
+    let mut warnings = BTreeSet::new();
+    warnings.extend(preview_empty_group_warnings(after, config));
+    warnings.extend(preview_limit_warnings(before, after, config));
+    let known = preview_known_variables(before, config);
+    warnings.extend(preview_unknown_variable_warnings(&known, config));
+    warnings.into_iter().collect()
+}
+
+fn preview_empty_group_warnings(
+    after: &InventoryData,
+    config: &ConstructedConfig,
+) -> Vec<PreviewWarning> {
+    let mut warnings = Vec::new();
+    for group in config.groups.keys() {
+        let name = sanitize_group_name(group);
+        let used = after
+            .hosts
+            .iter()
+            .any(|host| host.groups.iter().any(|item| item == &name));
+        if !used {
+            warnings.push(PreviewWarning {
+                key: "constructed_preview_empty_group",
+                name,
+                field: "groups",
+            });
+        }
+    }
+    warnings
+}
+
+fn preview_limit_warnings(
+    before: &InventoryData,
+    after: &InventoryData,
+    config: &ConstructedConfig,
+) -> Vec<PreviewWarning> {
+    let before_parents = group_parents(before);
+    let after_parents = group_parents(after);
+    let mut warnings = Vec::new();
+    for token in config.limit.split([',', ':']) {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let pattern = token
+            .strip_prefix('!')
+            .or_else(|| token.strip_prefix('&'))
+            .unwrap_or(token);
+        if pattern.is_empty() || pattern == "all" {
+            continue;
+        }
+        let found = limit_token_matches(before, &before_parents, pattern)
+            || limit_token_matches(after, &after_parents, pattern);
+        if !found {
+            warnings.push(PreviewWarning {
+                key: "constructed_preview_limit_matches_nothing",
+                name: token.to_string(),
+                field: "limit",
+            });
+        }
+    }
+    warnings
+}
+
+fn limit_token_matches(
+    data: &InventoryData,
+    parents: &BTreeMap<String, Vec<String>>,
+    pattern: &str,
+) -> bool {
+    data.hosts
+        .iter()
+        .any(|host| pattern_matches(pattern, &host.name, &host.groups, parents))
+}
+
+fn preview_known_variables(before: &InventoryData, config: &ConstructedConfig) -> BTreeSet<String> {
+    let mut known = BTreeSet::new();
+    for host in &before.hosts {
+        for item in effective_vars(before, &host.name) {
+            known.insert(item.name);
+        }
+        for name in host.vars.keys() {
+            known.insert(name.clone());
+        }
+    }
+    known.extend(config.source_vars.keys().cloned());
+    known.extend(config.compose.keys().cloned());
+    for name in [
+        "inventory_hostname",
+        "inventory_hostname_short",
+        "group_names",
+    ] {
+        known.insert(name.to_string());
+    }
+    known
+}
+
+fn preview_unknown_variable_warnings(
+    known: &BTreeSet<String>,
+    config: &ConstructedConfig,
+) -> Vec<PreviewWarning> {
+    let mut warnings = BTreeSet::new();
+    for expression in config.compose.values() {
+        insert_unknown_vars(&mut warnings, known, "compose", expression);
+    }
+    for expression in config.groups.values() {
+        insert_unknown_vars(&mut warnings, known, "groups", expression);
+    }
+    for rule in &config.keyed_groups {
+        insert_unknown_vars(&mut warnings, known, "keyed_groups", &rule.key);
+        if !rule.prefix.trim().is_empty() {
+            insert_unknown_vars(&mut warnings, known, "keyed_groups", &rule.prefix);
+        }
+    }
+    warnings.into_iter().collect()
+}
+
+fn insert_unknown_vars(
+    warnings: &mut BTreeSet<PreviewWarning>,
+    known: &BTreeSet<String>,
+    field: &'static str,
+    expression: &str,
+) {
+    for name in expression_variables(expression) {
+        if !known.contains(&name) {
+            warnings.insert(PreviewWarning {
+                key: "constructed_preview_unknown_variable",
+                name,
+                field,
+            });
+        }
+    }
+}
+
 fn apply_source_vars(data: &mut InventoryData, vars: &BTreeMap<String, String>) {
     for host in &mut data.hosts {
         for (name, value) in vars {
@@ -351,6 +505,7 @@ fn limit_matches(
         let hit = pattern_matches(pattern, host, groups, parents);
         match kind {
             '!' if hit => included = false,
+            '!' => {}
             '&' if !hit => included = false,
             '&' => {}
             _ => {
@@ -440,6 +595,19 @@ fn expression_contexts(data: &InventoryData) -> BTreeMap<String, BTreeMap<String
         for (name, value) in &host.vars {
             vars.insert(name.clone(), value.clone());
         }
+        vars.insert("inventory_hostname".into(), host.name.clone());
+        vars.insert(
+            "inventory_hostname_short".into(),
+            host.name
+                .split('.')
+                .next()
+                .unwrap_or(&host.name)
+                .to_string(),
+        );
+        vars.insert(
+            "group_names".into(),
+            host_groups(data, &host.name).join(" "),
+        );
         contexts.insert(host.name.clone(), vars);
     }
     contexts
@@ -617,7 +785,7 @@ fn expression_reads_masked(expression: &str, masked: &BTreeSet<String>) -> bool 
             .any(|name| masked.contains(name))
 }
 
-fn looks_secret(name: &str) -> bool {
+pub(crate) fn looks_secret(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     [
         "password",
@@ -792,6 +960,7 @@ enum ExprValue {
     Bool(bool),
     Number(f64),
     Text(String),
+    List(Vec<ExprValue>),
 }
 
 impl ExprValue {
@@ -801,6 +970,11 @@ impl ExprValue {
             Self::Bool(flag) => flag.to_string(),
             Self::Number(number) => number.to_string(),
             Self::Text(text) => text.clone(),
+            Self::List(items) => items
+                .iter()
+                .map(ExprValue::as_text)
+                .collect::<Vec<_>>()
+                .join(", "),
         }
     }
 
@@ -809,7 +983,7 @@ impl ExprValue {
             Self::Number(number) => Some(*number),
             Self::Text(text) => text.trim().parse::<f64>().ok(),
             Self::Bool(flag) => Some(if *flag { 1.0 } else { 0.0 }),
-            Self::Null => None,
+            Self::Null | Self::List(_) => None,
         }
     }
 }
@@ -823,12 +997,14 @@ fn truthy(value: &ExprValue) -> bool {
             text.trim().to_ascii_lowercase().as_str(),
             "" | "false" | "no" | "off" | "0" | "none" | "null"
         ),
+        ExprValue::List(items) => !items.is_empty(),
     }
 }
 
 #[derive(Clone, Debug)]
 enum Token {
     Value(ExprValue),
+    List(Vec<ExprValue>),
     Var(String),
     Op(&'static str),
     LParen,
@@ -898,6 +1074,9 @@ fn next_token(lexer: &mut Lexer<'_>) -> Result<Option<Token>, String> {
     }
     if ch.is_ascii_digit() || (ch == '-' && starts_number(lexer.rest())) {
         return read_number(lexer).map(|value| Some(Token::Value(ExprValue::Number(value))));
+    }
+    if ch == '[' {
+        return read_list(lexer).map(|items| Some(Token::List(items)));
     }
     if ch.is_alphabetic() || ch == '_' {
         return read_word(lexer).map(Some);
@@ -1073,6 +1252,39 @@ fn read_number(lexer: &mut Lexer<'_>) -> Result<f64, String> {
         .map_err(|_| "number is not valid".to_string())
 }
 
+fn read_list(lexer: &mut Lexer<'_>) -> Result<Vec<ExprValue>, String> {
+    lexer.pos = lexer.pos.saturating_add(1);
+    let mut items = Vec::new();
+    loop {
+        lexer.skip_space();
+        let Some(ch) = lexer.rest().chars().next() else {
+            return Err("unterminated list".into());
+        };
+        if ch == ']' {
+            lexer.pos = lexer.pos.saturating_add(1);
+            return Ok(items);
+        }
+        if !items.is_empty() {
+            if ch != ',' {
+                return Err("expected a comma in the list".into());
+            }
+            lexer.pos = lexer.pos.saturating_add(1);
+            lexer.skip_space();
+            if lexer.rest().starts_with(']') {
+                lexer.pos = lexer.pos.saturating_add(1);
+                return Ok(items);
+            }
+        }
+        let Some(Token::Value(value)) = next_token(lexer)? else {
+            return Err("a list item must be a value".into());
+        };
+        items.push(value);
+        if items.len() > MAX_ENTRIES {
+            return Err("the list has too many items".into());
+        }
+    }
+}
+
 fn read_method(lexer: &mut Lexer<'_>) -> Result<Token, String> {
     lexer.pos = lexer.pos.saturating_add(1);
     let name = take_while(lexer, |ch| ch.is_alphanumeric() || ch == '_');
@@ -1169,7 +1381,7 @@ impl Default for RpnState {
 impl RpnState {
     fn push(&mut self, token: &Token) -> Result<(), String> {
         match token {
-            Token::Value(_) | Token::Var(_) => self.operand(token),
+            Token::Value(_) | Token::List(_) | Token::Var(_) => self.operand(token),
             Token::Defined(_) | Token::Postfix(_) => self.postfix(token),
             Token::LParen => self.open(),
             Token::RParen => self.close(),
@@ -1276,7 +1488,14 @@ fn evaluate_tokens(rpn: &[Token], vars: &BTreeMap<String, String>) -> Result<Exp
     for token in rpn {
         match token {
             Token::Value(value) => stack.push(value.clone()),
+            Token::List(items) => stack.push(ExprValue::List(items.clone())),
             Token::Var(name) => stack.push(match vars.get(name) {
+                Some(value) if name == "group_names" => ExprValue::List(
+                    value
+                        .split_whitespace()
+                        .map(|item| ExprValue::Text(item.to_string()))
+                        .collect(),
+                ),
                 Some(value) => ExprValue::Text(value.clone()),
                 None => ExprValue::Null,
             }),
@@ -1389,7 +1608,10 @@ fn apply_op(op: &str, left: &ExprValue, right: &ExprValue) -> Result<ExprValue, 
             right.as_text()
         ))),
         "in" | "not in" => {
-            let found = right.as_text().contains(&left.as_text());
+            let found = match right {
+                ExprValue::List(items) => items.iter().any(|item| equals(left, item)),
+                _ => right.as_text().contains(&left.as_text()),
+            };
             Ok(ExprValue::Bool(if op == "in" { found } else { !found }))
         }
         "==" => Ok(ExprValue::Bool(equals(left, right))),
@@ -1675,6 +1897,69 @@ mod tests {
         let result = apply(input, &config).unwrap();
         assert_eq!(result.hosts.len(), 1);
         assert_eq!(result.hosts.first().unwrap().name, "web-2");
+    }
+
+    #[test]
+    fn an_exclude_only_limit_keeps_the_hosts_it_does_not_match() {
+        let parents = group_parents(&InventoryData::default());
+        assert!(limit_matches("!db", "web-1", &["web".into()], &parents));
+        assert!(limit_matches("all:!db", "web-1", &["web".into()], &parents));
+        assert!(!limit_matches(
+            "all:!web",
+            "web-1",
+            &["web".into()],
+            &parents
+        ));
+    }
+
+    #[test]
+    fn group_names_use_exact_membership() {
+        let config = parse_config(
+            "plugin: ansible.builtin.constructed\n\
+             groups:\n  prod_members: '\"prod\" in group_names'\n",
+        )
+        .unwrap();
+        let mut first = host("prod-1", &[]);
+        first.groups = vec!["prod".into()];
+        let mut second = host("prod-2", &[]);
+        second.groups = vec!["production".into()];
+        let result = apply(
+            InventoryData {
+                hosts: vec![first, second],
+                groups: Vec::new(),
+            },
+            &config,
+        )
+        .unwrap();
+        let first = result.hosts.first().expect("first host");
+        let second = result.hosts.get(1).expect("second host");
+        assert!(first.groups.iter().any(|item| item == "prod_members"));
+        assert!(!second.groups.iter().any(|item| item == "prod_members"));
+    }
+
+    #[test]
+    fn a_preview_checks_exclude_tokens_before_filtering() {
+        let config = parse_config("plugin: ansible.builtin.constructed\nlimit: all:!db\n").unwrap();
+        let mut web = host("web-1", &[]);
+        web.groups = vec!["web".into()];
+        let mut db = host("db-1", &[]);
+        db.groups = vec!["db".into()];
+        let (result, warnings) = preview(
+            InventoryData {
+                hosts: vec![web, db],
+                groups: Vec::new(),
+            },
+            &config,
+        )
+        .unwrap();
+        assert_eq!(result.hosts.len(), 1);
+        assert_eq!(
+            result.hosts.first().map(|host| host.name.as_str()),
+            Some("web-1")
+        );
+        assert!(!warnings
+            .iter()
+            .any(|warning| warning.key == "constructed_preview_limit_matches_nothing"));
     }
 
     #[test]
