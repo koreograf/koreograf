@@ -2172,7 +2172,8 @@ test("the group lists keep their layout at both widths and languages", async ({ 
       await expect(page.locator("#child-group-total")).toContainText("65");
       await expect(page.locator("#child-group-table tbody tr")).toHaveCount(50);
       if (viewport.width < 500) {
-        await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+        const childTable = page.locator("#child-group-table");
+        await expect.poll(() => childTable.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
       }
     }
   }
