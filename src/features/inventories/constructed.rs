@@ -536,11 +536,15 @@ fn apply_keyed_groups(data: &mut InventoryData, config: &ConstructedConfig) -> A
     let mut members: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut parents: BTreeMap<String, String> = BTreeMap::new();
     for rule in &config.keyed_groups {
-        let masked = data.hosts.iter().any(|host| {
-            let names: BTreeSet<String> = host.masked.iter().cloned().collect();
-            expression_reads_masked(&rule.key, &names)
+        let skipped = data.hosts.iter().any(|host| {
+            let masked: BTreeSet<String> = host.masked.iter().cloned().collect();
+            let unsafe_names = unsafe_names(data, host);
+            expression_reads_masked(&rule.key, &masked)
+                || expression_variables(&rule.key)
+                    .iter()
+                    .any(|name| unsafe_names.contains(name))
         });
-        if masked {
+        if skipped {
             continue;
         }
         for host in &data.hosts {
@@ -589,8 +593,15 @@ fn expression_variables(expression: &str) -> BTreeSet<String> {
             continue;
         };
         for token in tokens {
-            if let Token::Var(name) = token {
-                names.insert(name);
+            match token {
+                Token::Var(name) => {
+                    names.insert(name);
+                }
+                Token::Postfix(Postfix::Filter(_, Some(Arg::Var(name))))
+                | Token::Postfix(Postfix::Method(_, Some(Arg::Var(name)))) => {
+                    names.insert(name);
+                }
+                _ => {}
             }
         }
     }
@@ -1820,6 +1831,62 @@ mod tests {
         let web = result.hosts.first().unwrap();
         assert!(
             !web.groups.iter().any(|item| item.starts_with("pw_")),
+            "{web:?}"
+        );
+    }
+    #[test]
+    fn unsafe_arguments_keep_the_tag_and_skip_keyed_groups() {
+        let config = parse_config(
+            "plugin: ansible.builtin.constructed\n\
+             compose:\n  from_default: \"missing | default(cc)\"\n  from_method: \"role.startswith(cc)\"\n\
+             keyed_groups:\n  - key: \"missing | default(cc)\"\n    prefix: unsafe\n",
+        )
+        .unwrap();
+        let mut item = host("web-1", &[("cc", "{{ 7 * 7 }}"), ("role", "web")]);
+        item.unsafe_vars.insert("cc".into());
+        let input = InventoryData {
+            hosts: vec![item],
+            groups: Vec::new(),
+        };
+        let result = apply(input, &config).unwrap();
+        let web = result.hosts.first().unwrap();
+        assert!(web.unsafe_vars.contains("from_default"), "{web:?}");
+        assert!(web.unsafe_vars.contains("from_method"), "{web:?}");
+        assert!(
+            !web.groups.iter().any(|item| item.starts_with("unsafe_")),
+            "{web:?}"
+        );
+        let body = render_inventory_yaml(&result).unwrap();
+        assert!(body.matches("!unsafe").count() >= 3, "{body}");
+    }
+
+    #[test]
+    fn secret_arguments_are_masked_and_skip_keyed_groups() {
+        let config = parse_config(
+            "plugin: ansible.builtin.constructed\n\
+             compose:\n  from_default: \"missing | default(ansible_password)\"\n  from_method: \"role.startswith(ansible_password)\"\n\
+             keyed_groups:\n  - key: \"missing | default(ansible_password)\"\n    prefix: pw\n  - key: \"role.startswith(ansible_password)\"\n    prefix: pw2\n",
+        )
+        .unwrap();
+        let input = InventoryData {
+            hosts: vec![host(
+                "web-1",
+                &[("ansible_password", "hunter2"), ("role", "web")],
+            )],
+            groups: Vec::new(),
+        };
+        let result = apply(input, &config).unwrap();
+        let web = result.hosts.first().unwrap();
+        assert!(
+            web.masked.iter().any(|item| item == "from_default"),
+            "{web:?}"
+        );
+        assert!(
+            web.masked.iter().any(|item| item == "from_method"),
+            "{web:?}"
+        );
+        assert!(
+            !web.groups.iter().any(|item| item.starts_with("pw")),
             "{web:?}"
         );
     }

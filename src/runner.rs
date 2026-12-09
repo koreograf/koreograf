@@ -8486,7 +8486,9 @@ groups:\n  production: env == \"prod\"\n";
                 "[]",
             )],
         );
-        let body = "plugin: ansible.builtin.constructed\nlimit: all\n";
+        let body = "plugin: ansible.builtin.constructed\n\
+limit: all\n\
+compose:\n  copied: \"missing | default(cc)\"\n  templated: \"{{ cc }}\"\n";
         insert_constructed_inventory(
             &state,
             &team_id,
@@ -8506,10 +8508,15 @@ groups:\n  production: env == \"prod\"\n";
             "inventory"
         );
         let inventory = fs::read_to_string(work.join("inventory")).unwrap();
-        assert!(inventory.contains("!unsafe"), "{inventory}");
         let host_vars =
             fs::read_to_string(work.join("host_vars/web-1/zz-constructed.yml")).unwrap();
-        assert!(host_vars.contains("!unsafe"), "{host_vars}");
+        for text in [&inventory, &host_vars] {
+            let lookups = text.lines().filter(|line| line.contains("{{ 7 * 7 }}"));
+            assert!(lookups.clone().count() >= 3, "{text}");
+            for line in lookups {
+                assert!(line.contains("!unsafe"), "{line}");
+            }
+        }
         let _ = std::fs::remove_dir_all(&state.cfg.data_dir);
     }
 
