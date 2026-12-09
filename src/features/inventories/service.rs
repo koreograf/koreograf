@@ -8,7 +8,11 @@ use std::time::Duration;
 use serde_json::{json, Value};
 use url::{Host, Url};
 
+use crate::backend::Backend;
+use crate::db::Inventory;
 use crate::error::{ApiError, AppResult};
+
+use super::constructed::{apply, parse_config};
 
 use super::model::{
     EffectiveVar, FoundInventory, InventoryData, InventoryGroup, InventoryHost, InventoryVarFile,
@@ -28,44 +32,128 @@ const MAX_VAR_FILE_BYTES: u64 = 256 * 1024;
 /// every group. Variables from a later text replace earlier ones.
 pub fn merge_inventory(bodies: &[&str]) -> InventoryData {
     let mut data = InventoryData::default();
-    let mut host_index: HashMap<String, usize> = HashMap::new();
-    let mut group_index: HashMap<String, usize> = HashMap::new();
     for body in bodies {
-        let parsed = parse_inventory(body);
-        for host in parsed.hosts {
-            if let Some(existing) = host_index
-                .get(&host.name)
-                .and_then(|index| data.hosts.get_mut(*index))
-            {
-                for group in host.groups {
-                    if !existing.groups.iter().any(|item| item == &group) {
-                        existing.groups.push(group);
-                    }
-                }
-                existing.vars.extend(host.vars);
-            } else {
-                host_index.insert(host.name.clone(), data.hosts.len());
-                data.hosts.push(host);
-            }
-        }
-        for group in parsed.groups {
-            if let Some(existing) = group_index
-                .get(&group.name)
-                .and_then(|index| data.groups.get_mut(*index))
-            {
-                for child in group.children {
-                    if !existing.children.iter().any(|item| item == &child) {
-                        existing.children.push(child);
-                    }
-                }
-                existing.vars.extend(group.vars);
-            } else {
-                group_index.insert(group.name.clone(), data.groups.len());
-                data.groups.push(group);
-            }
-        }
+        merge_data(&mut data, parse_inventory(body));
     }
     data
+}
+
+/// Merge parsed hosts and groups into an existing inventory result. Later data
+/// wins on a conflicting variable key and keeps every group of the same host.
+pub fn merge_data(data: &mut InventoryData, parsed: InventoryData) {
+    let mut host_index: HashMap<String, usize> = HashMap::new();
+    let mut group_index: HashMap<String, usize> = HashMap::new();
+    for (index, host) in data.hosts.iter().enumerate() {
+        host_index.insert(host.name.clone(), index);
+    }
+    for (index, group) in data.groups.iter().enumerate() {
+        group_index.insert(group.name.clone(), index);
+    }
+    for host in parsed.hosts {
+        if let Some(existing) = host_index
+            .get(&host.name)
+            .and_then(|index| data.hosts.get_mut(*index))
+        {
+            for group in host.groups {
+                if !existing.groups.iter().any(|item| item == &group) {
+                    existing.groups.push(group);
+                }
+            }
+            existing.vars.extend(host.vars);
+            existing.unsafe_vars.extend(host.unsafe_vars);
+            for path in host.masked {
+                if !existing.masked.iter().any(|item| item == &path) {
+                    existing.masked.push(path);
+                }
+            }
+        } else {
+            host_index.insert(host.name.clone(), data.hosts.len());
+            data.hosts.push(host);
+        }
+    }
+    for group in parsed.groups {
+        if let Some(existing) = group_index
+            .get(&group.name)
+            .and_then(|index| data.groups.get_mut(*index))
+        {
+            for child in group.children {
+                if !existing.children.iter().any(|item| item == &child) {
+                    existing.children.push(child);
+                }
+            }
+            existing.vars.extend(group.vars);
+            existing.unsafe_vars.extend(group.unsafe_vars);
+            for path in group.masked {
+                if !existing.masked.iter().any(|item| item == &path) {
+                    existing.masked.push(path);
+                }
+            }
+        } else {
+            group_index.insert(group.name.clone(), data.groups.len());
+            data.groups.push(group);
+        }
+    }
+}
+
+/// Read the current hosts and groups of an inventory. A constructed inventory
+/// is evaluated from its inputs on every read, so a stored copy cannot become
+/// stale.
+pub fn inventory_data(c: &dyn Backend, item: &Inventory) -> AppResult<InventoryData> {
+    if item.source_kind == "constructed" {
+        return constructed_data(c, item);
+    }
+    let sources = c.list_inventory_sources(&item.id)?;
+    if sources.is_empty() {
+        let vars = decode_inventory_vars(&item.vars_json);
+        Ok(merge_inventory_with_vars(&[item.body.as_str()], &vars))
+    } else {
+        let bodies: Vec<&str> = sources.iter().map(|source| source.body.as_str()).collect();
+        let vars: Vec<_> = sources
+            .iter()
+            .flat_map(|source| decode_inventory_vars(&source.vars_json))
+            .collect();
+        Ok(merge_inventory_with_vars(&bodies, &vars))
+    }
+}
+
+fn constructed_data(c: &dyn Backend, item: &Inventory) -> AppResult<InventoryData> {
+    let config = parse_config(&item.body)?;
+    let input_ids = c.constructed_inputs(&item.id)?;
+    if input_ids.is_empty() {
+        return Err(ApiError::bad_vars(
+            "constructed_inventory_needs_an_input",
+            [("field", "input_ids".to_string())],
+        ));
+    }
+    let mut data = InventoryData::default();
+    for input_id in &input_ids {
+        if input_id == &item.id {
+            return Err(ApiError::bad_vars(
+                "constructed_inventory_input_is_the_inventory_itself",
+                [("field", "input_ids".to_string())],
+            ));
+        }
+        let input = c.inventory(input_id)?.ok_or_else(|| {
+            ApiError::bad_vars(
+                "constructed_inventory_input_is_missing",
+                [("id", input_id.clone()), ("field", "input_ids".to_string())],
+            )
+        })?;
+        if input.team_id != item.team_id {
+            return Err(ApiError::bad_vars(
+                "constructed_inventory_input_is_missing",
+                [("id", input_id.clone()), ("field", "input_ids".to_string())],
+            ));
+        }
+        if input.source_kind == "constructed" {
+            return Err(ApiError::bad_vars(
+                "constructed_inventory_input_is_constructed",
+                [("name", input.name), ("field", "input_ids".to_string())],
+            ));
+        }
+        merge_data(&mut data, inventory_data(c, &input)?);
+    }
+    apply(data, &config)
 }
 
 /// Merge inventory texts and apply the adjacent `group_vars` and `host_vars`
@@ -103,7 +191,9 @@ pub fn apply_inventory_vars(data: &mut InventoryData, var_files: &[InventoryVarF
                 if vaulted {
                     push_unique(&mut group.masked, &file.path);
                 } else {
-                    group.vars.extend(parse_vars_document(&file.body));
+                    let (vars, unsafe_vars) = parse_vars_document_with_unsafe(&file.body);
+                    group.vars.extend(vars);
+                    group.unsafe_vars.extend(unsafe_vars);
                 }
             }
             "host_vars" => {
@@ -113,7 +203,9 @@ pub fn apply_inventory_vars(data: &mut InventoryData, var_files: &[InventoryVarF
                 if vaulted {
                     push_unique(&mut host.masked, &file.path);
                 } else {
-                    host.vars.extend(parse_vars_document(&file.body));
+                    let (vars, unsafe_vars) = parse_vars_document_with_unsafe(&file.body);
+                    host.vars.extend(vars);
+                    host.unsafe_vars.extend(unsafe_vars);
                 }
             }
             _ => {}
@@ -793,7 +885,7 @@ fn parse_ini_vars(
     for part in host_line_tokens(line) {
         if let Some((key, value)) = part.split_once('=') {
             if !key.is_empty() {
-                set_group_var(&mut data.groups, group_index, group, key, value);
+                set_group_var(&mut data.groups, group_index, group, key, value, false);
             }
         }
     }
@@ -854,6 +946,7 @@ fn parse_ini_host(
             groups: vec![group.to_string()],
             vars,
             masked: Vec::new(),
+            unsafe_vars: BTreeSet::new(),
         });
     }
 }
@@ -888,12 +981,16 @@ fn set_group_var(
     name: &str,
     key: &str,
     value: &str,
+    unsafe_value: bool,
 ) {
     if let Some(group) = index
         .get(name)
         .and_then(|position| groups.get_mut(*position))
     {
         group.vars.insert(key.to_string(), value.to_string());
+        if unsafe_value {
+            group.unsafe_vars.insert(key.to_string());
+        }
     }
 }
 
@@ -1012,28 +1109,37 @@ impl YamlInventoryParser {
                 continue;
             };
             let key = yaml_key_text(key.trim());
-            let value = yaml_text(value.trim());
+            let raw_value = value.trim();
+            let unsafe_value = raw_value.starts_with("!unsafe");
+            let value = yaml_text(raw_value);
             if key.is_empty() {
                 continue;
             }
-            self.line(indent, &key, value);
+            self.line(indent, &key, value, unsafe_value);
         }
         self.data
     }
 
-    fn line(&mut self, indent: usize, key: &str, value: &str) {
+    fn line(&mut self, indent: usize, key: &str, value: &str, unsafe_value: bool) {
         self.close_blocks(indent);
         let group = self.group();
         if self.open_block(indent, key, value, &group) {
             return;
         }
         if self.hosts_indent.is_some() {
-            self.host_line(indent, key, value, &group);
+            self.host_line(indent, key, value, &group, unsafe_value);
             return;
         }
         if self.vars_indent.is_some() {
             if !value.is_empty() {
-                set_group_var(&mut self.data.groups, &self.group_index, &group, key, value);
+                set_group_var(
+                    &mut self.data.groups,
+                    &self.group_index,
+                    &group,
+                    key,
+                    value,
+                    unsafe_value,
+                );
             }
             return;
         }
@@ -1105,7 +1211,14 @@ impl YamlInventoryParser {
         }
     }
 
-    fn host_line(&mut self, indent: usize, key: &str, value: &str, group: &str) {
+    fn host_line(
+        &mut self,
+        indent: usize,
+        key: &str,
+        value: &str,
+        group: &str,
+        unsafe_value: bool,
+    ) {
         while self
             .var_stack
             .last()
@@ -1135,7 +1248,14 @@ impl YamlInventoryParser {
                 full.push('.');
             }
             full.push_str(key);
-            set_var(&mut self.data.hosts, &self.host_index, name, &full, value);
+            set_var(
+                &mut self.data.hosts,
+                &self.host_index,
+                name,
+                &full,
+                value,
+                unsafe_value,
+            );
         }
     }
 }
@@ -1167,7 +1287,9 @@ fn yaml_key_text(value: &str) -> Cow<'_, str> {
 /// compact JSON so Ansible's replace-by-key precedence survives in the UI.
 /// JSON files are read as JSON and YAML files through the small block parser
 /// below.
-pub fn parse_vars_document(body: &str) -> BTreeMap<String, String> {
+/// Read a `group_vars` or `host_vars` document and keep the names that carried
+/// the `!unsafe` YAML tag.
+pub fn parse_vars_document_with_unsafe(body: &str) -> (BTreeMap<String, String>, BTreeSet<String>) {
     let trimmed = body.trim_start();
     let value = if trimmed.starts_with('{') {
         match serde_json::from_str::<Value>(body) {
@@ -1183,12 +1305,24 @@ pub fn parse_vars_document(body: &str) -> BTreeMap<String, String> {
         value
     };
     let mut vars = BTreeMap::new();
+    let mut unsafe_vars = BTreeSet::new();
     if let Value::Object(map) = value {
         for (name, value) in map {
-            vars.insert(name, render_var_value(&value));
+            let rendered = render_var_value(&value);
+            if let Some(stripped) = strip_unsafe(&rendered) {
+                unsafe_vars.insert(name.clone());
+                vars.insert(name, stripped);
+            } else {
+                vars.insert(name, rendered);
+            }
         }
     }
-    vars
+    (vars, unsafe_vars)
+}
+
+fn strip_unsafe(text: &str) -> Option<String> {
+    let rest = text.strip_prefix("!unsafe")?.trim_start();
+    Some(rest.trim_matches('"').trim_matches('\'').to_string())
 }
 
 fn render_var_value(value: &Value) -> String {
@@ -1422,6 +1556,7 @@ fn remember_host(
             groups: vec![group.to_string()],
             vars: BTreeMap::new(),
             masked: Vec::new(),
+            unsafe_vars: BTreeSet::new(),
         });
     }
 }
@@ -1432,12 +1567,16 @@ fn set_var(
     name: &str,
     key: &str,
     value: &str,
+    unsafe_value: bool,
 ) {
     if let Some(host) = index
         .get(name)
         .and_then(|position| hosts.get_mut(*position))
     {
         host.vars.insert(key.to_string(), value.to_string());
+        if unsafe_value {
+            host.unsafe_vars.insert(key.to_string());
+        }
     }
 }
 

@@ -189,6 +189,47 @@ test("a project source draft carries the project and inventory file", async () =
   });
 });
 
+function constructedCard(values = {}) {
+  return {
+    querySelector(selector) {
+      if (selector === "[name=body]") return control(values.body || "");
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === "[name=input_ids] option:checked") {
+        return (values.input_ids || []).map((value) => ({ value }));
+      }
+      return [];
+    },
+  };
+}
+
+test("a constructed draft reads its inputs and YAML", async () => {
+  const { readConstructedDraft } = await load();
+  const draft = readConstructedDraft(
+    constructedCard({
+      input_ids: ["inventory-1", "inventory-2"],
+      body: "plugin: ansible.builtin.constructed\nlimit: web\n",
+    }),
+  );
+  assert.deepEqual(draft, {
+    kind: "constructed",
+    input_ids: ["inventory-1", "inventory-2"],
+    body: "plugin: ansible.builtin.constructed\nlimit: web\n",
+  });
+});
+
+test("a constructed inventory never shows the sync action", async () => {
+  const { canSyncInventory } = await load();
+  assert.equal(
+    canSyncInventory({
+      source_kind: "constructed",
+      sources: [{ kind: "project" }],
+    }),
+    false,
+  );
+});
+
 test("a host with 78 groups keeps two chips and a plus control", async () => {
   const i18n = await import(pathToFileURL(join(__dirname, "..", "js", "core", "i18n.js")).href);
   i18n.setCatalog("de", readCatalog(join(__dirname, "..", "i18n", "inventories"), "de"));

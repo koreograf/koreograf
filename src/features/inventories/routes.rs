@@ -456,6 +456,9 @@ pub async fn sync_inventory(
         if item.team_id != team {
             return Err(ApiError::NotFound);
         }
+        if item.source_kind == "constructed" {
+            return Err(ApiError::bad("constructed_inventory_cannot_be_synced"));
+        }
         let sources = db.list_inventory_sources(&id)?;
         (item.name, sources)
     };
@@ -858,6 +861,9 @@ pub async fn add_source(
         let item = db.inventory(&id)?.ok_or(ApiError::NotFound)?;
         if item.team_id != team {
             return Err(ApiError::NotFound);
+        }
+        if item.source_kind == "constructed" {
+            return Err(ApiError::bad("constructed_inventory_has_no_sources"));
         }
         let count = db.list_inventory_sources(&id)?.len();
         if count >= MAX_SOURCES {
@@ -1493,6 +1499,10 @@ pub struct InventoryBody {
     body: String,
     #[serde(default)]
     sources: Vec<crate::features::inventories::SourceInput>,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    input_ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1501,6 +1511,10 @@ pub struct InventoryUpdateBody {
     name: String,
     #[serde(default)]
     body: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    input_ids: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -1570,6 +1584,8 @@ pub(super) struct InventorySummaryResponse {
     source: Value,
     credential_id: Option<String>,
     source_count: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    input_ids: Vec<String>,
     sources: Vec<InventorySourceResponse>,
     host_count: usize,
     group_count: usize,
@@ -1589,6 +1605,8 @@ pub(crate) struct InventoryDetailResponse {
     source: Value,
     credential_id: Option<String>,
     source_count: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    input_ids: Vec<String>,
     sources: Vec<InventorySourceResponse>,
     host_count: usize,
     group_count: usize,
@@ -1750,8 +1768,7 @@ pub async fn list_inventory_hosts(
     gate(&state, &user, &team, Role::Viewer)?;
     let db = state.store();
     let item = visible_inventory(db, &id, &team)?;
-    let sources = db.list_inventory_sources(&item.id)?;
-    let data = inventory_data(&item, &sources);
+    let data = inventory::inventory_data(db, &item)?;
     let groups = group_names(&data);
     let needle = query.search.trim().to_lowercase();
     let group = query.group.trim().to_lowercase();
@@ -1814,7 +1831,7 @@ pub async fn get_inventory_host(
     let db = state.store();
     let item = visible_inventory(db, &id, &team)?;
     let sources = db.list_inventory_sources(&item.id)?;
-    let data = inventory_data(&item, &sources);
+    let data = inventory::inventory_data(db, &item)?;
     let Some(host) = data.hosts.iter().find(|host| host.name == name) else {
         return Err(ApiError::NotFound);
     };
@@ -1868,8 +1885,7 @@ pub async fn get_inventory_host_history(
     gate(&state, &user, &team, Role::Viewer)?;
     let db = state.store();
     let item = visible_inventory(db, &id, &team)?;
-    let sources = db.list_inventory_sources(&item.id)?;
-    let data = inventory_data(&item, &sources);
+    let data = inventory::inventory_data(db, &item)?;
     if !data.hosts.iter().any(|host| host.name == name) {
         return Err(ApiError::NotFound);
     }
@@ -1901,8 +1917,7 @@ pub async fn list_inventory_groups(
     gate(&state, &user, &team, Role::Viewer)?;
     let db = state.store();
     let item = visible_inventory(db, &id, &team)?;
-    let sources = db.list_inventory_sources(&item.id)?;
-    let data = inventory_data(&item, &sources);
+    let data = inventory::inventory_data(db, &item)?;
     let counts = group_host_counts(&data);
     let groups: Vec<InventoryGroupEntryResponse> = data
         .groups
@@ -1937,8 +1952,7 @@ pub async fn get_inventory_group(
     gate(&state, &user, &team, Role::Viewer)?;
     let db = state.store();
     let item = visible_inventory(db, &id, &team)?;
-    let sources = db.list_inventory_sources(&item.id)?;
-    let data = inventory_data(&item, &sources);
+    let data = inventory::inventory_data(db, &item)?;
     let Some(group) = data.groups.iter().find(|group| group.name == name).cloned() else {
         return Err(ApiError::NotFound);
     };
@@ -1979,20 +1993,6 @@ fn visible_inventory(db: &dyn Backend, id: &str, team: &str) -> AppResult<Invent
         return Err(ApiError::NotFound);
     }
     Ok(item)
-}
-
-fn inventory_data(item: &Inventory, sources: &[InventorySource]) -> InventoryData {
-    if sources.is_empty() {
-        let vars = inventory::decode_inventory_vars(&item.vars_json);
-        inventory::merge_inventory_with_vars(&[item.body.as_str()], &vars)
-    } else {
-        let bodies: Vec<&str> = sources.iter().map(|source| source.body.as_str()).collect();
-        let vars: Vec<_> = sources
-            .iter()
-            .flat_map(|source| inventory::decode_inventory_vars(&source.vars_json))
-            .collect();
-        inventory::merge_inventory_with_vars(&bodies, &vars)
-    }
 }
 
 fn group_names(data: &InventoryData) -> Vec<String> {
@@ -2163,6 +2163,15 @@ pub async fn update_inventory(
     if existing.team_id != team {
         return Err(ApiError::NotFound);
     }
+    if existing.source_kind == "constructed" {
+        return update_constructed(&state, &team, &user, &existing, name, &body);
+    }
+    if body.kind == "constructed" || !body.input_ids.is_empty() {
+        return Err(ApiError::bad_vars(
+            "inventory_kind_cannot_change",
+            [("field", "kind")],
+        ));
+    }
     let sources = db.list_inventory_sources(&id)?;
     if !body.body.trim().is_empty() {
         if sources.len() > 1 {
@@ -2211,6 +2220,27 @@ pub async fn create_inventory(
     let team = team_header(&headers)?;
     gate(&state, &user, &team, Role::Operator)?;
     let name = require_name(&body.name)?;
+    if body.kind == "constructed" || !body.input_ids.is_empty() {
+        if !body.sources.is_empty() {
+            return Err(ApiError::bad_vars(
+                "constructed_inventory_has_no_sources",
+                [("field", "sources")],
+            ));
+        }
+        if !body.kind.is_empty() && body.kind != "constructed" {
+            return Err(ApiError::bad_vars(
+                "inventory_kind_is_unknown",
+                [("field", "kind")],
+            ));
+        }
+        return create_constructed(&state, &team, name, &body.body, &body.input_ids, &user);
+    }
+    if !body.kind.is_empty() {
+        return Err(ApiError::bad_vars(
+            "inventory_kind_is_unknown",
+            [("field", "kind")],
+        ));
+    }
     if !body.sources.is_empty() {
         return crate::features::inventories::create_with_sources(
             state,
@@ -2239,6 +2269,135 @@ pub async fn create_inventory(
         "success",
     );
     Ok((StatusCode::CREATED, Json(response)))
+}
+
+fn validate_constructed_inputs(
+    c: &dyn Backend,
+    team: &str,
+    current: Option<&str>,
+    input_ids: &[String],
+) -> AppResult<()> {
+    if input_ids.is_empty() {
+        return Err(ApiError::bad_vars(
+            "constructed_inventory_needs_an_input",
+            [("field", "input_ids".to_string())],
+        ));
+    }
+    if input_ids.len() > inventory::MAX_CONSTRUCTED_INPUTS {
+        return Err(ApiError::bad_vars(
+            "constructed_inventory_has_too_many_inputs",
+            [
+                ("max", inventory::MAX_CONSTRUCTED_INPUTS.to_string()),
+                ("field", "input_ids".to_string()),
+            ],
+        ));
+    }
+    let mut seen = BTreeSet::new();
+    for id in input_ids {
+        if !seen.insert(id.as_str()) {
+            return Err(ApiError::bad_vars(
+                "constructed_inventory_input_is_repeated",
+                [("id", id.clone()), ("field", "input_ids".to_string())],
+            ));
+        }
+        if current == Some(id.as_str()) {
+            return Err(ApiError::bad_vars(
+                "constructed_inventory_input_is_the_inventory_itself",
+                [("field", "input_ids".to_string())],
+            ));
+        }
+        let input = c.inventory(id)?.ok_or_else(|| {
+            ApiError::bad_vars(
+                "constructed_inventory_input_is_missing",
+                [("id", id.clone()), ("field", "input_ids".to_string())],
+            )
+        })?;
+        if input.team_id != team {
+            return Err(ApiError::bad_vars(
+                "constructed_inventory_input_is_missing",
+                [("id", id.clone()), ("field", "input_ids".to_string())],
+            ));
+        }
+        if input.source_kind == "constructed" {
+            return Err(ApiError::bad_vars(
+                "constructed_inventory_input_is_constructed",
+                [("name", input.name), ("field", "input_ids".to_string())],
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn create_constructed(
+    state: &Shared,
+    team: &str,
+    name: String,
+    body: &str,
+    input_ids: &[String],
+    user: &AuthUser,
+) -> AppResult<(StatusCode, Json<InventoryDetailResponse>)> {
+    inventory::parse_constructed_config(body)?;
+    let db = state.store();
+    validate_constructed_inputs(db, team, None, input_ids)?;
+    let item = Inventory {
+        id: Uuid::new_v4().to_string(),
+        team_id: team.to_string(),
+        name,
+        body: body.to_string(),
+        created_at: db::now(),
+        source_kind: "constructed".into(),
+        source_json: "{}".into(),
+        credential_id: None,
+        last_sync_at: String::new(),
+        last_sync_status: String::new(),
+        last_sync_by: String::new(),
+        vars_json: "[]".into(),
+        admin_saved: user.is_admin,
+    };
+    db.insert_inventory(&item, &[], false)?;
+    db.set_constructed_inputs(&item.id, input_ids)?;
+    let item = db.inventory(&item.id)?.ok_or(ApiError::NotFound)?;
+    let response = inventory_detail(db, &item)?;
+    activity::note(
+        state,
+        team,
+        &user.username,
+        "create",
+        "inventory",
+        &item.id,
+        &item.name,
+        "success",
+    );
+    Ok((StatusCode::CREATED, Json(response)))
+}
+
+fn update_constructed(
+    state: &Shared,
+    team: &str,
+    user: &AuthUser,
+    existing: &Inventory,
+    name: String,
+    body: &InventoryUpdateBody,
+) -> AppResult<Json<InventoryDetailResponse>> {
+    inventory::parse_constructed_config(&body.body)?;
+    let db = state.store();
+    validate_constructed_inputs(db, team, Some(&existing.id), &body.input_ids)?;
+    db.update_inventory(&existing.id, team, &name, &body.body)?;
+    db.set_constructed_inputs(&existing.id, &body.input_ids)?;
+    db.set_inventory_admin_saved(&existing.id, user.is_admin)?;
+    let item = db.inventory(&existing.id)?.ok_or(ApiError::NotFound)?;
+    let response = inventory_detail(db, &item)?;
+    activity::note(
+        state,
+        team,
+        &user.username,
+        "update",
+        "inventory",
+        &item.id,
+        &item.name,
+        "success",
+    );
+    Ok(Json(response))
 }
 
 fn new_static_inventory(team: &str, name: String, body: &str, is_admin: bool) -> Inventory {
@@ -2281,7 +2440,7 @@ fn static_sources(item: &Inventory, body: &str) -> Vec<InventorySource> {
 
 fn inventory_summary(c: &dyn Backend, item: &Inventory) -> AppResult<InventorySummaryResponse> {
     let sources = c.list_inventory_sources(&item.id)?;
-    let data = inventory_data(item, &sources);
+    let data = inventory::inventory_data(c, item)?;
     Ok(InventorySummaryResponse {
         id: item.id.clone(),
         team_id: item.team_id.clone(),
@@ -2291,6 +2450,7 @@ fn inventory_summary(c: &dyn Backend, item: &Inventory) -> AppResult<InventorySu
         source: db::json_object(&item.source_json),
         credential_id: item.credential_id.clone(),
         source_count: sources.len(),
+        input_ids: c.constructed_inputs(&item.id)?,
         sources: sources
             .iter()
             .map(InventorySourceResponse::summary)
@@ -2308,7 +2468,7 @@ pub(crate) fn inventory_detail(
     item: &Inventory,
 ) -> AppResult<InventoryDetailResponse> {
     let sources = c.list_inventory_sources(&item.id)?;
-    let data = inventory_data(item, &sources);
+    let data = inventory::inventory_data(c, item)?;
     Ok(InventoryDetailResponse {
         id: item.id.clone(),
         team_id: item.team_id.clone(),
@@ -2319,6 +2479,7 @@ pub(crate) fn inventory_detail(
         source: db::json_object(&item.source_json),
         credential_id: item.credential_id.clone(),
         source_count: sources.len(),
+        input_ids: c.constructed_inputs(&item.id)?,
         sources: sources
             .iter()
             .map(InventorySourceResponse::detail)
@@ -2351,6 +2512,7 @@ pub async fn delete_inventory(
         .unwrap_or_default();
     let mut names = db.templates_using_inventory(&id, &team)?;
     names.extend(db.workflows_using_inventory(&id, &team)?);
+    names.extend(db.constructed_using_inventory(&id, &team)?);
     if !names.is_empty() {
         return Err(ApiError::conflict_vars(
             "inventory_is_in_use",
