@@ -18,6 +18,18 @@ test("narrow tables use card rows", () => {
   assert.ok(css.includes(".table { width: 100%; border-collapse: collapse; }"));
 });
 
+test("host addresses stay on one line and group chips reach 24 px", () => {
+  const css = stylesheet();
+  const address = rule(css, ".inventory-hosts-table .host-address");
+  assert.ok(address, "the host address rule is missing");
+  assert.match(address[1], /white-space:\s*nowrap/);
+  const chip = rule(css, ".host-group-chip");
+  assert.ok(chip, "the host group chip rule is missing");
+  assert.match(chip[1], /min-height:\s*24px/);
+  assert.match(chip[1], /min-width:\s*24px/);
+  assert.ok(css.includes(".host-group-chip, .host-group-list a { min-height: 44px; min-width: 44px; }"));
+});
+
 test("table text does not break mid word", () => {
   const css = stylesheet();
   const cells = css.split("\n").find((line) => line.startsWith(".table th, .table td {"));

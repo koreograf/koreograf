@@ -317,6 +317,13 @@ pub(crate) trait Backend: Send + Sync {
         admin_saved: bool,
     ) -> AppResult<()>;
     fn refresh_inventory_summary(&self, inventory_id: &str) -> AppResult<()>;
+    fn constructed_inputs(&self, inventory_id: &str) -> AppResult<Vec<String>>;
+    fn set_constructed_inputs(&self, inventory_id: &str, input_ids: &[String]) -> AppResult<()>;
+    fn constructed_using_inventory(
+        &self,
+        inventory_id: &str,
+        team_id: &str,
+    ) -> AppResult<Vec<String>>;
     fn sync_inventory_sources(
         &self,
         inventory_id: &str,
@@ -1234,6 +1241,25 @@ impl Backend for SqliteBackend {
     fn refresh_inventory_summary(&self, inventory_id: &str) -> AppResult<()> {
         let conn = lock(&self.conn)?;
         inventories::store::refresh_inventory_summary(&conn, inventory_id)
+    }
+
+    fn constructed_inputs(&self, inventory_id: &str) -> AppResult<Vec<String>> {
+        self.with_read(|conn| inventories::store::constructed_inputs(conn, inventory_id))
+    }
+
+    fn set_constructed_inputs(&self, inventory_id: &str, input_ids: &[String]) -> AppResult<()> {
+        let conn = lock(&self.conn)?;
+        inventories::store::set_constructed_inputs(&conn, inventory_id, input_ids)
+    }
+
+    fn constructed_using_inventory(
+        &self,
+        inventory_id: &str,
+        team_id: &str,
+    ) -> AppResult<Vec<String>> {
+        self.with_read(|conn| {
+            inventories::store::constructed_using_inventory(conn, inventory_id, team_id)
+        })
     }
 
     fn sync_inventory_sources(
@@ -3472,6 +3498,38 @@ impl Backend for PostgresBackend {
     fn refresh_inventory_summary(&self, inventory_id: &str) -> AppResult<()> {
         self.with_client(|client| async move {
             inventories::store::postgres_refresh_summary(client.inner(), inventory_id).await
+        })
+    }
+
+    fn constructed_inputs(&self, inventory_id: &str) -> AppResult<Vec<String>> {
+        self.with_client(|client| async move {
+            inventories::store::postgres_constructed_inputs(client.inner(), inventory_id).await
+        })
+    }
+
+    fn set_constructed_inputs(&self, inventory_id: &str, input_ids: &[String]) -> AppResult<()> {
+        self.with_client(|client| async move {
+            inventories::store::postgres_set_constructed_inputs(
+                client.inner(),
+                inventory_id,
+                input_ids,
+            )
+            .await
+        })
+    }
+
+    fn constructed_using_inventory(
+        &self,
+        inventory_id: &str,
+        team_id: &str,
+    ) -> AppResult<Vec<String>> {
+        self.with_client(|client| async move {
+            inventories::store::postgres_constructed_using_inventory(
+                client.inner(),
+                inventory_id,
+                team_id,
+            )
+            .await
         })
     }
 

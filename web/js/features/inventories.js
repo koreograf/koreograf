@@ -14,7 +14,7 @@ let sourceNotice = null;
 let variablesSerial = 0;
 
 function sourceKindLabel(kind) {
-  return { ini: t("manual"), project: t("project"), netbox: t("netbox"), mixed: t("several") }[kind] || kind || t("manual");
+  return { ini: t("manual"), project: t("project"), netbox: t("netbox"), mixed: t("several"), constructed: t("constructed") }[kind] || kind || t("manual");
 }
 
 function sourceTitle(source) {
@@ -35,6 +35,7 @@ function sourceSummary(item, credentials = []) {
 }
 
 export function canSyncInventory(item) {
+  if (item.source_kind === "constructed") return false;
   return can("operator") && (item.sources || []).some((source) => source.kind === "project" || source.kind === "netbox");
 }
 
@@ -411,9 +412,75 @@ function readSourceUpdate(card) {
   return draft;
 }
 
-function bindSourcePicks(projects, credentials) {
+const CONSTRUCTED_YAML = `plugin: ansible.builtin.constructed
+strict: false
+source_vars: {}
+limit: ""
+compose: {}
+groups: {}
+keyed_groups: []
+`;
+
+function constructedInputs(inventories, currentId) {
+  return inventories.filter((item) => item.source_kind !== "constructed" && item.id !== currentId);
+}
+
+export function mountConstructedDraft(container, inventories, preset = {}) {
+  const card = document.createElement("section");
+  card.className = "card";
+  card.dataset.kind = "constructed";
+  card.style.marginTop = "10px";
+  const selected = new Set(preset.input_ids || []);
+  const options = constructedInputs(inventories, preset.id)
+    .map((item) => `<option value="${esc(item.id)}"${selected.has(item.id) ? " selected" : ""}>${esc(item.name)}</option>`)
+    .join("");
+  const body = preset.body || CONSTRUCTED_YAML;
+  card.innerHTML = `<div class="spread"><h2>${h("constructed")}</h2><button class="btn ghost" type="button" data-remove-draft>${h(preset.id ? "cancel" : "remove")}</button></div>
+    <div class="form">
+      <p class="small muted">${h("constructed_help")}</p>
+      <label class="field required"><span>${h("input_inventories")}</span>
+        <select name="input_ids" multiple size="6" required>${options || `<option value="" disabled>${h("constructed_no_inputs")}</option>`}</select>
+      </label>
+      <p class="small muted">${h("constructed_inputs_help")}</p>
+      <label class="field required"><span>${h("constructed_yaml")}</span><textarea name="body" class="mono" rows="14" required>${esc(body)}</textarea></label>
+      <p class="small muted" data-constructed-error aria-live="polite"></p>
+    </div>`;
+  container.appendChild(card);
+  card.addEventListener("input", () => { card.dataset.dirty = "1"; });
+  card.addEventListener("change", () => { card.dataset.dirty = "1"; });
+  card.querySelector("[data-remove-draft]").addEventListener("click", () => card.remove());
+  return card;
+}
+
+export function readConstructedDraft(card) {
+  return {
+    kind: "constructed",
+    input_ids: [...card.querySelectorAll("[name=input_ids] option:checked")].map((option) => option.value).filter(Boolean),
+    body: card.querySelector("[name=body]").value,
+  };
+}
+
+function validConstructedDraft(card, draft) {
+  const error = card.querySelector("[data-constructed-error]");
+  if (!draft.input_ids.length) {
+    error.textContent = t("constructed_choose_inputs");
+    return false;
+  }
+  if (!draft.body.trim()) {
+    error.textContent = t("constructed_yaml_is_required");
+    return false;
+  }
+  error.textContent = "";
+  return true;
+}
+
+function bindSourcePicks(projects, credentials, inventories = []) {
   document.querySelectorAll("[data-add-kind]").forEach((button) => {
     button.addEventListener("click", () => {
+      if (button.dataset.addKind === "constructed") {
+        mountConstructedDraft(document.querySelector("#source-drafts"), inventories);
+        return;
+      }
       mountSourceDraft(document.querySelector("#source-drafts"), projects, button.dataset.addKind, undefined, { credentials });
     });
   });
@@ -481,7 +548,7 @@ async function pageInventories() {
   draw();
   const request = editQuery();
   if (request.create !== null) {
-    if (can("operator")) await openInventoryDialog(null);
+    if (can("operator")) await openInventoryDialog(null, items);
     return;
   }
   if (!request.edit) return;
@@ -490,11 +557,13 @@ async function pageInventories() {
     clearEditHash();
     return;
   }
-  if (can("operator")) await openInventoryDialog(item);
+  if (can("operator")) await openInventoryDialog(item, items);
 }
 
-async function openInventoryDialog(item) {
+async function openInventoryDialog(item, inventories = []) {
   const editing = Boolean(item);
+  const constructed = editing && item.source_kind === "constructed";
+  const detail = constructed ? await api("GET", `/api/v1/inventories/${encodeURIComponent(item.id)}`) : item;
   const [projects, credentials] = editing
     ? [[], []]
     : await Promise.all([api("GET", "/api/v1/projects"), api("GET", "/api/v1/credentials")]);
@@ -506,39 +575,77 @@ async function openInventoryDialog(item) {
         <button class="btn pill" type="button" data-add-kind="ini">${h("manual_2")}</button>
         <button class="btn pill" type="button" data-add-kind="project">${h("project_2")}</button>
         <button class="btn pill" type="button" data-add-kind="netbox">${h("netbox_2")}</button>
+        <button class="btn pill" type="button" data-add-kind="constructed">${h("constructed_2")}</button>
       </div>
       <p class="small muted">${h("inventory_can_be_saved_without_source")}</p>
       <div id="source-drafts"></div>
     </div>`;
+  const body = constructed
+    ? `<label class="field required"><span>${h("name")}</span><input name="name" required value="${esc(item.name)}"></label><div id="source-drafts"></div>`
+    : `<label class="field required"><span>${h("name")}</span><input name="name" required value="${editing ? esc(item.name) : ""}"></label>${editing ? "" : sources}`;
   const dialog = openEditDialog({
     id: "inventory-dialog",
     title: editing ? item.name : t("new_inventory"),
-    body: `<label class="field required"><span>${h("name")}</span><input name="name" required value="${editing ? esc(item.name) : ""}"></label>${editing ? "" : sources}`,
+    body,
     submit: editing ? t("save") : t("create"),
     onSubmit: async ({ form, close }) => {
       if (editing) {
-        await api("PUT", `/api/v1/inventories/${encodeURIComponent(item.id)}`, { name: form.name.value });
+        if (constructed) {
+          const card = dialog.overlay.querySelector("#source-drafts [data-kind=constructed]");
+          const draft = readConstructedDraft(card);
+          if (!validConstructedDraft(card, draft)) return;
+          await api("PUT", `/api/v1/inventories/${encodeURIComponent(item.id)}`, {
+            name: form.name.value,
+            body: draft.body,
+            input_ids: draft.input_ids,
+          });
+        } else {
+          await api("PUT", `/api/v1/inventories/${encodeURIComponent(item.id)}`, { name: form.name.value });
+        }
         markSaved();
         close();
         await route();
-      } else {
-        const cards = [...dialog.overlay.querySelectorAll("#source-drafts [data-kind]")];
-        const invalid = cards.find((card) => !markEmptyFilters(card));
-        if (invalid) {
-          invalid.querySelector("[data-source-error]").textContent = t("filter_value_is_required");
-          const control = invalid.querySelector("[aria-invalid=\"true\"]");
-          if (control) control.focus();
+        return;
+      }
+      const cards = [...dialog.overlay.querySelectorAll("#source-drafts [data-kind]")];
+      const constructedCards = cards.filter((card) => card.dataset.kind === "constructed");
+      if (constructedCards.length) {
+        if (cards.length > 1) {
+          constructedCards[0].querySelector("[data-constructed-error]").textContent = t("constructed_is_its_own_inventory");
           return;
         }
-        const drafts = cards.map(readSourceDraft);
-        const created = await api("POST", "/api/v1/inventories", { name: form.name.value, sources: drafts });
+        const draft = readConstructedDraft(constructedCards[0]);
+        if (!validConstructedDraft(constructedCards[0], draft)) return;
+        const created = await api("POST", "/api/v1/inventories", {
+          name: form.name.value,
+          kind: "constructed",
+          input_ids: draft.input_ids,
+          body: draft.body,
+        });
         markSaved();
         close();
         go(`#/inventories/${created.id}`);
+        return;
       }
+      const invalid = cards.find((card) => !markEmptyFilters(card));
+      if (invalid) {
+        invalid.querySelector("[data-source-error]").textContent = t("filter_value_is_required");
+        const control = invalid.querySelector("[aria-invalid=\"true\"]");
+        if (control) control.focus();
+        return;
+      }
+      const drafts = cards.map(readSourceDraft);
+      const created = await api("POST", "/api/v1/inventories", { name: form.name.value, sources: drafts });
+      markSaved();
+      close();
+      go(`#/inventories/${created.id}`);
     },
   });
-  if (!editing) bindSourcePicks(projects, credentials);
+  if (constructed) {
+    mountConstructedDraft(dialog.overlay.querySelector("#source-drafts"), inventories, detail);
+  } else if (!editing) {
+    bindSourcePicks(projects, credentials, inventories);
+  }
 }
 
 export function inventoryHostState() {
@@ -638,6 +745,137 @@ export function hostHistoryTable(entries) {
   return `<div class="table-wrap"><table class="table"><thead><tr><th>${h("time")}</th><th>${h("playbook")}</th><th>${h("role")}</th><th>${h("run_result")}</th><th>${h("job")}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
+const IMPLICIT_HOST_GROUPS = new Set(["all", "ungrouped"]);
+
+export function visibleHostGroups(groups) {
+  return (groups || []).filter((group) => group && !IMPLICIT_HOST_GROUPS.has(group));
+}
+
+function hostGroupPrefix(name) {
+  const underscore = name.indexOf("_");
+  return underscore > 0 ? name.slice(0, underscore + 1) : "";
+}
+
+export function hostGroupChip(group, id) {
+  const label = esc(group);
+  if (!id) return `<span class="host-group-chip" data-host-group-chip>${label}</span>`;
+  return `<a class="host-group-chip" data-host-group-chip href="#/inventories/${encodeURIComponent(id)}/groups/${encodeURIComponent(group)}" title="${label}">${label}</a>`;
+}
+
+function groupChipCell(names, id, moreAttrs) {
+  if (!names.length) return `<span class="small muted">${h("no_child_groups")}</span>`;
+  const chips = names.slice(0, 2).map((group) => hostGroupChip(group, id)).join("");
+  if (names.length <= 2) return `<div class="host-group-chips">${chips}</div>`;
+  const encoded = encodeURIComponent(JSON.stringify(names));
+  const more = names.length - 2;
+  return `<div class="host-group-chips">${chips}<button class="host-group-chip host-group-more" type="button" ${moreAttrs} data-host-groups="${esc(encoded)}" aria-haspopup="dialog">+${more}</button></div>`;
+}
+
+export function hostGroupCell(groups, id, hostName = "") {
+  const names = visibleHostGroups(groups);
+  const more = Math.max(0, names.length - 2);
+  const label = t("show_all_host_groups", { more, count: names.length });
+  return groupChipCell(names, id, `data-host-group-more data-host-id="${esc(id || "")}" data-host-name="${esc(hostName)}" aria-label="${esc(label)}"`);
+}
+
+export function groupChildCell(children, id, name = "") {
+  const names = (children || []).filter(Boolean);
+  const more = Math.max(0, names.length - 2);
+  const label = t("show_all_group_children", { more, count: names.length });
+  return groupChipCell(names, id, `data-group-child-more data-group-id="${esc(id)}" data-group-name="${esc(name)}" aria-label="${esc(label)}"`);
+}
+
+export function hostGroupSections(groups, id) {
+  const names = visibleHostGroups(groups);
+  if (!names.length) return `<p class="small muted">${h("no_child_groups")}</p>`;
+  const sections = new Map();
+  for (const name of names) {
+    const prefix = hostGroupPrefix(name);
+    if (!sections.has(prefix)) sections.set(prefix, []);
+    sections.get(prefix).push(name);
+  }
+  const ordered = [...sections.entries()].sort(([left], [right]) => left.localeCompare(right));
+  return `<div class="host-group-sections">${ordered.map(([prefix, items]) => `<section class="host-group-section" data-host-group-section>
+    <h3>${prefix ? esc(prefix) : h("other_groups")}</h3>
+    <div class="host-group-chips">${items.map((group) => hostGroupChip(group, id)).join("")}</div>
+  </section>`).join("")}</div>`;
+}
+
+export function hostGroupDetail(groups, id) {
+  const names = visibleHostGroups(groups);
+  const filter = names.length >= 8
+    ? `<label class="field host-group-filter"><span>${h("filter_groups")}</span><input class="search" id="host-group-filter" type="search" autocomplete="off"></label>`
+    : "";
+  return `<div class="host-group-detail" data-host-group-detail>${filter}${hostGroupSections(names, id)}<p class="small muted" id="host-group-empty" hidden>${h("no_groups_match")}</p></div>`;
+}
+
+function bindHostGroupFilter() {
+  const filter = document.querySelector("#host-group-filter");
+  const detail = document.querySelector("[data-host-group-detail]");
+  if (!filter || !detail) return;
+  const empty = detail.querySelector("#host-group-empty");
+  filter.addEventListener("input", () => {
+    const needle = filter.value.trim().toLowerCase();
+    let shown = 0;
+    detail.querySelectorAll("[data-host-group-chip]").forEach((chip) => {
+      const match = !needle || chip.textContent.toLowerCase().includes(needle);
+      chip.hidden = !match;
+      if (match) shown += 1;
+    });
+    detail.querySelectorAll("[data-host-group-section]").forEach((section) => {
+      section.hidden = !section.querySelector("[data-host-group-chip]:not([hidden])");
+    });
+    empty.hidden = shown > 0;
+  });
+}
+
+function openGroupList(button) {
+  const child = button.hasAttribute("data-group-child-more");
+  const id = (child ? button.dataset.groupId : button.dataset.hostId) || "";
+  const name = (child ? button.dataset.groupName : button.dataset.hostName) || "";
+  let groups = [];
+  try {
+    groups = JSON.parse(decodeURIComponent(button.dataset.hostGroups || ""));
+  } catch {
+    groups = [];
+  }
+  const itemAttr = child ? "data-group-child-item" : "data-host-group-item";
+  const dialogId = child ? "group-children-dialog" : "host-groups-dialog";
+  const listId = child ? "group-children-list" : "host-group-list";
+  const searchId = child ? "group-children-search" : "host-groups-search";
+  const emptyId = child ? "group-children-empty" : "host-groups-empty";
+  const title = child ? t("group_children_title", { name }) : t("host_groups_title", { name });
+  const searchLabel = child ? "search_child_groups" : "search_groups";
+  const emptyLabel = child ? "no_child_groups_match" : "no_groups_match";
+  const items = groups.map((group) => `<li ${itemAttr}><a href="#/inventories/${encodeURIComponent(id)}/groups/${encodeURIComponent(group)}">${esc(group)}</a></li>`).join("");
+  const dialog = openDialog({
+    id: dialogId,
+    title,
+    actions: false,
+    body: `<label class="field"><span>${h(searchLabel)}</span><input class="search" id="${searchId}" type="search" autocomplete="off"></label>
+      <ul class="host-group-list" id="${listId}">${items}</ul>
+      <p class="small muted" id="${emptyId}" hidden>${h(emptyLabel)}</p>`,
+  });
+  const search = dialog.form.querySelector(`#${searchId}`);
+  const empty = dialog.form.querySelector(`#${emptyId}`);
+  dialog.form.addEventListener("input", () => {
+    dialog.clean();
+    const needle = search.value.trim().toLowerCase();
+    let shown = 0;
+    dialog.form.querySelectorAll(`[${itemAttr}]`).forEach((item) => {
+      const match = !needle || item.textContent.toLowerCase().includes(needle);
+      item.hidden = !match;
+      if (match) shown += 1;
+    });
+    empty.hidden = shown > 0;
+  });
+}
+
+document.addEventListener("click", (event) => {
+  const button = event.target instanceof Element ? event.target.closest("[data-host-group-more], [data-group-child-more]") : null;
+  if (button) openGroupList(button);
+});
+
 export function inventoryHostTable(hosts, state, id) {
   const head = (label, field) => {
     const active = state.sort === field || state.sort === `-${field}`;
@@ -650,57 +888,9 @@ export function inventoryHostTable(hosts, state, id) {
     const link = id
       ? `<a class="mono host-name" href="#/inventories/${encodeURIComponent(id)}/hosts/${encodeURIComponent(host.name)}">${esc(host.name)}</a>`
       : `<span class="mono host-name">${esc(host.name)}</span>`;
-    return `<tr><td data-label="${esc(t("name"))}">${link}</td><td class="mono" data-label="${esc(t("address"))}">${esc((host.vars || {}).ansible_host || "")}</td><td data-label="${esc(t("groups"))}">${esc((host.groups || []).join(", "))}</td></tr>`;
+    return `<tr><td data-label="${esc(t("name"))}">${link}</td><td class="mono host-address" data-label="${esc(t("address"))}">${esc((host.vars || {}).ansible_host || "")}</td><td class="host-groups-cell" data-label="${esc(t("groups"))}">${hostGroupCell(host.groups, id, host.name)}</td></tr>`;
   });
   return `<div class="table-wrap inventory-hosts-table"><table class="table"><thead><tr>${head("name", "name")}${head("address", "address")}${head("groups", "groups")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
-}
-
-export function groupChildChip(group, id) {
-  const label = esc(group);
-  return `<a class="host-group-chip" data-group-child-chip href="#/inventories/${encodeURIComponent(id)}/groups/${encodeURIComponent(group)}" title="${label}">${label}</a>`;
-}
-
-export function groupChildCell(children, id, name = "") {
-  const names = (children || []).filter(Boolean);
-  if (!names.length) return `<span class="small muted">${h("no_child_groups")}</span>`;
-  const chips = names.slice(0, 2).map((group) => groupChildChip(group, id)).join("");
-  if (names.length <= 2) return `<div class="host-group-chips">${chips}</div>`;
-  const encoded = encodeURIComponent(JSON.stringify(names));
-  const more = names.length - 2;
-  return `<div class="host-group-chips">${chips}<button class="host-group-chip host-group-more" type="button" data-group-child-more data-group-id="${esc(id)}" data-group-name="${esc(name)}" data-group-children="${esc(encoded)}" aria-haspopup="dialog" aria-label="${esc(t("show_all_group_children", { count: names.length }))}">+${more}</button></div>`;
-}
-
-function openGroupChildList(button) {
-  const id = button.dataset.groupId || "";
-  const name = button.dataset.groupName || "";
-  let children = [];
-  try {
-    children = JSON.parse(decodeURIComponent(button.dataset.groupChildren || ""));
-  } catch {
-    children = [];
-  }
-  const items = children.map((group) => `<li data-group-child-item><a href="#/inventories/${encodeURIComponent(id)}/groups/${encodeURIComponent(group)}">${esc(group)}</a></li>`).join("");
-  const dialog = openDialog({
-    id: "group-children-dialog",
-    title: t("group_children_title", { name }),
-    actions: false,
-    body: `<label class="field"><span>${h("search_child_groups")}</span><input class="search" id="group-children-search" type="search" autocomplete="off"></label>
-      <ul class="host-group-list" id="group-children-list">${items}</ul>
-      <p class="small muted" id="group-children-empty" hidden>${h("no_child_groups_match")}</p>`,
-  });
-  const search = dialog.form.querySelector("#group-children-search");
-  const empty = dialog.form.querySelector("#group-children-empty");
-  dialog.form.addEventListener("input", () => {
-    dialog.clean();
-    const needle = search.value.trim().toLowerCase();
-    let shown = 0;
-    dialog.form.querySelectorAll("[data-group-child-item]").forEach((item) => {
-      const match = !needle || item.textContent.toLowerCase().includes(needle);
-      item.hidden = !match;
-      if (match) shown += 1;
-    });
-    empty.hidden = shown > 0;
-  });
 }
 
 export function inventoryGroupChildTable(children, id) {
@@ -720,10 +910,11 @@ export function inventoryGroupTable(groups, id) {
 async function pageInventory(id) {
   if (!needTeam()) return;
   const view = { ...inventoryHostState(), ...inventoryGroupState() };
-  const [item, projects, credentials, firstPage, firstGroupPage] = await Promise.all([
+  const [item, projects, credentials, inventories, firstPage, firstGroupPage] = await Promise.all([
     api("GET", `/api/v1/inventories/${encodeURIComponent(id)}`),
     can("operator") ? api("GET", "/api/v1/projects") : Promise.resolve([]),
     api("GET", "/api/v1/credentials"),
+    api("GET", "/api/v1/inventories"),
     api("GET", inventoryHostUrl(id, view)),
     api("GET", inventoryGroupUrl(id, view)),
   ]);
@@ -744,7 +935,13 @@ async function pageInventory(id) {
     groupPage = await api("GET", inventoryGroupUrl(id, view));
   }
   const notice = sourceNotice && sourceNotice.inventoryId === id ? sourceNotice : null;
-  const external = (item.sources || []).some((source) => source.kind === "project" || source.kind === "netbox");
+  const constructed = item.source_kind === "constructed";
+  const external = !constructed && (item.sources || []).some((source) => source.kind === "project" || source.kind === "netbox");
+  const inputLinks = (item.input_ids || []).map((inputId) => {
+    const input = inventories.find((row) => row.id === inputId);
+    const name = input ? input.name : inputId;
+    return `<a href="#/inventories/${encodeURIComponent(inputId)}">${esc(name)}</a>`;
+  }).join(", ");
   const groups = page.groups || [];
   const groupOptions = [
     `<option value="">${h("all_groups")}</option>`,
@@ -781,8 +978,8 @@ async function pageInventory(id) {
         <button class="btn pill${view.tab === "groups" ? " primary" : ""}" type="button" data-inventory-tab="groups">${h("groups")}</button>
       </div>
       <div id="host-view"${view.tab === "groups" ? " hidden" : ""}>
-        <div class="row">
-          <input class="search" id="host-search" type="search" value="${esc(view.search)}" placeholder="${h("search_hosts")}" aria-label="${h("search_hosts")}" autocomplete="off">
+        <div class="filter-bar">
+          <label class="field"><span>${h("search_hosts")}</span><input class="search" id="host-search" type="search" value="${esc(view.search)}" placeholder="${h("search_hosts")}" aria-label="${h("search_hosts")}" autocomplete="off"></label>
           <label class="field"><span>${h("group")}</span><select id="host-group" aria-label="${h("group")}">${groupOptions}</select></label>
           <label class="field"><span>${h("page_size")}</span><select id="host-size" aria-label="${h("page_size")}">${[25, 50, 100].map((size) => `<option value="${size}"${size === view.size ? " selected" : ""}>${size}</option>`).join("")}</select></label>
           <label class="field host-sort-field"><span>${h("sort_by")}</span><select id="host-sort" aria-label="${h("sort_by")}">${sortOptions}</select></label>
@@ -801,7 +998,12 @@ async function pageInventory(id) {
         <div class="row" id="group-pager" tabindex="-1"></div>
       </div>
     </section>
-    <section>
+    ${constructed ? `<section class="card" style="margin-top:14px">
+      <h2>${h("constructed_config")}</h2>
+      <p class="small muted">${h("constructed_help")}</p>
+      <p><strong>${h("input_inventories")}:</strong> ${inputLinks || h("none")}</p>
+      <pre class="vars">${esc(item.body || "")}</pre>
+    </section>` : `<section>
       <h2>${h("sources")}</h2>
       ${sourceCards || `<p class="small muted">${h("no_source_yet")}</p>`}
       <div id="source-edit"></div>
@@ -816,7 +1018,7 @@ async function pageInventory(id) {
         <div id="source-drafts"></div>
         <button class="btn pill primary" id="add-sources" type="button" style="margin-top:12px">${h("add")}</button>
       </div>` : ""}
-    </section>
+    </section>`}
     ${can("operator") ? `<section class="card danger-zone" style="margin-top:14px">
       <h2>${h("danger_zone")}</h2>
       <p class="small muted">${h("deleting_cannot_be_undone")}</p>
@@ -888,7 +1090,7 @@ async function pageInventory(id) {
     if (!hosts.length) {
       hostTable.innerHTML = view.search || view.group
         ? `<p class="small muted">${h("no_hosts_match")}</p><button class="btn" id="clear-host-filter" type="button">${h("clear_filter")}</button>`
-        : `<p class="small muted">${h("no_hosts_yet")}</p>${can("operator") ? `<button class="btn" id="host-add-source" type="button">${h("add_source")}</button>` : ""}`;
+        : `<p class="small muted">${h("no_hosts_yet")}</p>${can("operator") && !constructed ? `<button class="btn" id="host-add-source" type="button">${h("add_source")}</button>` : ""}`;
     } else {
       hostTable.innerHTML = inventoryHostTable(hosts, view, id);
     }
@@ -1158,7 +1360,7 @@ async function pageInventory(id) {
       } catch (error) { handle(error); }
     });
   });
-  if (can("operator")) {
+  if (can("operator") && !constructed) {
     bindSourcePicks(projects, credentials);
     document.querySelector("#add-sources").addEventListener("click", async () => {
       const drafts = [...document.querySelectorAll("#source-drafts [data-kind]")].map(readSourceDraft);
@@ -1171,6 +1373,8 @@ async function pageInventory(id) {
         route();
       } catch (error) { handle(error); }
     });
+  }
+  if (can("operator")) {
     document.querySelector("#delete-inventory").addEventListener("click", async () => {
       if (!(await confirmDialog({ title: t("delete_inventory"), body: t("delete_this_inventory", { name: item.name }), confirmLabel: t("delete"), danger: true }))) return;
       try {
@@ -1341,7 +1545,6 @@ async function pageInventoryHost(id, name) {
     api("GET", `/api/v1/inventories/${encodeURIComponent(id)}/hosts/${encodeURIComponent(name)}/history?page=${historyPage}&page_size=${historySize}`),
   ]);
   const ansibleTemplates = (templates || []).filter((item) => item.tool === "ansible");
-  const groupLinks = (host.groups || []).map((group) => `<a href="#/inventories/${encodeURIComponent(id)}/groups/${encodeURIComponent(group)}">${esc(group)}</a>`).join(", ");
   const source = host.source || {};
   const netbox = host.netbox_url
     ? `<p><a href="${esc(host.netbox_url)}" target="_blank" rel="noopener">${h("open_in_netbox")}</a></p>`
@@ -1356,7 +1559,8 @@ async function pageInventoryHost(id, name) {
     <section class="card">
       <h2>${h("host")}</h2>
       <p><strong>${esc(host.name)}</strong></p>
-      <p>${h("groups")}: ${groupLinks || `<span class="small muted">${h("no_child_groups")}</span>`}</p>
+      <h3 class="host-groups-title">${h("groups")}</h3>
+      ${hostGroupDetail(host.groups, id)}
       <p>${h("source")}: ${esc(source.name || "")} <span class="small muted">${esc(sourceKindLabel(source.kind || ""))}</span></p>
       ${netbox}
     </section>
@@ -1372,6 +1576,7 @@ async function pageInventoryHost(id, name) {
     </section>
     ${launch}`);
   bindVariablesViews();
+  bindHostGroupFilter();
   document.querySelectorAll("[data-history-page]").forEach((button) => {
     button.addEventListener("click", () => {
       if (button.disabled) return;
