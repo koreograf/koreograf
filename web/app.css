@@ -853,6 +853,35 @@ textarea.secret-mask { -webkit-text-security: disc; }
 .host-sort-field { display: none; }
 .table-wrap { overflow-x: auto; }
 .inventory-hosts-table .table { min-width: 44rem; }
+.inventory-hosts-table .host-address { white-space: nowrap; }
+.inventory-hosts-table .host-groups-cell { min-width: 10rem; }
+.host-group-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.host-group-chip {
+  display: inline-flex;
+  align-items: center;
+  min-width: 24px;
+  min-height: 24px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.2;
+  text-decoration: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.host-group-chip:hover { background: var(--chip-hover); }
+.host-group-more { border: 0; font-family: inherit; font-size: 13px; cursor: pointer; }
+.host-groups-title { margin: 0 0 8px; font-size: 13px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.host-group-filter { max-width: 22rem; }
+.host-group-sections { display: grid; gap: 12px; }
+.host-group-section h3 { margin: 0 0 6px; font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.host-group-list { display: grid; gap: 2px; margin: 12px 0 0; padding: 0; list-style: none; }
+.host-group-list a { display: flex; align-items: center; min-width: 24px; min-height: 32px; padding: 4px 6px; border-radius: 6px; text-decoration: none; }
+.host-group-list a:hover { background: var(--row-hover); text-decoration: underline; }
 .schedule-table .table { min-width: 52rem; }
 .schedule-table tbody tr:hover td { background: var(--row-hover); }
 .schedule-table tr.schedule-alert:hover td { background: transparent; }
@@ -1984,6 +2013,7 @@ code, .mono { font-family: var(--mono); font-size: 13px; word-break: break-all; 
   .glance-link { min-width: 44px; }
   .nav a { display: flex; align-items: center; min-height: 44px; }
   .btn.compact { min-height: 44px; min-width: 44px; }
+  .host-group-chip, .host-group-list a { min-height: 44px; min-width: 44px; }
   .switch { align-items: center; min-height: 44px; min-width: 44px; }
   .chip-remove { width: 44px; height: 44px; min-height: 44px; min-width: 44px; }
   .inspector-toggle { min-height: 44px; min-width: 44px; }
