@@ -498,6 +498,116 @@ web-02 ansible_host=10.0.0.2\n";
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn inventory_groups_page_search_and_child_lists() {
+    let harness = TestApp::boot("group-page", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().unwrap().to_string();
+
+    let body = "\
+[all:children]\n\
+big\n\
+\n\
+[big:children]\n\
+child-1\n\
+child-2\n\
+child-3\n\
+child-4\n\
+child-5\n\
+\n\
+[child-1]\n\
+host-1\n\
+\n\
+[child-2]\n\
+host-2\n";
+    let (status, created, _) = call(
+        &app,
+        "POST",
+        "/api/inventories",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"name": "Group pages", "body": body})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap().to_string();
+
+    let (status, first, _) = call(
+        &app,
+        "GET",
+        &format!("/api/inventories/{id}/groups?page=1&page_size=2"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["page"], 1);
+    assert_eq!(first["page_size"], 2);
+    assert_eq!(first["groups"].as_array().unwrap().len(), 2);
+    assert!(first["total"].as_u64().unwrap() > 2);
+
+    let (status, found, _) = call(
+        &app,
+        "GET",
+        &format!("/api/inventories/{id}/groups?search=big"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    assert_eq!(found["total"], 1);
+    assert_eq!(found["groups"][0]["name"], "big");
+
+    let (status, group, _) = call(
+        &app,
+        "GET",
+        &format!(
+            "/api/inventories/{id}/groups/big?children_page=2&children_page_size=2&children_search=child"
+        ),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{group}");
+    assert_eq!(group["children_total"], 5);
+    assert_eq!(group["children_matching"], 5);
+    assert_eq!(group["children_page"], 2);
+    assert_eq!(group["children_page_size"], 2);
+    assert_eq!(group["children"], json!(["child-3", "child-4"]));
+    assert!(group["group_total"].as_u64().unwrap() >= 7);
+
+    let (status, filtered, _) = call(
+        &app,
+        "GET",
+        &format!("/api/inventories/{id}/groups/big?children_search=child-1"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{filtered}");
+    assert_eq!(filtered["children_matching"], 1);
+    assert_eq!(filtered["children"], json!(["child-1"]));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn inventory_sources_can_be_edited_and_inventories_renamed() {
     let harness = TestApp::boot("source-edit", Options::default());
     let app = harness.app.clone();

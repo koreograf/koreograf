@@ -856,6 +856,7 @@ textarea.secret-mask { -webkit-text-security: disc; }
 .inventory-hosts-table .table { min-width: 44rem; }
 .inventory-hosts-table .host-address { white-space: nowrap; }
 .inventory-hosts-table .host-groups-cell { min-width: 10rem; }
+.inventory-groups-table .group-children-cell { min-width: 10rem; }
 .host-group-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .host-group-chip {
   display: inline-flex;

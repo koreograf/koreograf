@@ -1677,6 +1677,8 @@ pub(super) struct InventoryHostHistoryResponse {
 pub(super) struct InventoryGroupsResponse {
     id: String,
     total: usize,
+    page: usize,
+    page_size: usize,
     groups: Vec<InventoryGroupEntryResponse>,
 }
 
@@ -1693,6 +1695,11 @@ pub(super) struct InventoryGroupResponse {
     id: String,
     name: String,
     children: Vec<String>,
+    children_total: usize,
+    children_matching: usize,
+    children_page: usize,
+    children_page_size: usize,
+    group_total: usize,
     parents: Vec<String>,
     vars: BTreeMap<String, String>,
     effective_vars: Vec<EffectiveVar>,
@@ -1755,6 +1762,12 @@ pub struct HostQuery {
     group: String,
     #[serde(default)]
     sort: String,
+    #[serde(default)]
+    children_page: Option<usize>,
+    #[serde(default)]
+    children_page_size: Option<usize>,
+    #[serde(default)]
+    children_search: String,
 }
 
 pub async fn list_inventory_hosts(
@@ -1793,6 +1806,41 @@ struct HostPage {
     page: usize,
     page_size: usize,
     hosts: Vec<InventoryHost>,
+}
+
+struct ChildPage {
+    matching: usize,
+    page: usize,
+    page_size: usize,
+    children: Vec<String>,
+}
+
+fn page_children(children: &[String], query: &HostQuery) -> ChildPage {
+    let needle = query.children_search.trim().to_lowercase();
+    let matching: Vec<&String> = children
+        .iter()
+        .filter(|child| needle.is_empty() || child.to_lowercase().contains(&needle))
+        .collect();
+    let page_size = query
+        .children_page_size
+        .unwrap_or(HOST_PAGE_SIZE)
+        .clamp(1, HOST_PAGE_SIZE_MAX);
+    let offset = query
+        .children_page
+        .unwrap_or(1)
+        .saturating_sub(1)
+        .saturating_mul(page_size);
+    ChildPage {
+        matching: matching.len(),
+        page: offset / page_size + 1,
+        page_size,
+        children: matching
+            .into_iter()
+            .skip(offset)
+            .take(page_size)
+            .cloned()
+            .collect(),
+    }
 }
 
 fn page_hosts(mut hosts: Vec<InventoryHost>, query: &HostQuery) -> HostPage {
@@ -1912,6 +1960,7 @@ pub async fn list_inventory_groups(
     headers: HeaderMap,
     user: AuthUser,
     Path(id): Path<String>,
+    Query(query): Query<HostQuery>,
 ) -> AppResult<Json<InventoryGroupsResponse>> {
     let team = team_header(&headers)?;
     gate(&state, &user, &team, Role::Viewer)?;
@@ -1919,9 +1968,11 @@ pub async fn list_inventory_groups(
     let item = visible_inventory(db, &id, &team)?;
     let data = inventory::inventory_data(db, &item)?;
     let counts = group_host_counts(&data);
-    let groups: Vec<InventoryGroupEntryResponse> = data
+    let needle = query.search.trim().to_lowercase();
+    let matching: Vec<InventoryGroupEntryResponse> = data
         .groups
         .iter()
+        .filter(|group| needle.is_empty() || group.name.to_lowercase().contains(&needle))
         .map(|group| InventoryGroupEntryResponse {
             name: group.name.clone(),
             host_count: if group.name == "all" {
@@ -1933,10 +1984,26 @@ pub async fn list_inventory_groups(
             vars: group.vars.clone(),
         })
         .collect();
-    let total = groups.len();
+    let total = matching.len();
+    let page_size = query
+        .page_size
+        .or(query.limit)
+        .unwrap_or(HOST_PAGE_SIZE)
+        .clamp(1, HOST_PAGE_SIZE_MAX);
+    let offset = query.offset.unwrap_or_else(|| {
+        query
+            .page
+            .unwrap_or(1)
+            .saturating_sub(1)
+            .saturating_mul(page_size)
+    });
+    let page = offset / page_size + 1;
+    let groups = matching.into_iter().skip(offset).take(page_size).collect();
     Ok(Json(InventoryGroupsResponse {
         id: item.id,
         total,
+        page,
+        page_size,
         groups,
     }))
 }
@@ -1966,6 +2033,8 @@ pub async fn get_inventory_group(
         .filter(|host| matches_host(host, &needle, ""))
         .collect();
     let page = page_hosts(shown, &query);
+    let child_page = page_children(&group.children, &query);
+    let group_total = data.groups.len();
     let parents: Vec<String> = data
         .groups
         .iter()
@@ -1975,7 +2044,12 @@ pub async fn get_inventory_group(
     Ok(Json(InventoryGroupResponse {
         id: item.id,
         name: group.name,
-        children: group.children,
+        children_total: group.children.len(),
+        children: child_page.children,
+        children_matching: child_page.matching,
+        children_page: child_page.page,
+        children_page_size: child_page.page_size,
+        group_total,
         parents,
         effective_vars: inventory::effective_group_vars(&data, &name),
         vars: group.vars,

@@ -189,6 +189,64 @@ test("a project source draft carries the project and inventory file", async () =
   });
 });
 
+test("the group list state keeps search and page in the hash", async () => {
+  const { inventoryGroupState, inventoryGroupUrl, inventoryHostHash } = await load();
+  globalThis.location.hash = "#/inventories/inv-1?tab=groups&gq=web&gpage=3&gsize=25";
+  assert.deepEqual(inventoryGroupState(), { groupPage: 3, groupSearch: "web", groupSize: 25 });
+  assert.equal(
+    inventoryGroupUrl("inv-1", { groupPage: 3, groupSearch: "a&b", groupSize: 25 }),
+    "/api/v1/inventories/inv-1/groups?page=3&page_size=25&search=a%26b"
+  );
+  assert.equal(
+    inventoryHostHash("inv-1", { page: 1, search: "", group: "", size: 50, sort: "name", tab: "groups", groupPage: 3, groupSearch: "web", groupSize: 25 }),
+    "#/inventories/inv-1?gq=web&gpage=3&gsize=25&tab=groups"
+  );
+  globalThis.location.hash = "#/inventories/inv-1";
+  assert.deepEqual(inventoryGroupState(), { groupPage: 1, groupSearch: "", groupSize: 50 });
+});
+
+test("the group page keeps child paging in the URL and the child table lists names", async () => {
+  const { inventoryGroupDetailState, inventoryGroupDetailHash, inventoryGroupDetailUrl, inventoryGroupChildTable } = await load();
+  globalThis.location.hash = "#/inventories/inv-1/groups/big?page=2&child_page=3&child_q=web";
+  assert.deepEqual(inventoryGroupDetailState(), { page: 2, childPage: 3, childSearch: "web" });
+  assert.equal(
+    inventoryGroupDetailHash("inv-1", "big", { page: 2, childPage: 3, childSearch: "web" }),
+    "#/inventories/inv-1/groups/big?page=2&child_page=3&child_q=web"
+  );
+  assert.equal(
+    inventoryGroupDetailUrl("inv-1", "big", { page: 1, childPage: 2, childSearch: "a&b" }),
+    "/api/v1/inventories/inv-1/groups/big?page=1&page_size=50&children_page=2&children_page_size=50&children_search=a%26b"
+  );
+  const table = inventoryGroupChildTable(["web-1", "web-2"], "inv-1");
+  assert.match(table, /href="#\/inventories\/inv-1\/groups\/web-1"/);
+  assert.match(table, /href="#\/inventories\/inv-1\/groups\/web-2"/);
+  assert.equal(inventoryGroupChildTable([], "inv-1"), "");
+  globalThis.location.hash = "#/inventories/inv-1";
+});
+
+test("a group with 65 children keeps two chips and a plus control", async () => {
+  const i18n = await import(pathToFileURL(join(__dirname, "..", "js", "core", "i18n.js")).href);
+  const de = readCatalog(join(__dirname, "..", "i18n", "inventories"), "de");
+  i18n.setCatalog("de", de);
+  const { inventoryGroupTable } = await load();
+  const children = Array.from({ length: 65 }, (_, index) => `child_${String(index).padStart(2, "0")}`);
+  const html = inventoryGroupTable([{ name: "big", host_count: 12, children }], "inv-1");
+  const row = /<tbody>(.*)<\/tbody>/.exec(html)[1];
+  assert.equal((row.match(/class="host-group-chip(?:\s|")/g) || []).length, 3);
+  assert.match(row, />\+63<\/button>/);
+  const aria = /aria-label="([^"]+)"/.exec(row)[1];
+  assert.ok(aria.startsWith("+63:"), `the accessible name does not start with the visible +63: ${aria}`);
+  assert.match(row, /href="#\/inventories\/inv-1\/groups\/child_00"/);
+  assert.match(row, /href="#\/inventories\/inv-1\/groups\/child_01"/);
+  assert.doesNotMatch(row, />child_02</);
+  assert.match(row, /class="group-children-cell"/);
+  const short = inventoryGroupTable([{ name: "app", host_count: 1, children: ["web"] }], "inv-1");
+  assert.match(short, /href="#\/inventories\/inv-1\/groups\/web"/);
+  assert.doesNotMatch(short, /host-group-more/);
+  const empty = inventoryGroupTable([{ name: "web", host_count: 1, children: [] }], "inv-1");
+  assert.match(empty, new RegExp(de.no_child_groups));
+});
+
 function constructedCard(values = {}) {
   return {
     querySelector(selector) {
