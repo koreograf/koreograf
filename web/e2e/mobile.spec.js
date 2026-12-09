@@ -517,6 +517,36 @@ test("shows an inventory host list with a compact sort control", async ({ page }
   await noHorizontalScroll(page);
 });
 
+test("aligns the inventory host filters and labels the search", async ({ page }) => {
+  await signIn(page);
+  await goTo(page, "Inventories");
+  await page.getByRole("link", { name: "local", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "local" })).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const search = page.locator("#host-search");
+  const label = page.locator("label.field").filter({ has: search });
+  await expect(label.locator("span")).toHaveText("Search hosts");
+  await expect(label.locator("span")).toBeVisible();
+  const bottom = async (selector) => {
+    const box = await page.locator(selector).boundingBox();
+    return box.y + box.height;
+  };
+  const searchBottom = await bottom("#host-search");
+  for (const selector of ["#host-group", "#host-size"]) {
+    const edge = await bottom(selector);
+    expect(Math.abs(edge - searchBottom), `${selector} shares the search bottom edge`).toBeLessThanOrEqual(1);
+  }
+  await page.setViewportSize({ width: 320, height: 640 });
+  const bar = page.locator("#host-view .filter-bar");
+  const barBox = await bar.boundingBox();
+  for (const selector of ["#host-search", "#host-group", "#host-size", "#host-sort"]) {
+    const box = await page.locator(selector).boundingBox();
+    expect(box.x, `${selector} starts inside the filter bar`).toBeGreaterThanOrEqual(barBox.x - 1);
+    expect(box.x + box.width, `${selector} ends inside the filter bar`).toBeLessThanOrEqual(barBox.x + barBox.width + 1);
+  }
+  await noHorizontalScroll(page);
+});
+
 test("opens the template edit overlay fullscreen with scrollable tabs", async ({ page }) => {
   await signIn(page);
   await goTo(page, "Templates");
