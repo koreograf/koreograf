@@ -2107,6 +2107,8 @@ test("a host with many groups keeps two chips and a searchable group list", asyn
 
 test("the group lists keep their layout at both widths and languages", async ({ page }) => {
   test.setTimeout(120000);
+  const pageErrors = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
   await page.setViewportSize({ width: 1280, height: 900 });
   await signInEnglish(page);
   const headers = await teamHeaders(page);
@@ -2177,4 +2179,5 @@ test("the group lists keep their layout at both widths and languages", async ({ 
       }
     }
   }
+  expect(pageErrors).toEqual([]);
 });
