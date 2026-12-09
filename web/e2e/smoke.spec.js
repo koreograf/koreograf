@@ -1993,3 +1993,70 @@ test("a weekly schedule needs a weekday and a positive end count", async ({ page
   await expect(dialog).toHaveCount(0);
   await expect(page.locator(".schedule-table tbody")).toContainText("Weekday guard");
 });
+
+test("a host with many groups keeps two chips and a searchable group list", async ({ page }) => {
+  test.setTimeout(60000);
+  await signInEnglish(page);
+  const headers = await teamHeaders(page);
+  const groups = [
+    ...Array.from({ length: 26 }, (_, index) => `site_${String(index).padStart(2, "0")}`),
+    ...Array.from({ length: 26 }, (_, index) => `env_${String(index).padStart(2, "0")}`),
+    ...Array.from({ length: 26 }, (_, index) => `role_${String(index).padStart(2, "0")}`),
+  ];
+  const body = groups.map((group) => `[${group}]\nbig-host ansible_host=10.20.0.1\n`).join("");
+  const created = await post(page.request, "/api/v1/inventories", {
+    headers,
+    data: { name: `Many groups ${Date.now().toString(36)}`, body },
+  });
+  expect(created.status()).toBe(201);
+  const inventory = await created.json();
+
+  await page.goto(`/#/inventories/${inventory.id}`);
+  await expect(page.getByRole("heading", { level: 1, name: inventory.name })).toBeVisible();
+  const row = page.getByRole("row", { name: /big-host/ });
+  await expect(row).toBeVisible();
+  await expect(row.locator("a.host-group-chip")).toHaveCount(2);
+  const more = row.locator(".host-group-more");
+  await expect(more).toHaveText("+76");
+  const address = row.locator('td[data-label="Address"]');
+  await expect(address).toHaveText("10.20.0.1");
+  expect(await address.evaluate((cell) => getComputedStyle(cell).whiteSpace)).toBe("nowrap");
+  for (const control of [row.locator("a.host-group-chip").first(), more]) {
+    const box = await control.boundingBox();
+    expect(box.width).toBeGreaterThanOrEqual(24);
+    expect(box.height).toBeGreaterThanOrEqual(24);
+  }
+
+  await more.click();
+  const dialog = page.locator("#host-groups-dialog");
+  await expect(dialog.getByRole("heading", { name: "Groups of big-host", exact: true })).toBeVisible();
+  await dialog.locator("#host-groups-search").fill("site_00");
+  await expect(dialog.locator("[data-host-group-item]:visible")).toHaveCount(1);
+  await expect(dialog.getByRole("link", { name: "site_00", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(more).toBeFocused();
+
+  await more.click();
+  await expect(dialog).toBeVisible();
+  await dialog.locator("#host-groups-search").fill("site_00");
+  await dialog.getByRole("link", { name: "site_00", exact: true }).click();
+  await expect(page).toHaveURL(new RegExp(`/inventories/${inventory.id}/groups/site_00$`));
+  const groupRow = page.getByRole("row", { name: /big-host/ });
+  await expect(groupRow.locator("a.host-group-chip")).toHaveCount(2);
+  await expect(groupRow.locator(".host-group-more")).toHaveText("+76");
+
+  await page.goto(`/#/inventories/${inventory.id}/hosts/big-host`);
+  await expect(page.getByRole("heading", { level: 1, name: "big-host" })).toBeVisible();
+  const detail = page.locator("[data-host-group-detail]");
+  await expect(detail).toBeVisible();
+  await expect(detail.locator(".host-group-section h3")).toHaveCount(3);
+  const filter = detail.locator("#host-group-filter");
+  await expect(filter).toBeVisible();
+  await filter.fill("env_07");
+  await expect(detail.locator("[data-host-group-chip]:visible")).toHaveCount(1);
+  await expect(detail.getByRole("link", { name: "env_07", exact: true })).toBeVisible();
+  await expect(detail.locator("[data-host-group-section]:visible")).toHaveCount(1);
+  await filter.fill("");
+  await expect(detail.locator("[data-host-group-chip]:visible")).toHaveCount(78);
+});

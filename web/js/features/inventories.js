@@ -1,6 +1,6 @@
 import * as appState from "../core/state.js";
 import { api } from "../core/api.js";
-import { confirmDialog } from "../core/dialog.js";
+import { confirmDialog, openDialog } from "../core/dialog.js";
 import { can, go, handle, markSaved, needTeam, route, shell } from "../core/app.js";
 import { addLink, emptyState, esc, h, selectOptions, table } from "../core/dom.js";
 import { clearEditHash, editQuery, openEditDialog } from "../core/edit.js";
@@ -587,6 +587,115 @@ export function hostHistoryTable(entries) {
   return `<div class="table-wrap"><table class="table"><thead><tr><th>${h("time")}</th><th>${h("playbook")}</th><th>${h("role")}</th><th>${h("run_result")}</th><th>${h("job")}</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 
+const IMPLICIT_HOST_GROUPS = new Set(["all", "ungrouped"]);
+
+export function visibleHostGroups(groups) {
+  return (groups || []).filter((group) => group && !IMPLICIT_HOST_GROUPS.has(group));
+}
+
+function hostGroupPrefix(name) {
+  const underscore = name.indexOf("_");
+  return underscore > 0 ? name.slice(0, underscore + 1) : "";
+}
+
+export function hostGroupChip(group, id) {
+  const label = esc(group);
+  if (!id) return `<span class="host-group-chip" data-host-group-chip>${label}</span>`;
+  return `<a class="host-group-chip" data-host-group-chip href="#/inventories/${encodeURIComponent(id)}/groups/${encodeURIComponent(group)}" title="${label}">${label}</a>`;
+}
+
+export function hostGroupCell(groups, id, hostName = "") {
+  const names = visibleHostGroups(groups);
+  if (!names.length) return `<span class="small muted">${h("no_child_groups")}</span>`;
+  const chips = names.slice(0, 2).map((group) => hostGroupChip(group, id)).join("");
+  if (names.length <= 2) return `<div class="host-group-chips">${chips}</div>`;
+  const encoded = encodeURIComponent(JSON.stringify(names));
+  const more = names.length - 2;
+  return `<div class="host-group-chips">${chips}<button class="host-group-chip host-group-more" type="button" data-host-group-more data-host-id="${esc(id || "")}" data-host-name="${esc(hostName)}" data-host-groups="${esc(encoded)}" aria-haspopup="dialog" aria-label="${esc(t("show_all_host_groups", { more, count: names.length }))}">+${more}</button></div>`;
+}
+
+export function hostGroupSections(groups, id) {
+  const names = visibleHostGroups(groups);
+  if (!names.length) return `<p class="small muted">${h("no_child_groups")}</p>`;
+  const sections = new Map();
+  for (const name of names) {
+    const prefix = hostGroupPrefix(name);
+    if (!sections.has(prefix)) sections.set(prefix, []);
+    sections.get(prefix).push(name);
+  }
+  const ordered = [...sections.entries()].sort(([left], [right]) => left.localeCompare(right));
+  return `<div class="host-group-sections">${ordered.map(([prefix, items]) => `<section class="host-group-section" data-host-group-section>
+    <h3>${prefix ? esc(prefix) : h("other_groups")}</h3>
+    <div class="host-group-chips">${items.map((group) => hostGroupChip(group, id)).join("")}</div>
+  </section>`).join("")}</div>`;
+}
+
+export function hostGroupDetail(groups, id) {
+  const names = visibleHostGroups(groups);
+  const filter = names.length >= 8
+    ? `<label class="field host-group-filter"><span>${h("filter_groups")}</span><input class="search" id="host-group-filter" type="search" autocomplete="off"></label>`
+    : "";
+  return `<div class="host-group-detail" data-host-group-detail>${filter}${hostGroupSections(names, id)}<p class="small muted" id="host-group-empty" hidden>${h("no_groups_match")}</p></div>`;
+}
+
+function bindHostGroupFilter() {
+  const filter = document.querySelector("#host-group-filter");
+  const detail = document.querySelector("[data-host-group-detail]");
+  if (!filter || !detail) return;
+  const empty = detail.querySelector("#host-group-empty");
+  filter.addEventListener("input", () => {
+    const needle = filter.value.trim().toLowerCase();
+    let shown = 0;
+    detail.querySelectorAll("[data-host-group-chip]").forEach((chip) => {
+      const match = !needle || chip.textContent.toLowerCase().includes(needle);
+      chip.hidden = !match;
+      if (match) shown += 1;
+    });
+    detail.querySelectorAll("[data-host-group-section]").forEach((section) => {
+      section.hidden = !section.querySelector("[data-host-group-chip]:not([hidden])");
+    });
+    empty.hidden = shown > 0;
+  });
+}
+
+function openHostGroupList(button) {
+  const id = button.dataset.hostId || "";
+  const name = button.dataset.hostName || "";
+  let groups = [];
+  try {
+    groups = JSON.parse(decodeURIComponent(button.dataset.hostGroups || ""));
+  } catch {
+    groups = [];
+  }
+  const items = groups.map((group) => `<li data-host-group-item><a href="#/inventories/${encodeURIComponent(id)}/groups/${encodeURIComponent(group)}">${esc(group)}</a></li>`).join("");
+  const dialog = openDialog({
+    id: "host-groups-dialog",
+    title: t("host_groups_title", { name }),
+    actions: false,
+    body: `<label class="field"><span>${h("search_groups")}</span><input class="search" id="host-groups-search" type="search" autocomplete="off"></label>
+      <ul class="host-group-list" id="host-group-list">${items}</ul>
+      <p class="small muted" id="host-groups-empty" hidden>${h("no_groups_match")}</p>`,
+  });
+  const search = dialog.form.querySelector("#host-groups-search");
+  const empty = dialog.form.querySelector("#host-groups-empty");
+  dialog.form.addEventListener("input", () => {
+    dialog.clean();
+    const needle = search.value.trim().toLowerCase();
+    let shown = 0;
+    dialog.form.querySelectorAll("[data-host-group-item]").forEach((item) => {
+      const match = !needle || item.textContent.toLowerCase().includes(needle);
+      item.hidden = !match;
+      if (match) shown += 1;
+    });
+    empty.hidden = shown > 0;
+  });
+}
+
+document.addEventListener("click", (event) => {
+  const button = event.target instanceof Element ? event.target.closest("[data-host-group-more]") : null;
+  if (button) openHostGroupList(button);
+});
+
 export function inventoryHostTable(hosts, state, id) {
   const head = (label, field) => {
     const active = state.sort === field || state.sort === `-${field}`;
@@ -599,7 +708,7 @@ export function inventoryHostTable(hosts, state, id) {
     const link = id
       ? `<a class="mono host-name" href="#/inventories/${encodeURIComponent(id)}/hosts/${encodeURIComponent(host.name)}">${esc(host.name)}</a>`
       : `<span class="mono host-name">${esc(host.name)}</span>`;
-    return `<tr><td data-label="${esc(t("name"))}">${link}</td><td class="mono" data-label="${esc(t("address"))}">${esc((host.vars || {}).ansible_host || "")}</td><td data-label="${esc(t("groups"))}">${esc((host.groups || []).join(", "))}</td></tr>`;
+    return `<tr><td data-label="${esc(t("name"))}">${link}</td><td class="mono host-address" data-label="${esc(t("address"))}">${esc((host.vars || {}).ansible_host || "")}</td><td class="host-groups-cell" data-label="${esc(t("groups"))}">${hostGroupCell(host.groups, id, host.name)}</td></tr>`;
   });
   return `<div class="table-wrap inventory-hosts-table"><table class="table"><thead><tr>${head("name", "name")}${head("address", "address")}${head("groups", "groups")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
 }
@@ -1154,7 +1263,6 @@ async function pageInventoryHost(id, name) {
     api("GET", `/api/v1/inventories/${encodeURIComponent(id)}/hosts/${encodeURIComponent(name)}/history?page=${historyPage}&page_size=${historySize}`),
   ]);
   const ansibleTemplates = (templates || []).filter((item) => item.tool === "ansible");
-  const groupLinks = (host.groups || []).map((group) => `<a href="#/inventories/${encodeURIComponent(id)}/groups/${encodeURIComponent(group)}">${esc(group)}</a>`).join(", ");
   const source = host.source || {};
   const netbox = host.netbox_url
     ? `<p><a href="${esc(host.netbox_url)}" target="_blank" rel="noopener">${h("open_in_netbox")}</a></p>`
@@ -1169,7 +1277,8 @@ async function pageInventoryHost(id, name) {
     <section class="card">
       <h2>${h("host")}</h2>
       <p><strong>${esc(host.name)}</strong></p>
-      <p>${h("groups")}: ${groupLinks || `<span class="small muted">${h("no_child_groups")}</span>`}</p>
+      <h3 class="host-groups-title">${h("groups")}</h3>
+      ${hostGroupDetail(host.groups, id)}
       <p>${h("source")}: ${esc(source.name || "")} <span class="small muted">${esc(sourceKindLabel(source.kind || ""))}</span></p>
       ${netbox}
     </section>
@@ -1185,6 +1294,7 @@ async function pageInventoryHost(id, name) {
     </section>
     ${launch}`);
   bindVariablesViews();
+  bindHostGroupFilter();
   document.querySelectorAll("[data-history-page]").forEach((button) => {
     button.addEventListener("click", () => {
       if (button.disabled) return;
