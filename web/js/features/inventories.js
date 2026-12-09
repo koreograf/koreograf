@@ -777,8 +777,8 @@ async function pageInventory(id) {
         <button class="btn pill${view.tab === "groups" ? " primary" : ""}" type="button" data-inventory-tab="groups">${h("groups")}</button>
       </div>
       <div id="host-view"${view.tab === "groups" ? " hidden" : ""}>
-        <div class="row">
-          <input class="search" id="host-search" type="search" value="${esc(view.search)}" placeholder="${h("search_hosts")}" aria-label="${h("search_hosts")}" autocomplete="off">
+        <div class="filter-bar">
+          <label class="field"><span>${h("search_hosts")}</span><input class="search" id="host-search" type="search" value="${esc(view.search)}" placeholder="${h("search_hosts")}" aria-label="${h("search_hosts")}" autocomplete="off"></label>
           <label class="field"><span>${h("group")}</span><select id="host-group" aria-label="${h("group")}">${groupOptions}</select></label>
           <label class="field"><span>${h("page_size")}</span><select id="host-size" aria-label="${h("page_size")}">${[25, 50, 100].map((size) => `<option value="${size}"${size === view.size ? " selected" : ""}>${size}</option>`).join("")}</select></label>
           <label class="field host-sort-field"><span>${h("sort_by")}</span><select id="host-sort" aria-label="${h("sort_by")}">${sortOptions}</select></label>
