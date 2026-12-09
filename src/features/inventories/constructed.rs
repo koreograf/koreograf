@@ -536,15 +536,11 @@ fn apply_keyed_groups(data: &mut InventoryData, config: &ConstructedConfig) -> A
     let mut members: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut parents: BTreeMap<String, String> = BTreeMap::new();
     for rule in &config.keyed_groups {
-        let skipped = data.hosts.iter().any(|host| {
-            let masked: BTreeSet<String> = host.masked.iter().cloned().collect();
-            let unsafe_names = unsafe_names(data, host);
-            expression_reads_masked(&rule.key, &masked)
-                || expression_variables(&rule.key)
-                    .iter()
-                    .any(|name| unsafe_names.contains(name))
+        let masked = data.hosts.iter().any(|host| {
+            let names: BTreeSet<String> = host.masked.iter().cloned().collect();
+            expression_reads_masked(&rule.key, &names)
         });
-        if skipped {
+        if masked {
             continue;
         }
         for host in &data.hosts {
@@ -1835,7 +1831,7 @@ mod tests {
         );
     }
     #[test]
-    fn unsafe_arguments_keep_the_tag_and_skip_keyed_groups() {
+    fn unsafe_arguments_keep_the_tag_and_create_a_group() {
         let config = parse_config(
             "plugin: ansible.builtin.constructed\n\
              compose:\n  from_default: \"missing | default(cc)\"\n  from_method: \"role.startswith(cc)\"\n\
@@ -1853,7 +1849,7 @@ mod tests {
         assert!(web.unsafe_vars.contains("from_default"), "{web:?}");
         assert!(web.unsafe_vars.contains("from_method"), "{web:?}");
         assert!(
-            !web.groups.iter().any(|item| item.starts_with("unsafe_")),
+            web.groups.iter().any(|item| item == "unsafe_7_7"),
             "{web:?}"
         );
         let body = render_inventory_yaml(&result).unwrap();
