@@ -5,6 +5,7 @@ const assert = require("node:assert/strict");
 const { join } = require("node:path");
 const { pathToFileURL } = require("node:url");
 const test = require("node:test");
+const { readCatalog } = require("./catalog.js");
 
 const load = () => import(pathToFileURL(join(__dirname, "..", "js", "features", "inventories.js")).href);
 
@@ -227,4 +228,51 @@ test("a constructed inventory never shows the sync action", async () => {
     }),
     false,
   );
+});
+
+test("a host with 78 groups keeps two chips and a plus control", async () => {
+  const i18n = await import(pathToFileURL(join(__dirname, "..", "js", "core", "i18n.js")).href);
+  i18n.setCatalog("de", readCatalog(join(__dirname, "..", "i18n", "inventories"), "de"));
+  const { inventoryHostTable } = await load();
+  const groups = ["all", "ungrouped", ...Array.from({ length: 78 }, (_, index) => `group_${String(index).padStart(2, "0")}`)];
+  const html = inventoryHostTable([{ name: "big-host", vars: { ansible_host: "10.20.0.1" }, groups }], { sort: "name" }, "inv-1");
+  const row = /<tbody>(.*)<\/tbody>/.exec(html)[1];
+  assert.equal((row.match(/class="host-group-chip(?:\s|")/g) || []).length, 3, "the row does not show two chips and the more control");
+  assert.match(row, />\+76<\/button>/);
+  const aria = /aria-label="([^"]+)"/.exec(row)[1];
+  assert.ok(aria.startsWith("+76:"), `the accessible name does not start with the visible +76: ${aria}`);
+  assert.match(row, /href="#\/inventories\/inv-1\/groups\/group_00"/);
+  assert.match(row, /href="#\/inventories\/inv-1\/groups\/group_01"/);
+  assert.doesNotMatch(row, />group_02</);
+  assert.doesNotMatch(row, />all</);
+  assert.doesNotMatch(row, />ungrouped</);
+  assert.match(row, /class="mono host-address"/);
+  assert.doesNotMatch(row, /<img/);
+});
+
+test("the host detail groups chips by prefix and adds a filter from eight groups", async () => {
+  const i18n = await import(pathToFileURL(join(__dirname, "..", "js", "core", "i18n.js")).href);
+  const de = readCatalog(join(__dirname, "..", "i18n", "inventories"), "de");
+  i18n.setCatalog("de", de);
+  const { hostGroupDetail } = await load();
+  const groups = ["all", "site_berlin", "site_paris", "env_prod", "env_test", "role_web", "role_db", "standalone", "service_api"];
+  const detail = hostGroupDetail(groups, "inv-1");
+  assert.match(detail, /<h3>site_<\/h3>/);
+  assert.match(detail, /<h3>env_<\/h3>/);
+  assert.match(detail, /<h3>role_<\/h3>/);
+  assert.match(detail, new RegExp(`<h3>${de.other_groups}</h3>`));
+  assert.match(detail, /id="host-group-filter"/);
+  assert.match(detail, /href="#\/inventories\/inv-1\/groups\/site_berlin"/);
+  assert.doesNotMatch(detail, />all</);
+  assert.doesNotMatch(detail, /site_berlin, /);
+  const few = hostGroupDetail(["site_berlin", "env_prod"], "inv-1");
+  assert.doesNotMatch(few, /id="host-group-filter"/);
+});
+
+test("group names render as escaped text in chips", async () => {
+  const { hostGroupChip, hostGroupDetail } = await load();
+  const name = `<img src=x onerror="alert(1)">`;
+  assert.doesNotMatch(hostGroupChip(name, "inv-1"), /<img/);
+  assert.match(hostGroupChip(name, "inv-1"), /&lt;img/);
+  assert.doesNotMatch(hostGroupDetail([name, `${name}_two`], "inv-1"), /<img/);
 });
