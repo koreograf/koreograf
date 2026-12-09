@@ -86,7 +86,7 @@
   "search_inventories": "Search inventories",
   "secret_looking_variables_are_masked": "Variables whose names look secret are always masked.",
   "several": "Several",
-  "show_all_host_groups": "Show all {count} groups",
+  "show_all_host_groups": "+{more}: show all {count} groups",
   "show_raw_data": "Show raw data",
   "site": "Site",
   "site_groups": "Site groups",

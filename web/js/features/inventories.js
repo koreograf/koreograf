@@ -611,7 +611,7 @@ export function hostGroupCell(groups, id, hostName = "") {
   if (names.length <= 2) return `<div class="host-group-chips">${chips}</div>`;
   const encoded = encodeURIComponent(JSON.stringify(names));
   const more = names.length - 2;
-  return `<div class="host-group-chips">${chips}<button class="host-group-chip host-group-more" type="button" data-host-group-more data-host-id="${esc(id || "")}" data-host-name="${esc(hostName)}" data-host-groups="${esc(encoded)}" aria-haspopup="dialog" aria-label="${esc(t("show_all_host_groups", { count: names.length }))}">+${more}</button></div>`;
+  return `<div class="host-group-chips">${chips}<button class="host-group-chip host-group-more" type="button" data-host-group-more data-host-id="${esc(id || "")}" data-host-name="${esc(hostName)}" data-host-groups="${esc(encoded)}" aria-haspopup="dialog" aria-label="${esc(t("show_all_host_groups", { more, count: names.length }))}">+${more}</button></div>`;
 }
 
 export function hostGroupSections(groups, id) {
