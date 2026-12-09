@@ -1114,8 +1114,13 @@ export function mountConstructedDraft(container, inventories, preset = {}) {
     }, 350);
   };
 
-  const formChanged = () => {
+  const markDirty = () => {
     card.dataset.dirty = "1";
+    card.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+
+  const formChanged = () => {
+    markDirty();
     rememberYaml();
     schedulePreview();
   };
@@ -1257,6 +1262,7 @@ export function mountConstructedDraft(container, inventories, preset = {}) {
     ui.inputs.splice(to, 0, item);
     renderInputs(item);
     inputNote.textContent = t("constructed_order_changed", { name: inputName(item), n: to + 1 });
+    markDirty();
     scheduleSuggestions();
     schedulePreview();
   };
@@ -1284,6 +1290,7 @@ export function mountConstructedDraft(container, inventories, preset = {}) {
     search.value = "";
     inputNote.textContent = "";
     renderInputs(item.id);
+    markDirty();
     scheduleSuggestions();
     schedulePreview();
   };
@@ -1333,6 +1340,7 @@ export function mountConstructedDraft(container, inventories, preset = {}) {
     if (target.matches("[data-constructed-limit-manual]")) {
       state.limit = constructedLimitTokens(target.value);
       paintLimitChips();
+      rememberYaml();
       schedulePreview();
       return;
     }
@@ -1400,6 +1408,7 @@ export function mountConstructedDraft(container, inventories, preset = {}) {
       const index = ui.inputs.indexOf(chip?.dataset.constructedInput);
       if (index >= 0) ui.inputs.splice(index, 1);
       renderInputs();
+      markDirty();
       scheduleSuggestions();
       schedulePreview();
       return;

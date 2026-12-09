@@ -323,7 +323,7 @@ fn preview_warnings(
 ) -> Vec<PreviewWarning> {
     let mut warnings = BTreeSet::new();
     warnings.extend(preview_empty_group_warnings(after, config));
-    warnings.extend(preview_limit_warnings(after, config));
+    warnings.extend(preview_limit_warnings(before, after, config));
     let known = preview_known_variables(before, config);
     warnings.extend(preview_unknown_variable_warnings(&known, config));
     warnings.into_iter().collect()
@@ -352,10 +352,12 @@ fn preview_empty_group_warnings(
 }
 
 fn preview_limit_warnings(
+    before: &InventoryData,
     after: &InventoryData,
     config: &ConstructedConfig,
 ) -> Vec<PreviewWarning> {
-    let parents = group_parents(after);
+    let before_parents = group_parents(before);
+    let after_parents = group_parents(after);
     let mut warnings = Vec::new();
     for token in config.limit.split([',', ':']) {
         let token = token.trim();
@@ -369,10 +371,8 @@ fn preview_limit_warnings(
         if pattern.is_empty() || pattern == "all" {
             continue;
         }
-        let found = after
-            .hosts
-            .iter()
-            .any(|host| pattern_matches(pattern, &host.name, &host.groups, &parents));
+        let found = limit_token_matches(before, &before_parents, pattern)
+            || limit_token_matches(after, &after_parents, pattern);
         if !found {
             warnings.push(PreviewWarning {
                 key: "constructed_preview_limit_matches_nothing",
@@ -382,6 +382,16 @@ fn preview_limit_warnings(
         }
     }
     warnings
+}
+
+fn limit_token_matches(
+    data: &InventoryData,
+    parents: &BTreeMap<String, Vec<String>>,
+    pattern: &str,
+) -> bool {
+    data.hosts
+        .iter()
+        .any(|host| pattern_matches(pattern, &host.name, &host.groups, parents))
 }
 
 fn preview_known_variables(before: &InventoryData, config: &ConstructedConfig) -> BTreeSet<String> {
@@ -400,7 +410,6 @@ fn preview_known_variables(before: &InventoryData, config: &ConstructedConfig) -
         "inventory_hostname",
         "inventory_hostname_short",
         "group_names",
-        "groups",
     ] {
         known.insert(name.to_string());
     }
@@ -496,6 +505,7 @@ fn limit_matches(
         let hit = pattern_matches(pattern, host, groups, parents);
         match kind {
             '!' if hit => included = false,
+            '!' => {}
             '&' if !hit => included = false,
             '&' => {}
             _ => {
@@ -1480,6 +1490,12 @@ fn evaluate_tokens(rpn: &[Token], vars: &BTreeMap<String, String>) -> Result<Exp
             Token::Value(value) => stack.push(value.clone()),
             Token::List(items) => stack.push(ExprValue::List(items.clone())),
             Token::Var(name) => stack.push(match vars.get(name) {
+                Some(value) if name == "group_names" => ExprValue::List(
+                    value
+                        .split_whitespace()
+                        .map(|item| ExprValue::Text(item.to_string()))
+                        .collect(),
+                ),
                 Some(value) => ExprValue::Text(value.clone()),
                 None => ExprValue::Null,
             }),
@@ -1881,6 +1897,69 @@ mod tests {
         let result = apply(input, &config).unwrap();
         assert_eq!(result.hosts.len(), 1);
         assert_eq!(result.hosts.first().unwrap().name, "web-2");
+    }
+
+    #[test]
+    fn an_exclude_only_limit_keeps_the_hosts_it_does_not_match() {
+        let parents = group_parents(&InventoryData::default());
+        assert!(limit_matches("!db", "web-1", &["web".into()], &parents));
+        assert!(limit_matches("all:!db", "web-1", &["web".into()], &parents));
+        assert!(!limit_matches(
+            "all:!web",
+            "web-1",
+            &["web".into()],
+            &parents
+        ));
+    }
+
+    #[test]
+    fn group_names_use_exact_membership() {
+        let config = parse_config(
+            "plugin: ansible.builtin.constructed\n\
+             groups:\n  prod_members: '\"prod\" in group_names'\n",
+        )
+        .unwrap();
+        let mut first = host("prod-1", &[]);
+        first.groups = vec!["prod".into()];
+        let mut second = host("prod-2", &[]);
+        second.groups = vec!["production".into()];
+        let result = apply(
+            InventoryData {
+                hosts: vec![first, second],
+                groups: Vec::new(),
+            },
+            &config,
+        )
+        .unwrap();
+        let first = result.hosts.first().expect("first host");
+        let second = result.hosts.get(1).expect("second host");
+        assert!(first.groups.iter().any(|item| item == "prod_members"));
+        assert!(!second.groups.iter().any(|item| item == "prod_members"));
+    }
+
+    #[test]
+    fn a_preview_checks_exclude_tokens_before_filtering() {
+        let config = parse_config("plugin: ansible.builtin.constructed\nlimit: all:!db\n").unwrap();
+        let mut web = host("web-1", &[]);
+        web.groups = vec!["web".into()];
+        let mut db = host("db-1", &[]);
+        db.groups = vec!["db".into()];
+        let (result, warnings) = preview(
+            InventoryData {
+                hosts: vec![web, db],
+                groups: Vec::new(),
+            },
+            &config,
+        )
+        .unwrap();
+        assert_eq!(result.hosts.len(), 1);
+        assert_eq!(
+            result.hosts.first().map(|host| host.name.as_str()),
+            Some("web-1")
+        );
+        assert!(!warnings
+            .iter()
+            .any(|warning| warning.key == "constructed_preview_limit_matches_nothing"));
     }
 
     #[test]

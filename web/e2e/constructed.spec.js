@@ -93,6 +93,12 @@ test("a constructed inventory is created with the form and the keyboard order", 
   await page.keyboard.press("Alt+ArrowRight");
   await expect(chips.first()).toContainText(second.name);
 
+  await page.keyboard.press("Escape");
+  const discard = page.locator("#confirm-dialog");
+  await expect(discard.getByText("Nicht gespeicherte Änderungen verwerfen?")).toBeVisible();
+  await discard.getByRole("button", { name: "Weiter bearbeiten" }).click();
+  await expect(card).toBeVisible();
+
   await card.getByLabel(copy.de.limitSearch).fill("web");
   await card.locator("[data-constructed-limit-add]").click();
   await card.locator("[data-constructed-group-add]").click();
@@ -103,6 +109,8 @@ test("a constructed inventory is created with the form and the keyboard order", 
   const preview = card.locator("[data-constructed-preview]");
   await expect(preview).toContainText("2 Hosts");
   await expect(preview).toContainText("web_only");
+  await card.locator("[data-constructed-limit-manual]").fill("web-2");
+  await expect(preview).toContainText("1 Hosts");
   await dialog.getByRole("button", { name: copy.de.create, exact: true }).click();
   await expect(page.getByRole("heading", { level: 1, name: `Formular ${tag}` })).toBeVisible();
 
@@ -114,6 +122,7 @@ test("a constructed inventory is created with the form and the keyboard order", 
   expect(detail.input_ids).toEqual([second.id, first.id]);
   expect(detail.body).toContain("web_only");
   expect(detail.body).toContain("inventory_hostname in");
+  expect(detail.body).toContain("limit: web-2");
 });
 
 test("the constructed form fits 1280 and 390 px in German and English", async ({ page }) => {
