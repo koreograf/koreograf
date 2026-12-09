@@ -277,5 +277,6 @@ Something stays a page when it needs its own address, a deep link to a record, a
 - [ ] The page was checked at 1280 px and 390 px, in German and English.
 - [ ] The page was checked in the light and the dark theme.
 - [ ] The overlay or page follows the address, discard, error, and focus rules above.
-- [ ] The pull request carries screenshots for a visible change.
 - [ ] The guide and this checklist were read before the change.
+
+Do not add screenshots to pull requests.
