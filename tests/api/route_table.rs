@@ -79,6 +79,10 @@ pub fn netbox_body() -> Value {
     json!({"name": "prop-netbox"})
 }
 
+pub fn constructed_preview_body() -> Value {
+    json!({"input_ids": [], "body": ""})
+}
+
 pub fn source_body() -> Value {
     json!({"kind": "static"})
 }
@@ -266,6 +270,11 @@ pub const ROUTES: &[Route] = &[
         method: "POST",
         path: "/inventories/netbox/preview",
         shape: Shape::Strict(empty),
+    },
+    Route {
+        method: "POST",
+        path: "/inventories/constructed/preview",
+        shape: Shape::Strict(constructed_preview_body),
     },
     Route {
         method: "POST",

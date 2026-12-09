@@ -119,6 +119,21 @@ pub fn inventory_data(c: &dyn Backend, item: &Inventory) -> AppResult<InventoryD
 fn constructed_data(c: &dyn Backend, item: &Inventory) -> AppResult<InventoryData> {
     let config = parse_config(&item.body)?;
     let input_ids = c.constructed_inputs(&item.id)?;
+    if input_ids.iter().any(|id| id == &item.id) {
+        return Err(ApiError::bad_vars(
+            "constructed_inventory_input_is_the_inventory_itself",
+            [("field", "input_ids".to_string())],
+        ));
+    }
+    let data = constructed_input_data(c, &item.team_id, &input_ids)?;
+    apply(data, &config)
+}
+
+pub fn constructed_input_data(
+    c: &dyn Backend,
+    team_id: &str,
+    input_ids: &[String],
+) -> AppResult<InventoryData> {
     if input_ids.is_empty() {
         return Err(ApiError::bad_vars(
             "constructed_inventory_needs_an_input",
@@ -126,20 +141,14 @@ fn constructed_data(c: &dyn Backend, item: &Inventory) -> AppResult<InventoryDat
         ));
     }
     let mut data = InventoryData::default();
-    for input_id in &input_ids {
-        if input_id == &item.id {
-            return Err(ApiError::bad_vars(
-                "constructed_inventory_input_is_the_inventory_itself",
-                [("field", "input_ids".to_string())],
-            ));
-        }
+    for input_id in input_ids {
         let input = c.inventory(input_id)?.ok_or_else(|| {
             ApiError::bad_vars(
                 "constructed_inventory_input_is_missing",
                 [("id", input_id.clone()), ("field", "input_ids".to_string())],
             )
         })?;
-        if input.team_id != item.team_id {
+        if input.team_id != team_id {
             return Err(ApiError::bad_vars(
                 "constructed_inventory_input_is_missing",
                 [("id", input_id.clone()), ("field", "input_ids".to_string())],
@@ -153,7 +162,7 @@ fn constructed_data(c: &dyn Backend, item: &Inventory) -> AppResult<InventoryDat
         }
         merge_data(&mut data, inventory_data(c, &input)?);
     }
-    apply(data, &config)
+    Ok(data)
 }
 
 /// Merge inventory texts and apply the adjacent `group_vars` and `host_vars`

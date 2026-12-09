@@ -412,7 +412,8 @@ function readSourceUpdate(card) {
   return draft;
 }
 
-const CONSTRUCTED_YAML = `plugin: ansible.builtin.constructed
+const CONSTRUCTED_PLUGIN = "ansible.builtin.constructed";
+const CONSTRUCTED_YAML = `plugin: ${CONSTRUCTED_PLUGIN}
 strict: false
 source_vars: {}
 limit: ""
@@ -420,35 +421,1137 @@ compose: {}
 groups: {}
 keyed_groups: []
 `;
+const CONSTRUCTED_LIMIT_KINDS = ["include", "exclude", "intersect"];
+const CONSTRUCTED_LIMIT_LABELS = {
+  include: "constructed_include",
+  exclude: "constructed_exclude",
+  intersect: "constructed_intersect",
+};
+const CONSTRUCTED_PREVIEW_LIMIT = 200;
+
+let constructedSerial = 0;
 
 function constructedInputs(inventories, currentId) {
   return inventories.filter((item) => item.source_kind !== "constructed" && item.id !== currentId);
 }
 
+function constructedEmptyState() {
+  return { limit: [], groups: [], compose: [], keyedGroups: [] };
+}
+
+function constructedPlainObject(value) {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function constructedScalar(value) {
+  if (value === null || value === undefined) return "";
+  if (typeof value === "string") return value;
+  if (typeof value === "number" || typeof value === "boolean") return String(value);
+  return null;
+}
+
+function yamlStripComment(line) {
+  let quote = "";
+  for (let index = 0; index < line.length; index += 1) {
+    const ch = line[index];
+    if (quote) {
+      if (quote === '"' && ch === "\\") {
+        index += 1;
+        continue;
+      }
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "#" && (index === 0 || /\s/.test(line[index - 1]))) return line.slice(0, index);
+  }
+  return line;
+}
+
+function yamlSplitKey(text) {
+  let quote = "";
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index];
+    if (quote) {
+      if (quote === '"' && ch === "\\") {
+        index += 1;
+        continue;
+      }
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === ":" && (index + 1 === text.length || /\s/.test(text[index + 1]))) {
+      return [text.slice(0, index), text.slice(index + 1)];
+    }
+  }
+  return null;
+}
+
+function yamlScalarValue(text) {
+  const value = text.trim();
+  if (!value) return "";
+  if (value === "{}") return {};
+  if (value === "[]") return [];
+  if (value === "null" || value === "~") return null;
+  if (value === "true") return true;
+  if (value === "false") return false;
+  if (value.startsWith('"')) {
+    if (!value.endsWith('"')) throw new Error("yaml");
+    return JSON.parse(value);
+  }
+  if (value.startsWith("'")) {
+    if (value.length < 2 || !value.endsWith("'")) throw new Error("yaml");
+    return value.slice(1, -1).replace(/''/g, "'");
+  }
+  if (/^[|>&*!?[\]{]/.test(value)) throw new Error("yaml");
+  return value;
+}
+
+function yamlParseNode(rows, index, indent) {
+  const row = rows[index];
+  if (row.text === "-" || row.text.startsWith("- ")) return yamlParseSequence(rows, index, indent);
+  return yamlParseMapping(rows, index, indent);
+}
+
+function yamlParseMapping(rows, index, indent) {
+  const value = {};
+  while (index < rows.length) {
+    const row = rows[index];
+    if (row.indent < indent) break;
+    if (row.indent > indent) throw new Error("yaml");
+    if (row.text === "-" || row.text.startsWith("- ")) break;
+    const pair = yamlSplitKey(row.text);
+    if (!pair) throw new Error("yaml");
+    const key = String(yamlScalarValue(pair[0]));
+    if (Object.prototype.hasOwnProperty.call(value, key)) throw new Error("yaml");
+    index += 1;
+    const rest = pair[1].trim();
+    if (rest) {
+      value[key] = yamlScalarValue(rest);
+    } else if (index < rows.length && rows[index].indent > indent) {
+      const child = yamlParseNode(rows, index, rows[index].indent);
+      value[key] = child.value;
+      index = child.next;
+    } else {
+      value[key] = null;
+    }
+  }
+  return { value, next: index };
+}
+
+function yamlParseSequence(rows, index, indent) {
+  const value = [];
+  while (index < rows.length) {
+    const row = rows[index];
+    if (row.indent < indent) break;
+    if (row.indent > indent) throw new Error("yaml");
+    if (row.text !== "-" && !row.text.startsWith("- ")) break;
+    const rest = row.text === "-" ? "" : row.text.slice(2).trim();
+    index += 1;
+    if (!rest) {
+      if (index < rows.length && rows[index].indent > indent) {
+        const child = yamlParseNode(rows, index, rows[index].indent);
+        value.push(child.value);
+        index = child.next;
+      } else {
+        value.push(null);
+      }
+      continue;
+    }
+    const pair = yamlSplitKey(rest);
+    if (!pair) {
+      value.push(yamlScalarValue(rest));
+      if (index < rows.length && rows[index].indent > indent) throw new Error("yaml");
+      continue;
+    }
+    const item = {};
+    const key = String(yamlScalarValue(pair[0]));
+    const itemRest = pair[1].trim();
+    if (itemRest) {
+      item[key] = yamlScalarValue(itemRest);
+    } else if (index < rows.length && rows[index].indent > indent) {
+      const child = yamlParseNode(rows, index, rows[index].indent);
+      item[key] = child.value;
+      index = child.next;
+    } else {
+      item[key] = null;
+    }
+    if (index < rows.length && rows[index].indent > indent) {
+      const more = yamlParseMapping(rows, index, rows[index].indent);
+      for (const [name, entry] of Object.entries(more.value)) {
+        if (Object.prototype.hasOwnProperty.call(item, name)) throw new Error("yaml");
+        item[name] = entry;
+      }
+      index = more.next;
+    }
+    value.push(item);
+  }
+  return { value, next: index };
+}
+
+function yamlParseDocument(raw) {
+  const rows = [];
+  for (const original of String(raw ?? "").split(/\r?\n/)) {
+    if (original.includes("\t")) throw new Error("yaml");
+    const text = yamlStripComment(original);
+    if (!text.trim()) continue;
+    const trimmed = text.trim();
+    if (trimmed === "---" || trimmed === "...") throw new Error("yaml");
+    rows.push({ indent: text.length - text.trimStart().length, text: trimmed });
+  }
+  if (!rows.length) throw new Error("yaml");
+  const parsed = yamlParseNode(rows, 0, rows[0].indent);
+  if (parsed.next !== rows.length) throw new Error("yaml");
+  return parsed.value;
+}
+
+function constructedLimitTokens(text) {
+  return String(text ?? "")
+    .split(/[,:]/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .map((item) => {
+      if (item.startsWith("!")) return { kind: "exclude", value: item.slice(1).trim() };
+      if (item.startsWith("&")) return { kind: "intersect", value: item.slice(1).trim() };
+      return { kind: "include", value: item };
+    })
+    .filter((item) => item.value);
+}
+
+function constructedSplitExpression(text, separator) {
+  const parts = [];
+  let current = "";
+  let quote = "";
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index];
+    if (quote) {
+      current += ch;
+      if (quote === '"' && ch === "\\") {
+        current += text[index + 1] || "";
+        index += 1;
+        continue;
+      }
+      if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (text.startsWith(separator, index)) {
+      parts.push(current);
+      current = "";
+      index += separator.length - 1;
+      continue;
+    }
+    current += ch;
+  }
+  parts.push(current);
+  return parts;
+}
+
+function constructedGroupMembers(expression) {
+  const text = String(expression ?? "").trim();
+  if (!text) return { members: [], custom: "" };
+  const members = [];
+  for (const part of constructedSplitExpression(text, " or ")) {
+    const hostMatch = /^inventory_hostname in (\[.*\])$/.exec(part);
+    if (hostMatch) {
+      let names;
+      try {
+        names = JSON.parse(hostMatch[1]);
+      } catch {
+        return { members: [], custom: text };
+      }
+      if (!Array.isArray(names) || names.some((name) => typeof name !== "string")) {
+        return { members: [], custom: text };
+      }
+      for (const name of names) members.push({ type: "host", value: name });
+      continue;
+    }
+    const groupMatch = /^("(?:\\.|[^"\\])*"|'(?:''|[^'])*') in group_names$/.exec(part);
+    if (groupMatch) {
+      let name;
+      try {
+        name = groupMatch[1].startsWith('"')
+          ? JSON.parse(groupMatch[1])
+          : groupMatch[1].slice(1, -1).replace(/''/g, "'");
+      } catch {
+        return { members: [], custom: text };
+      }
+      members.push({ type: "group", value: name });
+      continue;
+    }
+    return { members: [], custom: text };
+  }
+  return { members, custom: "" };
+}
+
+export function constructedGroupExpression(members = []) {
+  const hosts = [];
+  const groups = [];
+  for (const member of members) {
+    const value = String(member.value ?? "").trim();
+    if (!value) continue;
+    if (member.type === "group") groups.push(value);
+    else hosts.push(value);
+  }
+  const parts = [];
+  if (hosts.length) parts.push(`inventory_hostname in ${JSON.stringify(hosts)}`);
+  for (const group of groups) parts.push(`${JSON.stringify(group)} in group_names`);
+  return parts.join(" or ");
+}
+
+function constructedYamlScalar(text) {
+  const value = String(text ?? "");
+  if (value === "") return '""';
+  if (/^[A-Za-z0-9_][A-Za-z0-9_.\/-]*$/.test(value)
+    && !/^(true|false|yes|no|on|off|null|none)$/i.test(value)
+    && !/^[+-]?(\d+(\.\d+)?|\.\d+)$/.test(value)) return value;
+  return JSON.stringify(value);
+}
+
+function constructedYamlMap(name, entries) {
+  if (!entries.length) return [`${name}: {}`];
+  return [`${name}:`, ...entries.map(([key, value]) => `  ${constructedYamlScalar(key)}: ${constructedYamlScalar(value)}`)];
+}
+
+export function constructedFormToYaml(state = {}) {
+  const limit = (state.limit || [])
+    .map((item) => {
+      const value = String(item.value ?? "").trim();
+      if (!value) return "";
+      if (item.kind === "exclude") return `!${value}`;
+      if (item.kind === "intersect") return `&${value}`;
+      return value;
+    })
+    .filter(Boolean)
+    .join(":");
+  const compose = (state.compose || [])
+    .map((item) => {
+      const name = String(item.name ?? "").trim();
+      const expression = String(item.expression ?? "").trim() || String(item.variable ?? "").trim();
+      return [name, expression];
+    })
+    .filter(([name, expression]) => name && expression);
+  const groups = (state.groups || [])
+    .map((item) => {
+      const name = String(item.name ?? "").trim();
+      const expression = String(item.custom ?? "").trim() || constructedGroupExpression(item.members || []);
+      return [name, expression];
+    })
+    .filter(([name, expression]) => name && expression);
+  const keyed = (state.keyedGroups || []).filter((item) => String(item.key ?? "").trim());
+  const lines = [
+    `plugin: ${CONSTRUCTED_PLUGIN}`,
+    "strict: false",
+    "source_vars: {}",
+    `limit: ${constructedYamlScalar(limit)}`,
+    ...constructedYamlMap("compose", compose),
+    ...constructedYamlMap("groups", groups),
+  ];
+  if (!keyed.length) {
+    lines.push("keyed_groups: []");
+  } else {
+    lines.push("keyed_groups:");
+    for (const item of keyed) {
+      lines.push(`  - key: ${constructedYamlScalar(item.key)}`);
+      const prefix = String(item.prefix ?? "").trim();
+      const separator = String(item.separator ?? "_");
+      if (prefix) lines.push(`    prefix: ${constructedYamlScalar(prefix)}`);
+      if (separator && separator !== "_") lines.push(`    separator: ${constructedYamlScalar(separator)}`);
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export function constructedStateFromYaml(raw) {
+  const text = String(raw ?? "");
+  const failure = (reason) => ({
+    representable: false,
+    reason,
+    raw: text,
+    state: constructedEmptyState(),
+  });
+  let document;
+  try {
+    document = yamlParseDocument(text);
+  } catch {
+    return failure("yaml");
+  }
+  if (!constructedPlainObject(document)) return failure("mapping");
+  const allowed = new Set(["plugin", "strict", "source_vars", "limit", "compose", "groups", "keyed_groups"]);
+  for (const key of Object.keys(document)) {
+    if (!allowed.has(key)) return failure("key");
+  }
+  if (document.plugin !== CONSTRUCTED_PLUGIN) return failure("plugin");
+  if (document.strict !== undefined && document.strict !== false) return failure("unsupported");
+  if (document.source_vars !== undefined) {
+    if (!constructedPlainObject(document.source_vars) || Object.keys(document.source_vars).length) {
+      return failure("unsupported");
+    }
+  }
+  const limit = document.limit === undefined || document.limit === null ? "" : constructedScalar(document.limit);
+  if (limit === null) return failure("unsupported");
+  const compose = [];
+  if (document.compose !== undefined) {
+    if (!constructedPlainObject(document.compose)) return failure("unsupported");
+    for (const [name, expression] of Object.entries(document.compose)) {
+      const value = constructedScalar(expression);
+      if (value === null || !name.trim() || !value.trim()) return failure("unsupported");
+      compose.push({ name, variable: /^[A-Za-z_][A-Za-z0-9_]*$/.test(value) ? value : "", expression: value });
+    }
+  }
+  const groups = [];
+  if (document.groups !== undefined) {
+    if (!constructedPlainObject(document.groups)) return failure("unsupported");
+    for (const [name, expression] of Object.entries(document.groups)) {
+      const value = constructedScalar(expression);
+      if (value === null || !name.trim() || !value.trim()) return failure("unsupported");
+      const parsed = constructedGroupMembers(value);
+      groups.push({ name, members: parsed.members, custom: parsed.custom });
+    }
+  }
+  const keyedGroups = [];
+  if (document.keyed_groups !== undefined) {
+    if (!Array.isArray(document.keyed_groups)) return failure("unsupported");
+    for (const item of document.keyed_groups) {
+      if (!constructedPlainObject(item)) return failure("unsupported");
+      for (const key of Object.keys(item)) {
+        if (!["key", "prefix", "separator"].includes(key)) return failure("unsupported");
+      }
+      const key = constructedScalar(item.key);
+      if (!key || !key.trim()) return failure("unsupported");
+      const prefix = constructedScalar(item.prefix);
+      const separator = constructedScalar(item.separator);
+      if (prefix === null || separator === null) return failure("unsupported");
+      keyedGroups.push({ key, prefix: prefix || "", separator: separator || "_" });
+    }
+  }
+  return {
+    representable: true,
+    reason: "",
+    raw: text,
+    state: {
+      limit: constructedLimitTokens(limit),
+      groups,
+      compose,
+      keyedGroups,
+    },
+  };
+}
+
+function parseConstructedMember(text, suggestions) {
+  const value = String(text ?? "").trim();
+  if (!value) return null;
+  const match = /^(host|group):(.*)$/.exec(value);
+  if (match) {
+    const name = match[2].trim();
+    return name ? { type: match[1], value: name } : null;
+  }
+  return { type: suggestions.groups.includes(value) ? "group" : "host", value };
+}
+
+function constructedLimitKindLabel(kind) {
+  return t(CONSTRUCTED_LIMIT_LABELS[kind] || CONSTRUCTED_LIMIT_LABELS.include);
+}
+
 export function mountConstructedDraft(container, inventories, preset = {}) {
+  constructedSerial += 1;
+  const serial = constructedSerial;
   const card = document.createElement("section");
   card.className = "card";
   card.dataset.kind = "constructed";
   card.style.marginTop = "10px";
-  const selected = new Set(preset.input_ids || []);
-  const options = constructedInputs(inventories, preset.id)
-    .map((item) => `<option value="${esc(item.id)}"${selected.has(item.id) ? " selected" : ""}>${esc(item.name)}</option>`)
+  const parsed = constructedStateFromYaml(preset.body || CONSTRUCTED_YAML);
+  const state = parsed.representable ? parsed.state : constructedEmptyState();
+  const available = constructedInputs(inventories, preset.id);
+  const ui = {
+    inputs: (preset.input_ids || []).filter((id) => available.some((item) => item.id === id)),
+    suggestions: { hosts: [], groups: [], variables: [] },
+    yamlOnly: !parsed.representable,
+    tab: parsed.representable ? "form" : "advanced",
+    preview: null,
+    previewError: "",
+    previewTimer: 0,
+    suggestionTimer: 0,
+    yamlTimer: 0,
+  };
+  const inputOptions = available
+    .map((item) => `<option value="${esc(item.name)}"></option>`)
     .join("");
-  const body = preset.body || CONSTRUCTED_YAML;
+  const limitKindOptions = CONSTRUCTED_LIMIT_KINDS
+    .map((kind) => `<option value="${kind}">${h(CONSTRUCTED_LIMIT_LABELS[kind])}</option>`)
+    .join("");
   card.innerHTML = `<div class="spread"><h2>${h("constructed")}</h2><button class="btn ghost" type="button" data-remove-draft>${h(preset.id ? "cancel" : "remove")}</button></div>
     <div class="form">
       <p class="small muted">${h("constructed_help")}</p>
-      <label class="field required"><span>${h("input_inventories")}</span>
-        <select name="input_ids" multiple size="6" required>${options || `<option value="" disabled>${h("constructed_no_inputs")}</option>`}</select>
-      </label>
-      <p class="small muted">${h("constructed_inputs_help")}</p>
-      <label class="field required"><span>${h("constructed_yaml")}</span><textarea name="body" class="mono" rows="14" required>${esc(body)}</textarea></label>
+      <div class="form-section">
+        <h3>${h("input_inventories")}</h3>
+        <label class="field required"><span>${h("constructed_input_search")}</span>
+          <div class="field-row">
+            <input class="search" data-constructed-input-search list="constructed-inputs-${serial}" placeholder="${h("constructed_input_search")}" aria-label="${h("constructed_input_search")}" autocomplete="off">
+            <button class="btn" type="button" data-constructed-input-add>${h("add")}</button>
+          </div>
+        </label>
+        <datalist id="constructed-inputs-${serial}">${inputOptions}</datalist>
+        <ul class="constructed-chips" data-constructed-inputs role="list" aria-label="${h("constructed_input_order")}"></ul>
+        <p class="small muted">${h("constructed_inputs_help")}</p>
+        <p class="small muted" data-constructed-input-note aria-live="polite"></p>
+        <select name="input_ids" multiple hidden data-constructed-input-ids></select>
+      </div>
+      <div class="tabs" role="tablist" aria-label="${h("sections")}">
+        <button class="btn pill primary" type="button" role="tab" data-constructed-tab="form" aria-selected="true" tabindex="0">${h("constructed_form")}</button>
+        <button class="btn pill" type="button" role="tab" data-constructed-tab="advanced" aria-selected="false" tabindex="-1">${h("advanced")}</button>
+      </div>
+      <div class="dialog-panels">
+        <div class="dialog-panel" role="tabpanel" data-constructed-panel="form">
+          <div class="form-section">
+            <h3>${h("constructed_limit")}</h3>
+            <p class="small muted">${h("constructed_limit_help")}</p>
+            <div class="field-row">
+              <label class="field"><span>${h("constructed_limit_mode")}</span><select class="fit" data-constructed-limit-kind>${limitKindOptions}</select></label>
+              <label class="field"><span>${h("constructed_limit_search")}</span><input class="search" data-constructed-limit-search list="constructed-names-${serial}" aria-label="${h("constructed_limit_search")}" autocomplete="off"></label>
+              <button class="btn" type="button" data-constructed-limit-add>${h("add")}</button>
+            </div>
+            <ul class="constructed-chips" data-constructed-limit-chips role="list" aria-label="${h("constructed_limit")}"></ul>
+            <label class="field"><span>${h("constructed_limit_manual")}</span><input class="mono" data-constructed-limit-manual autocomplete="off"></label>
+          </div>
+          <div class="form-section">
+            <div class="spread"><h3>${h("groups")}</h3><button class="btn" type="button" data-constructed-group-add>${h("constructed_add_group")}</button></div>
+            <p class="small muted">${h("constructed_groups_help")}</p>
+            <div data-constructed-groups></div>
+          </div>
+          <div class="form-section">
+            <div class="spread"><h3>${h("constructed_compose")}</h3><button class="btn" type="button" data-constructed-compose-add>${h("constructed_add_compose")}</button></div>
+            <p class="small muted">${h("constructed_compose_help")}</p>
+            <div data-constructed-compose></div>
+          </div>
+          <div class="form-section">
+            <div class="spread"><h3>${h("constructed_keyed_groups")}</h3><button class="btn" type="button" data-constructed-keyed-add>${h("constructed_add_keyed_group")}</button></div>
+            <p class="small muted">${h("constructed_keyed_groups_help")}</p>
+            <div data-constructed-keyed></div>
+          </div>
+        </div>
+        <div class="dialog-panel" role="tabpanel" data-constructed-panel="advanced" hidden>
+          <p class="small muted">${h("constructed_yaml_tab_help")}</p>
+          <div class="banner warn" data-constructed-yaml-warning hidden></div>
+          <label class="field required"><span>${h("constructed_yaml")}</span><textarea name="body" class="mono" rows="14" required>${esc(parsed.raw)}</textarea></label>
+        </div>
+      </div>
+      <datalist id="constructed-names-${serial}"></datalist>
+      <datalist id="constructed-members-${serial}"></datalist>
+      <datalist id="constructed-variables-${serial}"></datalist>
+      <div class="form-section">
+        <div class="spread"><h3>${h("preview")}</h3><button class="btn" type="button" data-constructed-preview-refresh>${h("preview")}</button></div>
+        <div data-constructed-preview aria-live="polite"></div>
+      </div>
       <p class="small muted" data-constructed-error aria-live="polite"></p>
     </div>`;
   container.appendChild(card);
-  card.addEventListener("input", () => { card.dataset.dirty = "1"; });
-  card.addEventListener("change", () => { card.dataset.dirty = "1"; });
-  card.querySelector("[data-remove-draft]").addEventListener("click", () => card.remove());
+
+  const inputList = card.querySelector("[data-constructed-inputs]");
+  const inputNote = card.querySelector("[data-constructed-input-note]");
+  const limitChips = card.querySelector("[data-constructed-limit-chips]");
+  const limitManual = card.querySelector("[data-constructed-limit-manual]");
+  const groupsHost = card.querySelector("[data-constructed-groups]");
+  const composeHost = card.querySelector("[data-constructed-compose]");
+  const keyedHost = card.querySelector("[data-constructed-keyed]");
+  const yamlArea = card.querySelector("[name=body]");
+  const yamlWarning = card.querySelector("[data-constructed-yaml-warning]");
+  const previewHost = card.querySelector("[data-constructed-preview]");
+  const formTab = card.querySelector('[data-constructed-tab="form"]');
+  const advancedTab = card.querySelector('[data-constructed-tab="advanced"]');
+  const namesList = card.querySelector(`#constructed-names-${serial}`);
+  const membersList = card.querySelector(`#constructed-members-${serial}`);
+  const variablesList = card.querySelector(`#constructed-variables-${serial}`);
+
+  const inputName = (id) => {
+    const item = inventories.find((row) => row.id === id);
+    return item ? item.name : id;
+  };
+
+  const updateHiddenInputs = () => {
+    card.querySelector("[data-constructed-input-ids]").innerHTML = ui.inputs
+      .map((id) => `<option value="${esc(id)}" selected></option>`)
+      .join("");
+  };
+
+  const renderInputs = (focusId) => {
+    inputList.innerHTML = ui.inputs.length
+      ? ui.inputs.map((id, index) => `<li class="chip" draggable="true" tabindex="0" data-constructed-input="${esc(id)}" aria-label="${h("constructed_input_position", { n: index + 1, name: inputName(id) })}">
+          <span class="constructed-order">${index + 1}</span><span class="chip-text">${esc(inputName(id))}</span>
+          <button class="chip-remove" type="button" data-constructed-input-remove aria-label="${h("constructed_remove_input", { n: index + 1 })}">×</button>
+        </li>`).join("")
+      : `<li class="small muted">${h("constructed_no_inputs")}</li>`;
+    updateHiddenInputs();
+    if (focusId) {
+      const target = [...inputList.querySelectorAll("[data-constructed-input]")].find((node) => node.dataset.constructedInput === focusId);
+      if (target) target.focus();
+    }
+  };
+
+  const paintLimitChips = () => {
+    limitChips.innerHTML = state.limit.length
+      ? state.limit.map((item, index) => `<li class="chip">
+          <span class="chip-text">${esc(constructedLimitKindLabel(item.kind))}: ${esc(item.value)}</span>
+          <button class="chip-remove" type="button" data-constructed-limit-remove="${index}" aria-label="${h("constructed_remove_limit", { n: index + 1 })}">×</button>
+        </li>`).join("")
+      : `<li class="small muted">${h("none")}</li>`;
+  };
+
+  const limitPattern = () => state.limit.map((item) => {
+    if (item.kind === "exclude") return `!${item.value}`;
+    if (item.kind === "intersect") return `&${item.value}`;
+    return item.value;
+  }).join(":");
+
+  const paintLimit = () => {
+    limitManual.value = limitPattern();
+    paintLimitChips();
+  };
+
+  const groupMemberChips = (group, index) => (group.members || []).map((member, memberIndex) => `<li class="chip">
+    <span class="chip-text">${esc(member.type === "group" ? t("group") : t("host"))}: ${esc(member.value)}</span>
+    <button class="chip-remove" type="button" data-group-member-remove="${memberIndex}" aria-label="${h("constructed_remove_member", { n: memberIndex + 1 })}">×</button>
+  </li>`).join("");
+
+  const renderGroups = (focus) => {
+    groupsHost.innerHTML = state.groups.length
+      ? state.groups.map((group, index) => `<div class="constructed-row" data-group-index="${index}">
+          <div class="spread"><strong>${h("constructed_group", { n: index + 1 })}</strong><button class="btn ghost" type="button" data-constructed-group-remove aria-label="${h("constructed_remove_group", { n: index + 1 })}">${h("remove")}</button></div>
+          <div class="field-grid">
+            <label class="field"><span>${h("constructed_group_name")}</span><input data-group-name value="${esc(group.name)}" autocomplete="off"></label>
+            <label class="field"><span>${h("constructed_group_custom")}</span><input data-group-custom value="${esc(group.custom)}" autocomplete="off"></label>
+          </div>
+          <div class="field">
+            <span>${h("constructed_group_members")}</span>
+            <div class="field-row">
+              <input class="search" data-group-member-search list="constructed-members-${serial}" aria-label="${h("constructed_group_member_search", { n: index + 1 })}" autocomplete="off">
+              <button class="btn" type="button" data-group-member-add>${h("constructed_add_member")}</button>
+            </div>
+            <ul class="constructed-chips" data-group-members role="list" aria-label="${h("constructed_group_members")}">${groupMemberChips(group, index)}</ul>
+          </div>
+          <p class="small muted"><span>${h("constructed_group_condition")}:</span> <code data-group-condition>${esc(String(group.custom || "").trim() || constructedGroupExpression(group.members || []))}</code></p>
+        </div>`).join("")
+      : `<p class="small muted">${h("constructed_no_groups")}</p>`;
+    if (focus === "name") {
+      groupsHost.querySelector("[data-group-name]")?.focus();
+    } else if (focus === "search") {
+      const rows = groupsHost.querySelectorAll("[data-group-index]");
+      rows[rows.length - 1]?.querySelector("[data-group-member-search]")?.focus();
+    }
+  };
+
+  const renderCompose = () => {
+    composeHost.innerHTML = state.compose.length
+      ? state.compose.map((item, index) => `<div class="constructed-row" data-compose-index="${index}">
+          <div class="spread"><strong>${h("constructed_compose_item", { n: index + 1 })}</strong><button class="btn ghost" type="button" data-constructed-compose-remove aria-label="${h("constructed_remove_compose", { n: index + 1 })}">${h("remove")}</button></div>
+          <div class="field-grid">
+            <label class="field"><span>${h("constructed_compose_name")}</span><input data-compose-name value="${esc(item.name)}" autocomplete="off"></label>
+            <label class="field"><span>${h("constructed_compose_source")}</span><input data-compose-variable list="constructed-variables-${serial}" value="${esc(item.variable)}" autocomplete="off"></label>
+          </div>
+          <label class="field"><span>${h("constructed_compose_expression")}</span><input data-compose-expression value="${esc(item.expression)}" autocomplete="off"></label>
+        </div>`).join("")
+      : `<p class="small muted">${h("constructed_no_compose")}</p>`;
+  };
+
+  const renderKeyed = () => {
+    keyedHost.innerHTML = state.keyedGroups.length
+      ? state.keyedGroups.map((item, index) => `<div class="constructed-row" data-keyed-index="${index}">
+          <div class="spread"><strong>${h("constructed_keyed_item", { n: index + 1 })}</strong><button class="btn ghost" type="button" data-constructed-keyed-remove aria-label="${h("constructed_remove_keyed_group", { n: index + 1 })}">${h("remove")}</button></div>
+          <div class="field-grid">
+            <label class="field"><span>${h("constructed_key")}</span><input data-keyed-key list="constructed-variables-${serial}" value="${esc(item.key)}" autocomplete="off"></label>
+            <label class="field"><span>${h("constructed_prefix")}</span><input data-keyed-prefix value="${esc(item.prefix)}" autocomplete="off"></label>
+            <label class="field"><span>${h("constructed_separator")}</span><input data-keyed-separator value="${esc(item.separator)}" autocomplete="off"></label>
+          </div>
+        </div>`).join("")
+      : `<p class="small muted">${h("constructed_no_keyed_groups")}</p>`;
+  };
+
+  const updateDatalists = () => {
+    const names = [...new Set([...ui.suggestions.hosts, ...ui.suggestions.groups])];
+    namesList.innerHTML = names.map((name) => `<option value="${esc(name)}"></option>`).join("");
+    membersList.innerHTML = [
+      ...ui.suggestions.hosts.map((name) => `host:${name}`),
+      ...ui.suggestions.groups.map((name) => `group:${name}`),
+    ].map((name) => `<option value="${esc(name)}"></option>`).join("");
+    variablesList.innerHTML = ui.suggestions.variables.map((name) => `<option value="${esc(name)}"></option>`).join("");
+  };
+
+  const rememberYaml = () => {
+    if (ui.yamlOnly) return;
+    yamlArea.value = constructedFormToYaml(state);
+  };
+
+  const scheduleSuggestions = () => {
+    if (ui.suggestionTimer) clearTimeout(ui.suggestionTimer);
+    ui.suggestionTimer = setTimeout(() => {
+      ui.suggestionTimer = 0;
+      refreshSuggestions();
+    }, 200);
+  };
+
+  const schedulePreview = () => {
+    if (ui.previewTimer) clearTimeout(ui.previewTimer);
+    if (!ui.inputs.length) {
+      ui.preview = null;
+      ui.previewError = "";
+      renderPreview();
+      return;
+    }
+    ui.previewTimer = setTimeout(() => {
+      ui.previewTimer = 0;
+      refreshPreview();
+    }, 350);
+  };
+
+  const formChanged = () => {
+    card.dataset.dirty = "1";
+    rememberYaml();
+    schedulePreview();
+  };
+
+  const updateGroupCondition = (index) => {
+    const row = groupsHost.querySelector(`[data-group-index="${index}"]`);
+    if (!row) return;
+    const group = state.groups[index];
+    if (!group) return;
+    row.querySelector("[data-group-condition]").textContent = String(group.custom || "").trim() || constructedGroupExpression(group.members || []);
+  };
+
+  const refreshSuggestions = async () => {
+    if (!ui.inputs.length) {
+      ui.suggestions = { hosts: [], groups: [], variables: [] };
+      updateDatalists();
+      return;
+    }
+    try {
+      const result = await api("POST", "/api/v1/inventories/constructed/preview", {
+        id: preset.id || "",
+        input_ids: ui.inputs,
+        body: `plugin: ${CONSTRUCTED_PLUGIN}\n`,
+      });
+      ui.suggestions = {
+        hosts: result.hosts || [],
+        groups: (result.groups || []).map((item) => item.name),
+        variables: result.variables || [],
+      };
+      updateDatalists();
+    } catch {
+      ui.suggestions = { hosts: [], groups: [], variables: [] };
+      updateDatalists();
+    }
+  };
+
+  const renderPreview = () => {
+    if (ui.previewError) {
+      previewHost.innerHTML = `<p class="banner bad" role="alert">${esc(ui.previewError)}</p>`;
+      return;
+    }
+    const result = ui.preview;
+    if (!result) {
+      previewHost.innerHTML = `<p class="small muted">${h(ui.inputs.length ? "constructed_preview_waiting" : "constructed_preview_empty")}</p>`;
+      return;
+    }
+    const hostItems = (result.hosts || []).map((name) => `<li>${esc(name)}</li>`).join("");
+    const groupItems = (result.groups || []).map((group) => `<li>${esc(group.name)} <span class="small muted">${h("count_hosts", { count: group.host_count })}</span></li>`).join("");
+    const warnings = (result.warnings || []).length
+      ? `<ul>${result.warnings.map((warning) => `<li>${esc(t(warning.key, { name: warning.name }))}</li>`).join("")}</ul>`
+      : `<p class="small muted">${h("constructed_preview_no_warnings")}</p>`;
+    const sample = result.sample_host
+      ? `<h4>${h("sample_host")}: <span class="mono">${esc(result.sample_host.name)}</span></h4><pre class="vars">${effectiveVariablesYaml(result.sample_host.vars || [])}</pre>`
+      : "";
+    const truncated = result.hosts_truncated || result.groups_truncated
+      ? `<p class="small muted">${h("constructed_preview_truncated", { count: CONSTRUCTED_PREVIEW_LIMIT })}</p>`
+      : "";
+    previewHost.innerHTML = `<p><strong>${h("count_hosts", { count: result.host_count })}</strong> · <strong>${h("constructed_preview_group_count", { count: result.group_count })}</strong></p>
+      <div class="constructed-preview-grid">
+        <div><h4>${h("constructed_preview_hosts")}</h4><ul class="constructed-preview-list">${hostItems || `<li>${h("none")}</li>`}</ul></div>
+        <div><h4>${h("constructed_preview_groups")}</h4><ul class="constructed-preview-list">${groupItems || `<li>${h("none")}</li>`}</ul></div>
+      </div>
+      <h4>${h("constructed_preview_warnings")}</h4>${warnings}
+      ${sample}${truncated}`;
+  };
+
+  const refreshPreview = async () => {
+    if (!ui.inputs.length) {
+      ui.preview = null;
+      ui.previewError = "";
+      renderPreview();
+      return;
+    }
+    try {
+      const result = await api("POST", "/api/v1/inventories/constructed/preview", {
+        id: preset.id || "",
+        input_ids: ui.inputs,
+        body: yamlArea.value,
+      });
+      ui.preview = result;
+      ui.previewError = "";
+    } catch (error) {
+      ui.preview = null;
+      ui.previewError = t(error.message || "error.generic", error.vars);
+    }
+    renderPreview();
+  };
+
+  const setTab = (tab, focus) => {
+    if (tab === "form" && ui.yamlOnly) return;
+    ui.tab = tab;
+    [formTab, advancedTab].forEach((button) => {
+      const active = button.dataset.constructedTab === tab;
+      button.classList.toggle("primary", active);
+      button.setAttribute("aria-selected", String(active));
+      button.tabIndex = active ? 0 : -1;
+    });
+    card.querySelectorAll("[data-constructed-panel]").forEach((panel) => {
+      panel.hidden = panel.dataset.constructedPanel !== tab;
+    });
+    if (focus) card.querySelector(`[data-constructed-tab="${tab}"]`)?.focus();
+  };
+
+  const setYamlWarning = (message) => {
+    yamlWarning.textContent = message;
+    yamlWarning.hidden = !message;
+  };
+
+  const refreshYamlAvailability = () => {
+    formTab.disabled = ui.yamlOnly;
+    formTab.setAttribute("aria-disabled", String(ui.yamlOnly));
+    setYamlWarning(ui.yamlOnly ? t("constructed_yaml_unrepresentable") : "");
+    if (ui.yamlOnly && ui.tab === "form") setTab("advanced", false);
+  };
+
+  const parseYamlIntoForm = () => {
+    const next = constructedStateFromYaml(yamlArea.value);
+    if (!next.representable) {
+      ui.yamlOnly = true;
+      refreshYamlAvailability();
+      return;
+    }
+    ui.yamlOnly = false;
+    state.limit = next.state.limit;
+    state.groups = next.state.groups;
+    state.compose = next.state.compose;
+    state.keyedGroups = next.state.keyedGroups;
+    paintLimit();
+    renderGroups();
+    renderCompose();
+    renderKeyed();
+    refreshYamlAvailability();
+    schedulePreview();
+  };
+
+  const moveInput = (from, to) => {
+    if (to < 0 || to >= ui.inputs.length || from === to) return;
+    const [item] = ui.inputs.splice(from, 1);
+    ui.inputs.splice(to, 0, item);
+    renderInputs(item);
+    inputNote.textContent = t("constructed_order_changed", { name: inputName(item), n: to + 1 });
+    scheduleSuggestions();
+    schedulePreview();
+  };
+
+  const addInput = () => {
+    const search = card.querySelector("[data-constructed-input-search]");
+    const needle = search.value.trim().toLowerCase();
+    if (!needle) return;
+    const item = available.find((row) => row.id === search.value)
+      || available.find((row) => row.name.toLowerCase() === needle)
+      || available.find((row) => row.name.toLowerCase().includes(needle));
+    if (!item) {
+      inputNote.textContent = t("constructed_input_not_found");
+      return;
+    }
+    if (ui.inputs.includes(item.id)) {
+      inputNote.textContent = t("constructed_input_is_repeated", { name: item.name });
+      return;
+    }
+    if (ui.inputs.length >= 8) {
+      inputNote.textContent = t("constructed_has_too_many_inputs", { max: 8 });
+      return;
+    }
+    ui.inputs.push(item.id);
+    search.value = "";
+    inputNote.textContent = "";
+    renderInputs(item.id);
+    scheduleSuggestions();
+    schedulePreview();
+  };
+
+  const addLimit = () => {
+    const search = card.querySelector("[data-constructed-limit-search]");
+    const value = search.value.trim();
+    if (!value) return;
+    state.limit.push({ kind: card.querySelector("[data-constructed-limit-kind]").value, value });
+    search.value = "";
+    paintLimit();
+    formChanged();
+  };
+
+  const addMember = (index) => {
+    const group = state.groups[index];
+    if (!group) return;
+    const row = groupsHost.querySelector(`[data-group-index="${index}"]`);
+    const search = row?.querySelector("[data-group-member-search]");
+    const member = parseConstructedMember(search?.value, ui.suggestions);
+    if (!member) return;
+    group.members.push(member);
+    renderGroups("search");
+    formChanged();
+  };
+
+  const bindTabs = () => {
+    const buttons = [formTab, advancedTab];
+    buttons.forEach((button, index) => {
+      button.addEventListener("click", () => setTab(button.dataset.constructedTab, false));
+      button.addEventListener("keydown", (event) => {
+        let next = null;
+        if (event.key === "ArrowRight") next = (index + 1) % buttons.length;
+        else if (event.key === "ArrowLeft") next = (index - 1 + buttons.length) % buttons.length;
+        else if (event.key === "Home") next = 0;
+        else if (event.key === "End") next = buttons.length - 1;
+        if (next === null) return;
+        event.preventDefault();
+        setTab(buttons[next].dataset.constructedTab, true);
+      });
+    });
+  };
+
+  card.addEventListener("input", (event) => {
+    card.dataset.dirty = "1";
+    const target = event.target;
+    if (target.matches("[data-constructed-limit-manual]")) {
+      state.limit = constructedLimitTokens(target.value);
+      paintLimitChips();
+      schedulePreview();
+      return;
+    }
+    const groupRow = target.closest("[data-group-index]");
+    if (groupRow) {
+      const index = Number(groupRow.dataset.groupIndex);
+      const group = state.groups[index];
+      if (!group) return;
+      if (target.matches("[data-group-name]")) group.name = target.value;
+      else if (target.matches("[data-group-custom]")) group.custom = target.value;
+      else return;
+      updateGroupCondition(index);
+      rememberYaml();
+      schedulePreview();
+      return;
+    }
+    const composeRow = target.closest("[data-compose-index]");
+    if (composeRow) {
+      const item = state.compose[Number(composeRow.dataset.composeIndex)];
+      if (!item) return;
+      if (target.matches("[data-compose-name]")) item.name = target.value;
+      else if (target.matches("[data-compose-expression]")) item.expression = target.value;
+      else if (target.matches("[data-compose-variable]")) {
+        item.variable = target.value;
+        const expression = composeRow.querySelector("[data-compose-expression]");
+        if (expression && !expression.value.trim()) {
+          expression.value = target.value;
+          item.expression = target.value;
+        }
+      } else return;
+      rememberYaml();
+      schedulePreview();
+      return;
+    }
+    const keyedRow = target.closest("[data-keyed-index]");
+    if (keyedRow) {
+      const item = state.keyedGroups[Number(keyedRow.dataset.keyedIndex)];
+      if (!item) return;
+      if (target.matches("[data-keyed-key]")) item.key = target.value;
+      else if (target.matches("[data-keyed-prefix]")) item.prefix = target.value;
+      else if (target.matches("[data-keyed-separator]")) item.separator = target.value;
+      else return;
+      rememberYaml();
+      schedulePreview();
+    }
+  });
+
+  card.addEventListener("change", () => {
+    card.dataset.dirty = "1";
+  });
+
+  card.addEventListener("click", (event) => {
+    const target = event.target;
+    if (target.closest("[data-remove-draft]")) {
+      card.remove();
+      return;
+    }
+    if (target.closest("[data-constructed-input-add]")) {
+      addInput();
+      return;
+    }
+    const removeInput = target.closest("[data-constructed-input-remove]");
+    if (removeInput) {
+      const chip = removeInput.closest("[data-constructed-input]");
+      const index = ui.inputs.indexOf(chip?.dataset.constructedInput);
+      if (index >= 0) ui.inputs.splice(index, 1);
+      renderInputs();
+      scheduleSuggestions();
+      schedulePreview();
+      return;
+    }
+    if (target.closest("[data-constructed-limit-add]")) {
+      addLimit();
+      return;
+    }
+    const removeLimit = target.closest("[data-constructed-limit-remove]");
+    if (removeLimit) {
+      state.limit.splice(Number(removeLimit.dataset.constructedLimitRemove), 1);
+      paintLimit();
+      formChanged();
+      return;
+    }
+    if (target.closest("[data-constructed-group-add]")) {
+      state.groups.push({ name: "", members: [], custom: "" });
+      renderGroups("name");
+      formChanged();
+      return;
+    }
+    const removeGroup = target.closest("[data-constructed-group-remove]");
+    if (removeGroup) {
+      const index = Number(removeGroup.closest("[data-group-index]")?.dataset.groupIndex);
+      if (index >= 0) state.groups.splice(index, 1);
+      renderGroups();
+      formChanged();
+      return;
+    }
+    const addMemberButton = target.closest("[data-group-member-add]");
+    if (addMemberButton) {
+      const index = Number(addMemberButton.closest("[data-group-index]")?.dataset.groupIndex);
+      addMember(index);
+      return;
+    }
+    const removeMember = target.closest("[data-group-member-remove]");
+    if (removeMember) {
+      const row = removeMember.closest("[data-group-index]");
+      const index = Number(row?.dataset.groupIndex);
+      state.groups[index]?.members.splice(Number(removeMember.dataset.groupMemberRemove), 1);
+      renderGroups();
+      formChanged();
+      return;
+    }
+    if (target.closest("[data-constructed-compose-add]")) {
+      state.compose.push({ name: "", variable: "", expression: "" });
+      renderCompose();
+      formChanged();
+      return;
+    }
+    const removeCompose = target.closest("[data-constructed-compose-remove]");
+    if (removeCompose) {
+      const index = Number(removeCompose.closest("[data-compose-index]")?.dataset.composeIndex);
+      if (index >= 0) state.compose.splice(index, 1);
+      renderCompose();
+      formChanged();
+      return;
+    }
+    if (target.closest("[data-constructed-keyed-add]")) {
+      state.keyedGroups.push({ key: "", prefix: "", separator: "_" });
+      renderKeyed();
+      formChanged();
+      return;
+    }
+    const removeKeyed = target.closest("[data-constructed-keyed-remove]");
+    if (removeKeyed) {
+      const index = Number(removeKeyed.closest("[data-keyed-index]")?.dataset.keyedIndex);
+      if (index >= 0) state.keyedGroups.splice(index, 1);
+      renderKeyed();
+      formChanged();
+      return;
+    }
+    if (target.closest("[data-constructed-preview-refresh]")) {
+      refreshPreview();
+    }
+  });
+
+  card.addEventListener("keydown", (event) => {
+    const chip = event.target.closest("[data-constructed-input]");
+    if (chip && event.altKey && event.key.startsWith("Arrow")) {
+      event.preventDefault();
+      const index = ui.inputs.indexOf(chip.dataset.constructedInput);
+      const next = event.key === "ArrowLeft" || event.key === "ArrowUp" ? index - 1 : index + 1;
+      moveInput(index, next);
+      return;
+    }
+    if (event.key === "Enter") {
+      if (event.target.matches("[data-constructed-input-search]")) {
+        event.preventDefault();
+        addInput();
+        return;
+      }
+      if (event.target.matches("[data-constructed-limit-search]")) {
+        event.preventDefault();
+        addLimit();
+        return;
+      }
+      const row = event.target.closest("[data-group-index]");
+      if (row && event.target.matches("[data-group-member-search]")) {
+        event.preventDefault();
+        addMember(Number(row.dataset.groupIndex));
+      }
+    }
+  });
+
+  card.addEventListener("dragstart", (event) => {
+    const chip = event.target.closest("[data-constructed-input]");
+    if (!chip) return;
+    event.dataTransfer?.setData("text/plain", chip.dataset.constructedInput);
+    chip.classList.add("dragging");
+  });
+
+  card.addEventListener("dragend", (event) => {
+    event.target.closest("[data-constructed-input]")?.classList.remove("dragging");
+  });
+
+  card.addEventListener("dragover", (event) => {
+    if (event.target.closest("[data-constructed-input]")) event.preventDefault();
+  });
+
+  card.addEventListener("drop", (event) => {
+    const target = event.target.closest("[data-constructed-input]");
+    if (!target) return;
+    event.preventDefault();
+    const source = ui.inputs.indexOf(event.dataTransfer?.getData("text/plain"));
+    const destination = ui.inputs.indexOf(target.dataset.constructedInput);
+    if (source >= 0 && destination >= 0) moveInput(source, destination);
+  });
+
+  yamlArea.addEventListener("input", () => {
+    card.dataset.dirty = "1";
+    if (ui.yamlTimer) clearTimeout(ui.yamlTimer);
+    ui.yamlTimer = setTimeout(() => {
+      ui.yamlTimer = 0;
+      parseYamlIntoForm();
+    }, 250);
+  });
+
+  bindTabs();
+  paintLimit();
+  renderInputs();
+  renderGroups();
+  renderCompose();
+  renderKeyed();
+  refreshYamlAvailability();
+  setTab(ui.tab, false);
+  updateDatalists();
+  renderPreview();
+  if (ui.inputs.length) {
+    scheduleSuggestions();
+    schedulePreview();
+  }
   return card;
 }
 

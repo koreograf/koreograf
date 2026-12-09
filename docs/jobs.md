@@ -394,7 +394,9 @@ A group name contains only letters, digits, and underscores. A `-` or `.` in a N
 
 A constructed inventory is a new inventory that uses the hosts of other inventories. It has at least one input inventory and at most eight. Every input belongs to the same team. An input cannot be a constructed inventory. Koreograf evaluates the constructed inventory again on each read and at job start. It stores no copy of the result.
 
-The form selects the input inventories and edits a YAML document. The document uses only these keys: `plugin`, `strict`, `source_vars`, `limit`, `compose`, `groups`, and `keyed_groups`. `plugin` must be `ansible.builtin.constructed`. Koreograf does not run `ansible-inventory` or the plugin on the controller.
+The form selects the input inventories in their order and builds the limit, groups, composed variables, and keyed groups. The inputs are ordered chips that can be moved by drag or with Alt and an arrow. The limit builder suggests hosts and groups from the inputs and gives each chip an include, exclude, or intersect role. Group rows choose hosts and groups or take a custom expression. The YAML document stays available on the Advanced tab. It uses only these keys: `plugin`, `strict`, `source_vars`, `limit`, `compose`, `groups`, and `keyed_groups`. `plugin` must be `ansible.builtin.constructed`. A YAML document the form cannot show stays unchanged in the Advanced tab and the form does not overwrite it. Koreograf does not run `ansible-inventory` or the plugin on the controller.
+
+`POST /api/inventories/constructed/preview` shows the number and the list of resulting hosts and groups, a sample host with masked variables, and warnings for an empty group, a limit token that matches nothing, and a variable that the inputs do not contain. It uses the same team, input, plugin, `!unsafe`, and masking rules as saving, and writes nothing.
 
 Koreograf merges the inputs in the saved order. A later input wins on a conflicting variable. `source_vars` adds variables to every host. `limit` keeps the hosts that match a host pattern. A pattern uses `*` and `?`. It matches the host name, a group name, or a parent group name. A leading `!` removes a match. A leading `&` requires a match. Separate patterns with a comma or a colon. The limit uses the groups that `groups` and `keyed_groups` add.
 
@@ -402,8 +404,8 @@ Koreograf merges the inputs in the saved order. A later input wins on a conflict
 
 Expressions use a small safe subset. They can read only host variables. They cannot read files or run commands.
 
-- Values: quoted strings, numbers, `true`, `false`, and `null`.
-- Variables: a name such as `ansible_os_family`. A missing variable is empty.
+- Values: quoted strings, numbers, `true`, `false`, `null`, and a list such as `["web", "db"]`.
+- Variables: a name such as `ansible_os_family`. A missing variable is empty. The built-ins `inventory_hostname`, `inventory_hostname_short`, and `group_names` are always available.
 - Operators: `==`, `!=`, `<`, `<=`, `>`, `>=`, `in`, `not in`, `and`, `or`, `not`, and `~`.
 - Tests: `is defined` and `is not defined`.
 - Methods: `.startswith()`, `.endswith()`, `.lower()`, `.upper()`, `.strip()`, and `.length()`.

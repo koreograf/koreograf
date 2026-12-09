@@ -277,6 +277,50 @@ test("a constructed draft reads its inputs and YAML", async () => {
   });
 });
 
+test("the constructed form writes YAML that reads back into the form", async () => {
+  const { constructedFormToYaml, constructedStateFromYaml } = await load();
+  const state = {
+    limit: [
+      { kind: "include", value: "web" },
+      { kind: "intersect", value: "prod" },
+      { kind: "exclude", value: "ghost" },
+    ],
+    groups: [
+      {
+        name: "web_only",
+        members: [
+          { type: "host", value: "web-1" },
+          { type: "group", value: "prod" },
+        ],
+        custom: "",
+      },
+    ],
+    compose: [{ name: "label", variable: "os_family", expression: "os_family" }],
+    keyedGroups: [{ key: "os_family", prefix: "os", separator: "_" }],
+  };
+  const yaml = constructedFormToYaml(state);
+  assert.match(yaml, /limit: "web:&prod:!ghost"/);
+  assert.match(yaml, /web_only:/);
+  const parsed = constructedStateFromYaml(yaml);
+  assert.equal(parsed.representable, true);
+  assert.deepEqual(parsed.state.limit, state.limit);
+  assert.deepEqual(parsed.state.groups, state.groups);
+  assert.deepEqual(parsed.state.compose, state.compose);
+  assert.deepEqual(parsed.state.keyedGroups, state.keyedGroups);
+});
+
+test("constructed YAML the form cannot show stays available unchanged", async () => {
+  const { constructedStateFromYaml } = await load();
+  const sourceVars = "plugin: ansible.builtin.constructed\nstrict: true\nsource_vars:\n  region: eu\n";
+  const source = constructedStateFromYaml(sourceVars);
+  assert.equal(source.representable, false);
+  assert.equal(source.raw, sourceVars);
+  const parent = "plugin: ansible.builtin.constructed\nkeyed_groups:\n  - key: os_family\n    parent_group: systems\n";
+  const keyed = constructedStateFromYaml(parent);
+  assert.equal(keyed.representable, false);
+  assert.equal(keyed.raw, parent);
+});
+
 test("a constructed inventory never shows the sync action", async () => {
   const { canSyncInventory } = await load();
   assert.equal(

@@ -729,6 +729,25 @@ select.group-select { width: 100%; max-width: 100%; field-sizing: fixed; }
   padding: 2px;
 }
 .chips input.chip-entry:focus-visible { outline: none; }
+.constructed-chips { display: flex; flex-wrap: wrap; gap: 6px; list-style: none; margin: 0; padding: 0; }
+.constructed-order {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 999px;
+  background: var(--control);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.chip[draggable="true"] { cursor: grab; }
+.chip.dragging { opacity: 0.55; }
+.constructed-row { display: grid; gap: 8px; padding: 10px; border: 1px solid var(--line); border-radius: 10px; }
+.constructed-row + .constructed-row { margin-top: 8px; }
+.constructed-preview-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); gap: 12px; }
+.constructed-preview-list { max-height: 14rem; overflow: auto; margin: 0; padding-left: 1.2rem; }
+.constructed-preview-list li { overflow-wrap: anywhere; }
 .field span.chip-error,
 .field span.field-error { color: var(--bad); font-size: 13px; }
 .chip-error:empty,
