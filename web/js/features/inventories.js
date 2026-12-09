@@ -1216,10 +1216,7 @@ async function pageInventory(id) {
       groupSearch.value = "";
       rememberHash();
       loadGroups("#group-search");
-      return;
     }
-    const more = event.target.closest("[data-group-child-more]");
-    if (more) openGroupChildList(more);
   });
   drawHosts(page);
   drawGroups(groupPage);
