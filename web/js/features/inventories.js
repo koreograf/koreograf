@@ -1,6 +1,6 @@
 import * as appState from "../core/state.js";
 import { api } from "../core/api.js";
-import { confirmDialog } from "../core/dialog.js";
+import { confirmDialog, openDialog } from "../core/dialog.js";
 import { can, go, handle, markSaved, needTeam, route, shell } from "../core/app.js";
 import { addLink, emptyState, esc, h, selectOptions, table } from "../core/dom.js";
 import { clearEditHash, editQuery, openEditDialog } from "../core/edit.js";
@@ -561,6 +561,9 @@ export function inventoryHostHash(id, state) {
   if (state.group) params.set("group", state.group);
   if (state.size !== 50) params.set("size", String(state.size));
   if (state.sort && state.sort !== "name") params.set("sort", state.sort);
+  if (state.groupSearch) params.set("gq", state.groupSearch);
+  if (state.groupPage > 1) params.set("gpage", String(state.groupPage));
+  if (state.groupSize && state.groupSize !== 50) params.set("gsize", String(state.groupSize));
   if (state.tab === "groups") params.set("tab", "groups");
   const query = params.toString();
   return `#/inventories/${encodeURIComponent(id)}${query ? `?${query}` : ""}`;
@@ -575,6 +578,54 @@ export function inventoryHostUrl(id, state) {
   if (state.group) params.set("group", state.group);
   if (state.sort) params.set("sort", state.sort);
   return `/api/v1/inventories/${encodeURIComponent(id)}/hosts?${params}`;
+}
+
+export function inventoryGroupState() {
+  const params = new URLSearchParams((location.hash || "").split("?")[1] || "");
+  const size = Number(params.get("gsize"));
+  return {
+    groupPage: Math.max(1, Number(params.get("gpage")) || 1),
+    groupSearch: params.get("gq") || "",
+    groupSize: [25, 50, 100].includes(size) ? size : 50,
+  };
+}
+
+export function inventoryGroupUrl(id, state) {
+  const params = new URLSearchParams({
+    page: String(state.groupPage),
+    page_size: String(state.groupSize),
+  });
+  if (state.groupSearch) params.set("search", state.groupSearch);
+  return `/api/v1/inventories/${encodeURIComponent(id)}/groups?${params}`;
+}
+
+export function inventoryGroupDetailState() {
+  const params = new URLSearchParams((location.hash || "").split("?")[1] || "");
+  return {
+    page: Math.max(1, Number(params.get("page")) || 1),
+    childPage: Math.max(1, Number(params.get("child_page")) || 1),
+    childSearch: params.get("child_q") || "",
+  };
+}
+
+export function inventoryGroupDetailHash(id, name, state) {
+  const params = new URLSearchParams();
+  if (state.page > 1) params.set("page", String(state.page));
+  if (state.childPage > 1) params.set("child_page", String(state.childPage));
+  if (state.childSearch) params.set("child_q", state.childSearch);
+  const query = params.toString();
+  return `#/inventories/${encodeURIComponent(id)}/groups/${encodeURIComponent(name)}${query ? `?${query}` : ""}`;
+}
+
+export function inventoryGroupDetailUrl(id, name, state) {
+  const params = new URLSearchParams({
+    page: String(state.page),
+    page_size: "50",
+    children_page: String(state.childPage),
+    children_page_size: "50",
+  });
+  if (state.childSearch) params.set("children_search", state.childSearch);
+  return `/api/v1/inventories/${encodeURIComponent(id)}/groups/${encodeURIComponent(name)}?${params}`;
 }
 
 export function hostHistoryTable(entries) {
@@ -604,31 +655,93 @@ export function inventoryHostTable(hosts, state, id) {
   return `<div class="table-wrap inventory-hosts-table"><table class="table"><thead><tr>${head("name", "name")}${head("address", "address")}${head("groups", "groups")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
 }
 
+export function groupChildChip(group, id) {
+  const label = esc(group);
+  return `<a class="host-group-chip" data-group-child-chip href="#/inventories/${encodeURIComponent(id)}/groups/${encodeURIComponent(group)}" title="${label}">${label}</a>`;
+}
+
+export function groupChildCell(children, id, name = "") {
+  const names = (children || []).filter(Boolean);
+  if (!names.length) return `<span class="small muted">${h("no_child_groups")}</span>`;
+  const chips = names.slice(0, 2).map((group) => groupChildChip(group, id)).join("");
+  if (names.length <= 2) return `<div class="host-group-chips">${chips}</div>`;
+  const encoded = encodeURIComponent(JSON.stringify(names));
+  const more = names.length - 2;
+  return `<div class="host-group-chips">${chips}<button class="host-group-chip host-group-more" type="button" data-group-child-more data-group-id="${esc(id)}" data-group-name="${esc(name)}" data-group-children="${esc(encoded)}" aria-haspopup="dialog" aria-label="${esc(t("show_all_group_children", { count: names.length }))}">+${more}</button></div>`;
+}
+
+function openGroupChildList(button) {
+  const id = button.dataset.groupId || "";
+  const name = button.dataset.groupName || "";
+  let children = [];
+  try {
+    children = JSON.parse(decodeURIComponent(button.dataset.groupChildren || ""));
+  } catch {
+    children = [];
+  }
+  const items = children.map((group) => `<li data-group-child-item><a href="#/inventories/${encodeURIComponent(id)}/groups/${encodeURIComponent(group)}">${esc(group)}</a></li>`).join("");
+  const dialog = openDialog({
+    id: "group-children-dialog",
+    title: t("group_children_title", { name }),
+    actions: false,
+    body: `<label class="field"><span>${h("search_child_groups")}</span><input class="search" id="group-children-search" type="search" autocomplete="off"></label>
+      <ul class="host-group-list" id="group-children-list">${items}</ul>
+      <p class="small muted" id="group-children-empty" hidden>${h("no_child_groups_match")}</p>`,
+  });
+  const search = dialog.form.querySelector("#group-children-search");
+  const empty = dialog.form.querySelector("#group-children-empty");
+  dialog.form.addEventListener("input", () => {
+    dialog.clean();
+    const needle = search.value.trim().toLowerCase();
+    let shown = 0;
+    dialog.form.querySelectorAll("[data-group-child-item]").forEach((item) => {
+      const match = !needle || item.textContent.toLowerCase().includes(needle);
+      item.hidden = !match;
+      if (match) shown += 1;
+    });
+    empty.hidden = shown > 0;
+  });
+}
+
+export function inventoryGroupChildTable(children, id) {
+  if (!children.length) return "";
+  const rows = children.map((name) => `<tr><td data-label="${esc(t("name"))}"><a href="#/inventories/${encodeURIComponent(id)}/groups/${encodeURIComponent(name)}">${esc(name)}</a></td></tr>`);
+  return `<div class="table-wrap inventory-groups-table"><table class="table"><thead><tr><th>${h("name")}</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
+}
+
 export function inventoryGroupTable(groups, id) {
   const rows = groups.map((group) => {
     const link = `<a href="#/inventories/${encodeURIComponent(id)}/groups/${encodeURIComponent(group.name)}">${esc(group.name)}</a>`;
-    return `<tr><td data-label="${esc(t("name"))}">${link}</td><td data-label="${esc(t("hosts"))}">${esc(group.host_count)}</td><td data-label="${esc(t("groups"))}">${esc((group.children || []).join(", "))}</td></tr>`;
+    return `<tr><td data-label="${esc(t("name"))}">${link}</td><td data-label="${esc(t("hosts"))}">${esc(group.host_count)}</td><td class="group-children-cell" data-label="${esc(t("groups"))}">${groupChildCell(group.children, id, group.name)}</td></tr>`;
   });
   return `<div class="table-wrap inventory-groups-table"><table class="table"><thead><tr><th>${h("name")}</th><th>${h("hosts")}</th><th>${h("groups")}</th></tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
 }
 
 async function pageInventory(id) {
   if (!needTeam()) return;
-  const view = inventoryHostState();
-  const [item, projects, credentials, firstPage, groupPage] = await Promise.all([
+  const view = { ...inventoryHostState(), ...inventoryGroupState() };
+  const [item, projects, credentials, firstPage, firstGroupPage] = await Promise.all([
     api("GET", `/api/v1/inventories/${encodeURIComponent(id)}`),
     can("operator") ? api("GET", "/api/v1/projects") : Promise.resolve([]),
     api("GET", "/api/v1/credentials"),
     api("GET", inventoryHostUrl(id, view)),
-    api("GET", `/api/v1/inventories/${encodeURIComponent(id)}/groups`),
+    api("GET", inventoryGroupUrl(id, view)),
   ]);
   let page = firstPage;
+  let groupPage = firstGroupPage;
   const pages = () => Math.max(1, Math.ceil(Number(page.total) / view.size));
+  const groupPages = () => Math.max(1, Math.ceil(Number(groupPage.total) / view.groupSize));
   if (view.page > pages()) {
     view.page = pages();
     appState.setShownHash(inventoryHostHash(id, view));
     history.replaceState({ idx: (history.state && history.state.idx) || 0 }, "", appState.shownHash);
     page = await api("GET", inventoryHostUrl(id, view));
+  }
+  if (view.groupPage > groupPages()) {
+    view.groupPage = groupPages();
+    appState.setShownHash(inventoryHostHash(id, view));
+    history.replaceState({ idx: (history.state && history.state.idx) || 0 }, "", appState.shownHash);
+    groupPage = await api("GET", inventoryGroupUrl(id, view));
   }
   const notice = sourceNotice && sourceNotice.inventoryId === id ? sourceNotice : null;
   const external = (item.sources || []).some((source) => source.kind === "project" || source.kind === "netbox");
@@ -679,8 +792,13 @@ async function pageInventory(id) {
         <div class="row" id="host-pager" tabindex="-1"></div>
       </div>
       <div id="group-view"${view.tab === "hosts" ? " hidden" : ""}>
+        <div class="filter-bar">
+          <label class="field"><span>${h("search_groups")}</span><input class="search" id="group-search" type="search" value="${esc(view.groupSearch)}" placeholder="${h("search_groups")}" aria-label="${h("search_groups")}" autocomplete="off"></label>
+          <label class="field"><span>${h("page_size")}</span><select id="group-size" aria-label="${h("page_size")}">${[25, 50, 100].map((size) => `<option value="${size}"${size === view.groupSize ? " selected" : ""}>${size}</option>`).join("")}</select></label>
+        </div>
         <p class="small muted" id="group-total" tabindex="-1" aria-live="polite"></p>
         <div id="group-table"></div>
+        <div class="row" id="group-pager" tabindex="-1"></div>
       </div>
     </section>
     <section>
@@ -713,16 +831,49 @@ async function pageInventory(id) {
   const hostTable = document.querySelector("#host-table");
   const hostTotal = document.querySelector("#host-total");
   const hostPager = document.querySelector("#host-pager");
+  const groupSearch = document.querySelector("#group-search");
+  const groupSize = document.querySelector("#group-size");
   const groupTotal = document.querySelector("#group-total");
   const groupTable = document.querySelector("#group-table");
+  const groupPager = document.querySelector("#group-pager");
   const drawGroups = (data) => {
+    view.groupPage = Math.max(1, Number(data.page) || view.groupPage);
     const groups = data.groups || [];
-    groupTotal.textContent = groups.length
-      ? t("groups_shown", { count: groups.length })
-      : t("no_groups_yet");
+    const total = Number(data.total) || 0;
+    groupTotal.textContent = total
+      ? t("groups_shown_of_total", { shown: groups.length, total })
+      : view.groupSearch ? t("no_groups_match") : t("no_groups_yet");
     groupTable.innerHTML = groups.length
       ? inventoryGroupTable(groups, id)
-      : `<p class="small muted">${h("no_groups_yet")}</p>`;
+      : `<p class="small muted">${view.groupSearch ? h("no_groups_match") : h("no_groups_yet")}</p>${view.groupSearch ? `<button class="btn" id="clear-group-filter" type="button">${h("clear_filter")}</button>` : ""}`;
+    const totalPages = Math.max(1, Math.ceil(total / view.groupSize));
+    groupPager.innerHTML = totalPages > 1
+      ? `<button class="btn" type="button" data-group-page="${view.groupPage - 1}"${view.groupPage <= 1 ? " disabled" : ""}>${h("previous_page")}</button>
+        <span class="small muted">${h("page_of_pages", { page: view.groupPage, pages: totalPages })}</span>
+        <button class="btn" type="button" data-group-page="${view.groupPage + 1}"${view.groupPage >= totalPages ? " disabled" : ""}>${h("next_page")}</button>`
+      : "";
+  };
+  const focusGroups = (selector) => {
+    const target = selector ? document.querySelector(selector) : null;
+    (target || groupPager).focus();
+  };
+  const loadGroups = async (focus) => {
+    groupTotal.textContent = t("loading");
+    try {
+      const data = await api("GET", inventoryGroupUrl(id, view));
+      const totalPages = Math.max(1, Math.ceil(Number(data.total) / view.groupSize));
+      if (view.groupPage > totalPages) {
+        view.groupPage = totalPages;
+        rememberHash();
+        return loadGroups(focus);
+      }
+      groupPage = data;
+      drawGroups(data);
+      focusGroups(focus);
+    } catch (error) {
+      groupTotal.textContent = "";
+      handle(error);
+    }
   };
   const rememberHash = (push = false) => {
     const next = inventoryHostHash(id, view);
@@ -833,12 +984,48 @@ async function pageInventory(id) {
     rememberHash(true);
     loadHosts(`[data-host-page="${view.page}"]`);
   });
+  groupSearch.addEventListener("input", () => {
+    if (groupSearch.groupTimer) clearTimeout(groupSearch.groupTimer);
+    groupSearch.groupTimer = setTimeout(() => {
+      view.groupSearch = groupSearch.value.trim();
+      view.groupPage = 1;
+      rememberHash();
+      loadGroups("#group-search");
+    }, 200);
+  });
+  groupSize.addEventListener("change", () => {
+    view.groupSize = Number(groupSize.value) || 50;
+    view.groupPage = 1;
+    rememberHash(true);
+    loadGroups("#group-size");
+  });
+  groupPager.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-group-page]");
+    if (!button || button.disabled) return;
+    view.groupPage = Number(button.dataset.groupPage);
+    rememberHash(true);
+    loadGroups(`[data-group-page="${view.groupPage}"]`);
+  });
+  groupTable.addEventListener("click", (event) => {
+    const clear = event.target.closest("#clear-group-filter");
+    if (clear) {
+      view.groupSearch = "";
+      view.groupPage = 1;
+      groupSearch.value = "";
+      rememberHash();
+      loadGroups("#group-search");
+      return;
+    }
+    const more = event.target.closest("[data-group-child-more]");
+    if (more) openGroupChildList(more);
+  });
   drawHosts(page);
   drawGroups(groupPage);
   document.querySelectorAll("[data-inventory-tab]").forEach((button) => {
     button.addEventListener("click", () => {
       view.tab = button.dataset.inventoryTab === "groups" ? "groups" : "hosts";
       view.page = 1;
+      view.groupPage = 1;
       rememberHash(true);
       route();
     });
@@ -1196,25 +1383,47 @@ async function pageInventoryHost(id, name) {
 
 async function pageInventoryGroup(id, name) {
   if (!needTeam()) return;
-  const params = new URLSearchParams((location.hash || "").split("?")[1] || "");
-  const page = Math.max(1, Number(params.get("page")) || 1);
+  const state = inventoryGroupDetailState();
   const size = 50;
   const [item, group, templates] = await Promise.all([
     api("GET", `/api/v1/inventories/${encodeURIComponent(id)}`),
-    api("GET", `/api/v1/inventories/${encodeURIComponent(id)}/groups/${encodeURIComponent(name)}?page=${page}&page_size=${size}`),
+    api("GET", inventoryGroupDetailUrl(id, name, state)),
     can("operator") ? api("GET", "/api/v1/templates") : Promise.resolve([]),
   ]);
   const ansibleTemplates = (templates || []).filter((item) => item.tool === "ansible");
   const link = (groupName) => `<a href="#/inventories/${encodeURIComponent(id)}/groups/${encodeURIComponent(groupName)}">${esc(groupName)}</a>`;
-  const children = (group.children || []).map(link).join(", ") || `<span class="small muted">${h("no_child_groups")}</span>`;
   const parents = (group.parents || []).map(link).join(", ") || `<span class="small muted">${h("no_parent_groups")}</span>`;
   const vars = Array.isArray(group.effective_vars)
     ? group.effective_vars
     : Object.entries(group.vars || {}).map(([key, value]) => ({ name: key, value, origin: group.name }));
+  const childTotal = Number(group.children_total) || 0;
+  const childMatching = Number(group.children_matching) || 0;
+  const childPageSize = Number(group.children_page_size) || 50;
+  const childPages = Math.max(1, Math.ceil(childMatching / childPageSize));
+  const allChildren = group.name === "all"
+    && Number(group.group_total) > 1
+    && childTotal + 1 >= Number(group.group_total);
+  const children = group.children || [];
+  const childTable = children.length
+    ? inventoryGroupChildTable(children, id)
+    : `<p class="small muted">${state.childSearch ? h("no_child_groups_match") : h("no_child_groups")}</p>`;
+  const childPager = !allChildren && childPages > 1
+    ? `<div class="row" id="child-group-pager"><button class="btn" type="button" data-child-page="${state.childPage - 1}"${state.childPage <= 1 ? " disabled" : ""}>${h("previous_page")}</button><span class="small muted">${h("page_of_pages", { page: state.childPage, pages: childPages })}</span><button class="btn" type="button" data-child-page="${state.childPage + 1}"${state.childPage >= childPages ? " disabled" : ""}>${h("next_page")}</button></div>`
+    : "";
+  const childTotalText = childMatching
+    ? t("children_shown_of_total", { shown: children.length, total: childMatching })
+    : state.childSearch ? t("no_child_groups_match") : t("no_child_groups");
+  const childrenBlock = allChildren
+    ? `<p><a class="btn pill" href="#/inventories/${encodeURIComponent(id)}?tab=groups">${h("all_groups_count", { count: childTotal })}</a></p>`
+    : `<div class="filter-bar">
+        <label class="field"><span>${h("search_child_groups")}</span><input class="search" id="child-group-search" type="search" value="${esc(state.childSearch)}" placeholder="${h("search_child_groups")}" aria-label="${h("search_child_groups")}" autocomplete="off"></label>
+      </div>
+      <p class="small muted" id="child-group-total" tabindex="-1" aria-live="polite">${esc(childTotalText)}</p>
+      <div id="child-group-table">${childTable}</div>
+      ${childPager}`;
   const totalPages = Math.max(1, Math.ceil(Number(group.total) / size));
-  const base = `#/inventories/${encodeURIComponent(id)}/groups/${encodeURIComponent(name)}`;
   const pager = totalPages > 1
-    ? `<div class="row" id="group-pager"><button class="btn" type="button" data-group-page="${page - 1}"${page <= 1 ? " disabled" : ""}>${h("previous_page")}</button><span class="small muted">${h("page_of_pages", { page, pages: totalPages })}</span><button class="btn" type="button" data-group-page="${page + 1}"${page >= totalPages ? " disabled" : ""}>${h("next_page")}</button></div>`
+    ? `<div class="row" id="group-pager"><button class="btn" type="button" data-group-page="${state.page - 1}"${state.page <= 1 ? " disabled" : ""}>${h("previous_page")}</button><span class="small muted">${h("page_of_pages", { page: state.page, pages: totalPages })}</span><button class="btn" type="button" data-group-page="${state.page + 1}"${state.page >= totalPages ? " disabled" : ""}>${h("next_page")}</button></div>`
     : "";
   const hosts = group.hosts && group.hosts.length
     ? inventoryHostTable(group.hosts, { sort: "name" }, id)
@@ -1225,8 +1434,11 @@ async function pageInventoryGroup(id, name) {
     <section class="card">
       <h2>${h("group")}</h2>
       <p><strong>${esc(group.name)}</strong></p>
-      <p>${h("child_groups")}: ${children}</p>
       <p>${h("parent_groups")}: ${parents}</p>
+    </section>
+    <section class="card">
+      <h2>${h("child_groups")} (${childTotal})</h2>
+      ${childrenBlock}
     </section>
     <section class="card">
       <h2>${h("group_variables")}</h2>
@@ -1241,10 +1453,74 @@ async function pageInventoryGroup(id, name) {
     </section>
     ${launch}`);
   bindVariablesViews();
+  const rememberHash = (push = false) => {
+    const next = inventoryGroupDetailHash(id, name, state);
+    if (push) history.pushState({ idx: ((history.state && history.state.idx) || 0) + 1 }, "", next);
+    else history.replaceState({ idx: (history.state && history.state.idx) || 0 }, "", next);
+    appState.setShownHash(next);
+  };
+  if (!allChildren) {
+    const search = document.querySelector("#child-group-search");
+    const childTableNode = document.querySelector("#child-group-table");
+    const childTotalNode = document.querySelector("#child-group-total");
+    const childPagerNode = document.querySelector("#child-group-pager");
+    const drawChildren = (data) => {
+      const matching = Number(data.children_matching) || 0;
+      const rows = data.children || [];
+      childTableNode.innerHTML = rows.length
+        ? inventoryGroupChildTable(rows, id)
+        : `<p class="small muted">${state.childSearch ? h("no_child_groups_match") : h("no_child_groups")}</p>`;
+      childTotalNode.textContent = matching
+        ? t("children_shown_of_total", { shown: rows.length, total: matching })
+        : state.childSearch ? t("no_child_groups_match") : t("no_child_groups");
+      const pages = Math.max(1, Math.ceil(matching / childPageSize));
+      if (childPagerNode) {
+        childPagerNode.innerHTML = pages > 1
+          ? `<button class="btn" type="button" data-child-page="${state.childPage - 1}"${state.childPage <= 1 ? " disabled" : ""}>${h("previous_page")}</button><span class="small muted">${h("page_of_pages", { page: state.childPage, pages })}</span><button class="btn" type="button" data-child-page="${state.childPage + 1}"${state.childPage >= pages ? " disabled" : ""}>${h("next_page")}</button>`
+          : "";
+      }
+    };
+    const loadChildren = async (focus) => {
+      childTotalNode.textContent = t("loading");
+      try {
+        const data = await api("GET", inventoryGroupDetailUrl(id, name, state));
+        const pages = Math.max(1, Math.ceil((Number(data.children_matching) || 0) / childPageSize));
+        if (state.childPage > pages) {
+          state.childPage = pages;
+          rememberHash();
+          return loadChildren(focus);
+        }
+        drawChildren(data);
+        (focus ? document.querySelector(focus) : childPagerNode)?.focus();
+      } catch (error) {
+        childTotalNode.textContent = "";
+        handle(error);
+      }
+    };
+    search.addEventListener("input", () => {
+      if (search.childTimer) clearTimeout(search.childTimer);
+      search.childTimer = setTimeout(() => {
+        state.childSearch = search.value.trim();
+        state.childPage = 1;
+        rememberHash();
+        loadChildren("#child-group-search");
+      }, 200);
+    });
+    if (childPagerNode) {
+      childPagerNode.addEventListener("click", (event) => {
+        const button = event.target.closest("[data-child-page]");
+        if (!button || button.disabled) return;
+        state.childPage = Number(button.dataset.childPage);
+        rememberHash(true);
+        loadChildren(`[data-child-page="${state.childPage}"]`);
+      });
+    }
+  }
   document.querySelectorAll("[data-group-page]").forEach((button) => {
     button.addEventListener("click", () => {
       if (button.disabled) return;
-      go(Number(button.dataset.groupPage) > 1 ? `${base}?page=${button.dataset.groupPage}` : base);
+      state.page = Number(button.dataset.groupPage);
+      go(inventoryGroupDetailHash(id, name, state));
     });
   });
   bindInventoryLaunch("group-launch", "group-template", ansibleTemplates, { inventoryId: id, limit: group.name });

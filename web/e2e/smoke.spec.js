@@ -1993,3 +1993,47 @@ test("a weekly schedule needs a weekday and a positive end count", async ({ page
   await expect(dialog).toHaveCount(0);
   await expect(page.locator(".schedule-table tbody")).toContainText("Weekday guard");
 });
+
+test("a group with many children stays searchable and paged", async ({ page }) => {
+  test.setTimeout(60000);
+  await signInEnglish(page);
+  const headers = await teamHeaders(page);
+  const children = Array.from({ length: 65 }, (_, index) => `child_${String(index).padStart(2, "0")}`);
+  const others = Array.from({ length: 55 }, (_, index) => `other_${String(index).padStart(2, "0")}`);
+  const groups = ["big", ...children, ...others];
+  const body = `[all:children]\n${groups.join("\n")}\n\n[big:children]\n${children.join("\n")}\n`;
+  const created = await post(page.request, "/api/v1/inventories", {
+    headers,
+    data: { name: `Many groups ${Date.now().toString(36)}`, body },
+  });
+  expect(created.status()).toBe(201);
+  const inventory = await created.json();
+
+  await page.goto(`/#/inventories/${inventory.id}?tab=groups`);
+  await expect(page.getByRole("heading", { level: 1, name: inventory.name })).toBeVisible();
+  await expect(page.locator("#group-search")).toBeVisible();
+  await expect(page.locator("#group-pager")).toContainText("Page 1 of");
+  const bigRow = page.locator(".inventory-groups-table tbody tr").filter({
+    has: page.locator(`td:first-child a[href$="/groups/big"]`),
+  });
+  await expect(bigRow.locator("a.host-group-chip")).toHaveCount(2);
+  await expect(bigRow.locator(".host-group-more")).toHaveText("+63");
+
+  await page.locator("#group-search").fill("big");
+  await expect.poll(() => page.locator(".inventory-groups-table tbody tr").count()).toBe(1);
+  await expect(bigRow).toBeVisible();
+  await expect(page.locator("#group-total")).toContainText("1 of 1 groups");
+
+  await bigRow.getByRole("link", { name: "big", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Child groups (65)", exact: true })).toBeVisible();
+  await expect(page.locator("#child-group-search")).toBeVisible();
+  await expect(page.locator("#child-group-total")).toContainText("50 of 65 child groups");
+  await page.locator("#child-group-search").fill("child_64");
+  await expect(page.locator("#child-group-table tbody tr")).toHaveCount(1);
+  await expect(page.getByRole("link", { name: "child_64", exact: true })).toBeVisible();
+
+  await page.goto(`/#/inventories/${inventory.id}/groups/all`);
+  const allLink = page.getByRole("link", { name: "All 121 groups in the Groups tab", exact: true });
+  await expect(allLink).toBeVisible();
+  await expect(allLink).toHaveAttribute("href", `#/inventories/${inventory.id}?tab=groups`);
+});

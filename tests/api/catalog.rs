@@ -684,6 +684,8 @@ async fn catalog_data_endpoints_return_the_documented_shape() {
                 {"children": ["web", "db"], "host_count": 2, "name": "all", "vars": {}}
             ],
             "id": inventory_id.clone(),
+            "page": 1,
+            "page_size": 50,
             "total": 3
         })
     );
@@ -705,7 +707,12 @@ async fn catalog_data_endpoints_return_the_documented_shape() {
         group,
         json!({
             "children": [],
+            "children_matching": 0,
+            "children_page": 1,
+            "children_page_size": 50,
+            "children_total": 0,
             "effective_vars": [],
+            "group_total": 3,
             "host_count": 1,
             "hosts": [{
                 "groups": ["web"],
