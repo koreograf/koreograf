@@ -1244,7 +1244,7 @@ dependencies = [
 
 [[package]]
 name = "koreograf"
-version = "0.1.0-alpha.19"
+version = "0.1.0-alpha.20"
 dependencies = [
  "anyhow",
  "async-stream",
