@@ -8,7 +8,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::Request;
 use axum::http::{HeaderMap, StatusCode};
@@ -434,6 +434,113 @@ web-1
     let shared = vars.iter().find(|item| item.name == "shared").unwrap();
     assert_eq!(shared.value, "web");
     assert_eq!(shared.origin, "web");
+}
+
+#[test]
+fn layered_inventory_depth_walk_stays_bounded() {
+    let layers = 30;
+    let mut body = String::new();
+    for layer in 0..layers {
+        body.push_str(&format!("[g{layer}a:vars]\nlevel=g{layer}a\n"));
+        body.push_str(&format!("[g{layer}b:vars]\nlevel=g{layer}b\n"));
+    }
+    for layer in 1..layers {
+        for suffix in ["a", "b"] {
+            body.push_str(&format!("[g{layer}{suffix}:children]\n"));
+            body.push_str(&format!("g{}a\ng{}b\n", layer - 1, layer - 1));
+        }
+    }
+    body.push_str(&format!("[g{}a]\nh1\n", layers - 1));
+
+    let started = Instant::now();
+    let data = parse_inventory(&body);
+    let vars = effective_vars(&data, "h1");
+    let elapsed = started.elapsed();
+    let limit = if cfg!(debug_assertions) {
+        Duration::from_secs(10)
+    } else {
+        Duration::from_millis(100)
+    };
+    assert!(
+        elapsed < limit,
+        "{layers} layers took {elapsed:?}, limit {limit:?}"
+    );
+    let expected = format!("g{}a", layers - 1);
+    assert_eq!(
+        vars.iter()
+            .find(|item| item.name == "level")
+            .map(|item| item.value.as_str()),
+        Some(expected.as_str())
+    );
+}
+
+#[test]
+fn a_ten_thousand_group_chain_resolves_in_linear_time() {
+    let groups = 10_000;
+    let mut body = String::new();
+    for group in 0..groups {
+        body.push_str(&format!("[c{group}:vars]\nlevel={group}\n"));
+    }
+    for group in 1..groups {
+        body.push_str(&format!("[c{group}:children]\nc{}\n", group - 1));
+    }
+    body.push_str(&format!("[c{}]\nh1\n", groups - 1));
+
+    let started = Instant::now();
+    let data = parse_inventory(&body);
+    let vars = effective_vars(&data, "h1");
+    let elapsed = started.elapsed();
+    let limit = if cfg!(debug_assertions) {
+        Duration::from_secs(10)
+    } else {
+        Duration::from_secs(1)
+    };
+    assert!(
+        elapsed < limit,
+        "{groups} groups took {elapsed:?}, limit {limit:?}"
+    );
+    let expected = (groups - 1).to_string();
+    assert_eq!(
+        vars.iter()
+            .find(|item| item.name == "level")
+            .map(|item| item.value.as_str()),
+        Some(expected.as_str())
+    );
+    assert_eq!(group_hosts(&data, &format!("c{}", groups - 1)).len(), 1);
+}
+
+#[test]
+fn a_group_cycle_terminates_with_a_defined_depth() {
+    let body = "\
+[a:children]
+b
+[b:children]
+a
+[a:vars]
+level=a
+[b:vars]
+level=b
+[a]
+h1
+";
+    let data = parse_inventory(body);
+    let vars = effective_vars(&data, "h1");
+    assert_eq!(host_groups(&data, "h1"), vec!["a", "b"]);
+    assert_eq!(
+        vars.iter()
+            .find(|item| item.name == "level")
+            .map(|item| item.value.as_str()),
+        Some("b")
+    );
+    assert_eq!(group_hosts(&data, "a").len(), 1);
+    let group = effective_group_vars(&data, "a");
+    assert_eq!(
+        group
+            .iter()
+            .find(|item| item.name == "level")
+            .map(|item| item.value.as_str()),
+        Some("b")
+    );
 }
 
 #[test]
