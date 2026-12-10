@@ -660,6 +660,8 @@ a.btn { display: inline-block; text-decoration: none; }
 .filter-bar { display: flex; flex-wrap: wrap; gap: 12px 16px; align-items: end; }
 .filter-bar > .search { margin: 0; }
 .filter-bar > .field .search { margin: 0; }
+.field-row > .search { margin-bottom: 0; }
+.field-row > .field > .search { margin-bottom: 0; }
 .filter-bar > .field { min-width: 0; }
 .filter-bar > .field select { min-width: 0; max-width: 100%; }
 .main input[type="file"] { width: 100%; min-width: 0; max-width: 100%; }

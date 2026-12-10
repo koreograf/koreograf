@@ -84,8 +84,20 @@ test("the jobs filter bar aligns its controls on one baseline", () => {
   assert.match(jobs, /class="filter-bar">[\s\S]*?id="job-search"[\s\S]*?id="job-only-failed"/);
 });
 
-test("the schedule overlay uses the shared wide form layout", () => {
+test("the field-row controls share one baseline", () => {
   const css = stylesheet();
+  const row = rule(css, ".field-row");
+  assert.ok(row, "the field-row rule is missing");
+  assert.match(row[1], /align-items:\s*end;/);
+  const search = rule(css, ".field-row > .search");
+  assert.ok(search, "the field-row search reset is missing");
+  assert.match(search[1], /margin-bottom:\s*0;/);
+  const nested = rule(css, ".field-row > .field > .search");
+  assert.ok(nested, "the nested field-row search reset is missing");
+  assert.match(nested[1], /margin-bottom:\s*0;/);
+});
+
+test("the schedule overlay uses the shared wide form layout", () => {  const css = stylesheet();
   assert.ok(css.includes(".schedule-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(15rem, 19rem);"));
   const fields = rule(css, ".schedule-fields");
   assert.ok(fields, "the schedule fields rule is missing");
