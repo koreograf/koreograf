@@ -20,7 +20,8 @@ pub(crate) const UPDATE_PROFILE_PASSWORD: &str =
     "UPDATE users SET display_name = ?2, email = ?3, password_hash = ?4 WHERE id = ?1";
 pub(crate) const UPDATE_PROFILE: &str =
     "UPDATE users SET display_name = ?2, email = ?3 WHERE id = ?1";
-pub(crate) const UPDATE_PASSWORD_HASH: &str = "UPDATE users SET password_hash = ?2 WHERE id = ?1";
+pub(crate) const UPDATE_PASSWORD_HASH: &str =
+    "UPDATE users SET password_hash = ?2 WHERE id = ?1 AND password_hash = ?3";
 pub(crate) const SET_USER_EMAIL: &str = "UPDATE users SET email = ?2 WHERE id = ?1";
 pub(crate) const UPDATE_USER_PASSWORD: &str = "UPDATE users SET display_name = ?2, is_admin = ?3,
         disabled = ?4, password_hash = ?5
@@ -342,9 +343,16 @@ pub(crate) fn create_session(
     Ok(())
 }
 
-pub(crate) fn set_password_hash(c: &Connection, id: &str, password_hash: &str) -> AppResult<()> {
-    c.execute(UPDATE_PASSWORD_HASH, params![id, password_hash])?;
-    Ok(())
+pub(crate) fn set_password_hash(
+    c: &Connection,
+    id: &str,
+    expected_hash: &str,
+    password_hash: &str,
+) -> AppResult<bool> {
+    Ok(c.execute(
+        UPDATE_PASSWORD_HASH,
+        params![id, password_hash, expected_hash],
+    )? > 0)
 }
 
 pub(crate) fn delete_session(c: &Connection, token: &str) -> AppResult<()> {

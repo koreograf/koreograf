@@ -43,7 +43,7 @@ Backups and imports follow the same rule. An older backup is migrated after it i
 
 A downgrade is not supported; restore a backup instead.
 
-`koreograf db migrate` applies the PostgreSQL migrations to the empty target before copying. The target then ends on the same schema version as the SQLite source. `tests/upgrade.rs` opens databases created by 0.1.0-alpha.12 and 0.1.0-alpha.15 on both engines. It checks that users, teams, templates, jobs, host results, workflows, activity, API tokens, sessions, hook deliveries, and inventories with variables survive the upgrade.
+`koreograf db migrate` applies the PostgreSQL migrations to the empty target before copying. The target then ends on the same schema version as the SQLite source. `tests/upgrade.rs` opens databases created by 0.1.0-alpha.12 and 0.1.0-alpha.15 on both engines. It checks that users, teams, templates, jobs, host results, workflows, activity, API tokens, hook deliveries, and inventories with variables survive the upgrade. Sessions do not survive. Migration `0022_hashed_session_tokens` deletes them, so every user signs in again.
 
 The alpha.15 fixture is the checked path from the last alpha into later builds. The alpha.12 test stays for an older alpha that already records the baseline marker. A beta fixture joins it when the beta line starts.
 

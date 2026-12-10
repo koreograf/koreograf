@@ -15,8 +15,8 @@ mod auth_tests {
     use crate::db::Template;
     use crate::features::identity::service::{
         clear_cookie, client_source_from, command_matches_template, record_failure_at,
-        remaining_at, session_cookie, SignInKey, SIGNIN_FAILURE_LIMIT, SIGNIN_FAILURE_WINDOW,
-        SIGNIN_LOCKOUT, SIGNIN_TRACKED_KEYS,
+        rehash_password, remaining_at, session_cookie, SignInKey, SIGNIN_FAILURE_LIMIT,
+        SIGNIN_FAILURE_WINDOW, SIGNIN_LOCKOUT, SIGNIN_TRACKED_KEYS,
     };
 
     fn signin_key(username: &str, source: &str) -> SignInKey {
@@ -153,6 +153,73 @@ mod auth_tests {
             clear_cookie(true),
             "koreograf_session=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0; Secure"
         );
+    }
+
+    #[test]
+    fn a_rehash_does_not_overwrite_a_newer_password() {
+        use crate::config::{Config, CookieSecure, LocalJobs, RunnerMode};
+        use crate::crypto::{hash_password, verify_password};
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("koreograf-rehash-race-{nanos}"));
+        let state = crate::boot(Config {
+            bind: "127.0.0.1:0".into(),
+            data_dir: dir.clone(),
+            web_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("web"),
+            examples_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples"),
+            admin_user: "admin".into(),
+            admin_password: Some("test-admin-pass".into()),
+            runner: RunnerMode::Local,
+            container_image: false,
+            job_timeout_secs: 60,
+            job_output_lines: 8_000,
+            job_log_retention_days: 30,
+            workflow_run_retention_days: 90,
+            hook_delivery_retention_days: 30,
+            max_concurrent_jobs: 4,
+            max_concurrent_jobs_per_team: 4,
+            local_jobs: LocalJobs::All,
+            project_roots: Vec::new(),
+            hsts: false,
+            cookie_secure: CookieSecure::Auto,
+            trusted_proxy: false,
+            mcp: true,
+            public_url: Vec::new(),
+            data_host: None,
+            ldap: None,
+        })
+        .expect("boot");
+        let store = state.store();
+        let user = store
+            .user_by_username("admin")
+            .expect("lookup")
+            .expect("admin");
+        let old = "pbkdf2$120000$fb993fd3e9827ddba933bab117533724$0d8f2ae7617b9699c0a92895332bbf53078e2e5f69c342e9ae328a0eb26cf34d";
+        let current = user.password_hash.as_deref().expect("seeded hash");
+        assert!(store
+            .set_password_hash(&user.id, current, old)
+            .expect("old hash"));
+        let earlier = store
+            .user_by_username("admin")
+            .expect("lookup")
+            .expect("admin");
+        assert_eq!(earlier.password_hash.as_deref(), Some(old));
+        let newer = hash_password("a-newer-password");
+        assert!(store
+            .set_password_hash(&user.id, old, &newer)
+            .expect("newer hash"));
+        rehash_password(&state, &earlier, "koreograf-fixture-password").expect("rehash");
+        let after = store
+            .user_by_username("admin")
+            .expect("lookup")
+            .expect("admin");
+        let stored = after.password_hash.as_deref().expect("hash");
+        assert!(verify_password(stored, "a-newer-password"));
+        assert!(!verify_password(stored, "koreograf-fixture-password"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     fn template(spec: &str) -> Template {

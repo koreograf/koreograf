@@ -195,7 +195,12 @@ pub(crate) trait Backend: Send + Sync {
         email: Option<&str>,
         password_hash: Option<&str>,
     ) -> AppResult<()>;
-    fn set_password_hash(&self, id: &str, password_hash: &str) -> AppResult<()>;
+    fn set_password_hash(
+        &self,
+        id: &str,
+        expected_hash: &str,
+        password_hash: &str,
+    ) -> AppResult<bool>;
     fn set_user_email(&self, id: &str, email: Option<&str>) -> AppResult<()>;
     fn update_user(
         &self,
@@ -875,9 +880,14 @@ impl Backend for SqliteBackend {
         identity_store::update_profile(&conn, id, display_name, email, password_hash)
     }
 
-    fn set_password_hash(&self, id: &str, password_hash: &str) -> AppResult<()> {
+    fn set_password_hash(
+        &self,
+        id: &str,
+        expected_hash: &str,
+        password_hash: &str,
+    ) -> AppResult<bool> {
         let conn = lock(&self.conn)?;
-        identity_store::set_password_hash(&conn, id, password_hash)
+        identity_store::set_password_hash(&conn, id, expected_hash, password_hash)
     }
 
     fn set_user_email(&self, id: &str, email: Option<&str>) -> AppResult<()> {
@@ -2525,15 +2535,20 @@ impl Backend for PostgresBackend {
         })
     }
 
-    fn set_password_hash(&self, id: &str, password_hash: &str) -> AppResult<()> {
+    fn set_password_hash(
+        &self,
+        id: &str,
+        expected_hash: &str,
+        password_hash: &str,
+    ) -> AppResult<bool> {
         self.with_client(|client| async move {
-            client
+            let changed = client
                 .execute(
                     &store::sql::postgres(identity_store::UPDATE_PASSWORD_HASH),
-                    &[&id, &password_hash],
+                    &[&id, &password_hash, &expected_hash],
                 )
                 .await?;
-            Ok(())
+            Ok(changed > 0)
         })
     }
 

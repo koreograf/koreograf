@@ -175,7 +175,8 @@ pub(crate) fn rehash_password(state: &Shared, user: &User, password: &str) -> Ap
     }
     state
         .store()
-        .set_password_hash(&user.id, &hash_password(password))
+        .set_password_hash(&user.id, stored, &hash_password(password))?;
+    Ok(())
 }
 
 fn dummy_hash() -> &'static str {
