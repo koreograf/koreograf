@@ -580,6 +580,74 @@ h1
 }
 
 #[test]
+fn a_self_looping_group_stays_behind_a_plain_group() {
+    let body = "\
+[a:children]
+a
+[a:vars]
+v=a
+[a]
+h1
+[b:vars]
+v=b
+[b]
+h1
+";
+    let data = parse_inventory(body);
+    let ordered = ordered_groups(&data, &host_groups(&data, "h1"));
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["b", "a"]
+    );
+    let vars = effective_vars(&data, "h1");
+    assert_eq!(
+        vars.iter()
+            .find(|item| item.name == "v")
+            .map(|item| item.value.as_str()),
+        Some("a")
+    );
+}
+
+#[test]
+fn a_three_group_cycle_shares_one_depth() {
+    let body = "\
+[c:children]
+b
+[b:children]
+a
+[a:children]
+c
+[a:vars]
+v=a
+[b:vars]
+v=b
+[c:vars]
+v=c
+[a]
+h1
+";
+    let data = parse_inventory(body);
+    let ordered = ordered_groups(&data, &host_groups(&data, "h1"));
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a", "b", "c"]
+    );
+    let vars = effective_vars(&data, "h1");
+    assert_eq!(
+        vars.iter()
+            .find(|item| item.name == "v")
+            .map(|item| item.value.as_str()),
+        Some("c")
+    );
+}
+
+#[test]
 fn computes_effective_variables_for_yaml() {
     let body = "\
 all:

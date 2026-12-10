@@ -718,54 +718,130 @@ fn group_depths(data: &InventoryData) -> BTreeMap<String, usize> {
     let mut names: BTreeSet<String> = data.groups.iter().map(|group| group.name.clone()).collect();
     names.extend(parents.keys().cloned());
     names.extend(children.keys().cloned());
-    let mut pending: BTreeMap<String, usize> = names
+    let components = group_components(&names, &children, &parents);
+    let depths = component_depths(&components, &parents);
+    components
         .iter()
-        .map(|name| (name.clone(), parents.get(name).map_or(0, Vec::len)))
-        .collect();
-    let mut unresolved: BTreeSet<String> = pending
-        .iter()
-        .filter(|(_, count)| **count > 0)
-        .map(|(name, _)| name.clone())
-        .collect();
-    let mut depths: BTreeMap<String, usize> = names
-        .iter()
-        .filter(|name| !unresolved.contains(*name))
-        .map(|name| (name.clone(), 0))
-        .collect();
-    let mut ready: VecDeque<String> = depths.keys().cloned().collect();
-    while let Some(name) = ready.pop_front().or_else(|| {
-        let name = unresolved.pop_first()?;
-        let depth = parents
-            .get(&name)
-            .and_then(|items| items.iter().filter_map(|parent| depths.get(parent)).max())
-            .map_or(0, |depth| depth.saturating_add(1));
-        depths.insert(name.clone(), depth);
-        if let Some(count) = pending.get_mut(&name) {
-            *count = 0;
-        }
-        Some(name)
-    }) {
-        let depth = depths.get(&name).copied().unwrap_or(0);
-        let Some(items) = children.get(&name) else {
+        .map(|(name, component)| {
+            let depth = depths.get(component).copied().unwrap_or(0);
+            (name.clone(), depth)
+        })
+        .collect()
+}
+
+fn group_components(
+    names: &BTreeSet<String>,
+    children: &BTreeMap<String, Vec<String>>,
+    parents: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, usize> {
+    let order = finish_order(names, children);
+    let mut components: BTreeMap<String, usize> = BTreeMap::new();
+    let mut next = 0;
+    for start in order.iter().rev() {
+        if components.contains_key(start) {
             continue;
-        };
-        for child in items {
-            if pending.get(child).copied() == Some(0) {
+        }
+        let mut pending = vec![start.clone()];
+        while let Some(name) = pending.pop() {
+            if components.contains_key(&name) {
                 continue;
             }
-            let entry = depths.entry(child.clone()).or_insert(0);
-            *entry = (*entry).max(depth.saturating_add(1));
-            if let Some(count) = pending.get_mut(child) {
-                *count = count.saturating_sub(1);
-                if *count == 0 {
-                    unresolved.remove(child);
-                    ready.push_back(child.clone());
+            components.insert(name.clone(), next);
+            if let Some(items) = parents.get(&name) {
+                for parent in items {
+                    if !components.contains_key(parent) {
+                        pending.push(parent.clone());
+                    }
+                }
+            }
+        }
+        next += 1;
+    }
+    components
+}
+
+fn finish_order(names: &BTreeSet<String>, children: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut order = Vec::new();
+    for start in names {
+        if visited.contains(start) {
+            continue;
+        }
+        let mut pending = vec![(start.clone(), false)];
+        while let Some((name, expanded)) = pending.pop() {
+            if expanded {
+                order.push(name);
+                continue;
+            }
+            if !visited.insert(name.clone()) {
+                continue;
+            }
+            pending.push((name.clone(), true));
+            if let Some(items) = children.get(&name) {
+                for child in items.iter().rev() {
+                    if !visited.contains(child) {
+                        pending.push((child.clone(), false));
+                    }
                 }
             }
         }
     }
-    for name in names {
-        depths.entry(name).or_insert(0);
+    order
+}
+
+fn component_depths(
+    components: &BTreeMap<String, usize>,
+    parents: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<usize, usize> {
+    let count = components.values().copied().max().map_or(0, |max| max + 1);
+    let mut children: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    let mut pending: BTreeMap<usize, usize> = (0..count).map(|index| (index, 0)).collect();
+    let mut cyclic: BTreeSet<usize> = BTreeSet::new();
+    for (name, component) in components {
+        let Some(items) = parents.get(name) else {
+            continue;
+        };
+        for parent in items {
+            let Some(parent_component) = components.get(parent).copied() else {
+                continue;
+            };
+            if parent_component == *component {
+                cyclic.insert(*component);
+            } else {
+                children
+                    .entry(parent_component)
+                    .or_default()
+                    .push(*component);
+                if let Some(count) = pending.get_mut(component) {
+                    *count = count.saturating_add(1);
+                }
+            }
+        }
+    }
+    let mut ready: VecDeque<usize> = pending
+        .iter()
+        .filter(|(_, count)| **count == 0)
+        .map(|(component, _)| *component)
+        .collect();
+    let mut depths: BTreeMap<usize, usize> = ready
+        .iter()
+        .map(|component| (*component, usize::from(cyclic.contains(component))))
+        .collect();
+    while let Some(component) = ready.pop_front() {
+        let depth = depths.get(&component).copied().unwrap_or(0);
+        let Some(items) = children.get(&component) else {
+            continue;
+        };
+        for child in items {
+            let entry = depths.entry(*child).or_insert(0);
+            *entry = (*entry).max(depth.saturating_add(1));
+            if let Some(count) = pending.get_mut(child) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    ready.push_back(*child);
+                }
+            }
+        }
     }
     depths
 }
