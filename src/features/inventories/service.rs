@@ -722,23 +722,43 @@ fn group_depths(data: &InventoryData) -> BTreeMap<String, usize> {
         .iter()
         .map(|name| (name.clone(), parents.get(name).map_or(0, Vec::len)))
         .collect();
+    let mut unresolved: BTreeSet<String> = pending
+        .iter()
+        .filter(|(_, count)| **count > 0)
+        .map(|(name, _)| name.clone())
+        .collect();
     let mut depths: BTreeMap<String, usize> = names
         .iter()
-        .filter(|name| pending.get(*name) == Some(&0))
+        .filter(|name| !unresolved.contains(*name))
         .map(|name| (name.clone(), 0))
         .collect();
     let mut ready: VecDeque<String> = depths.keys().cloned().collect();
-    while let Some(name) = ready.pop_front() {
+    while let Some(name) = ready.pop_front().or_else(|| {
+        let name = unresolved.pop_first()?;
+        let depth = parents
+            .get(&name)
+            .and_then(|items| items.iter().filter_map(|parent| depths.get(parent)).max())
+            .map_or(0, |depth| depth.saturating_add(1));
+        depths.insert(name.clone(), depth);
+        if let Some(count) = pending.get_mut(&name) {
+            *count = 0;
+        }
+        Some(name)
+    }) {
         let depth = depths.get(&name).copied().unwrap_or(0);
         let Some(items) = children.get(&name) else {
             continue;
         };
         for child in items {
+            if pending.get(child).copied() == Some(0) {
+                continue;
+            }
             let entry = depths.entry(child.clone()).or_insert(0);
             *entry = (*entry).max(depth.saturating_add(1));
             if let Some(count) = pending.get_mut(child) {
                 *count = count.saturating_sub(1);
                 if *count == 0 {
+                    unresolved.remove(child);
                     ready.push_back(child.clone());
                 }
             }

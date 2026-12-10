@@ -544,6 +544,42 @@ h1
 }
 
 #[test]
+fn a_group_cycle_keeps_its_outside_parent_before_it() {
+    let body = "\
+[x:children]
+a
+[a:children]
+b
+[b:children]
+a
+[x:vars]
+v=x
+[a:vars]
+v=a
+[b:vars]
+v=b
+[b]
+h1
+";
+    let data = parse_inventory(body);
+    let ordered = ordered_groups(&data, &host_groups(&data, "h1"));
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["x", "a", "b"]
+    );
+    let vars = effective_vars(&data, "h1");
+    assert_eq!(
+        vars.iter()
+            .find(|item| item.name == "v")
+            .map(|item| item.value.as_str()),
+        Some("b")
+    );
+}
+
+#[test]
 fn computes_effective_variables_for_yaml() {
     let body = "\
 all:
