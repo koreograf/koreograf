@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.1.0-alpha.20](https://github.com/koreograf/koreograf/compare/v0.1.0-alpha.19...v0.1.0-alpha.20) (2026-12-09)
+
+
+### Features
+
+* add a guided constructed inventory form ([#913](https://github.com/koreograf/koreograf/issues/913)) ([cda0a6b](https://github.com/koreograf/koreograf/commit/cda0a6bfec50227f0a3038407db5643fe6122be1))
+* add constructed inventories ([#907](https://github.com/koreograf/koreograf/issues/907)) ([741ebe2](https://github.com/koreograf/koreograf/commit/741ebe2cba341a9d3527b7f26cac79e38b4274f9))
+* color ansible and tofu log patterns ([#904](https://github.com/koreograf/koreograf/issues/904)) ([1f74908](https://github.com/koreograf/koreograf/commit/1f74908360469c735999f058005c18e7d6acc423))
+
+
+### Bug Fixes
+
+* align the inventory host search ([#908](https://github.com/koreograf/koreograf/issues/908)) ([a6007de](https://github.com/koreograf/koreograf/commit/a6007decf0f8a0d74d46413933d694f8808e11cb))
+* make long group child lists readable ([#910](https://github.com/koreograf/koreograf/issues/910)) ([24f618f](https://github.com/koreograf/koreograf/commit/24f618f3ef21f4b2d288eaf960ed545fac8cba0d))
+* shorten long host group lists ([#909](https://github.com/koreograf/koreograf/issues/909)) ([f1759bc](https://github.com/koreograf/koreograf/commit/f1759bcbb28d8e88ea0485a4ea168c2cbedf1bca))
+
 ## [0.1.0-alpha.19](https://github.com/koreograf/koreograf/compare/v0.1.0-alpha.18...v0.1.0-alpha.19) (2026-12-07)
 
 
