@@ -23,8 +23,8 @@ use super::service::{
     authenticate, clear_cookie, client_source, directory_unreachable, disabled_sign_in,
     forget_setup_password, ldap_failure_hint, local_password_ok, new_password, new_username,
     normalize, prepare_token, profile_email, profile_json, provision_ldap, read_cookie,
-    request_cookie_secure, require_admin, session_response, signin_failed, signin_remaining,
-    signin_succeeded, throttled, trimmed_display, PASSWORD_MIN_CHARS,
+    rehash_password, request_cookie_secure, require_admin, session_response, signin_failed,
+    signin_remaining, signin_succeeded, throttled, trimmed_display, PASSWORD_MIN_CHARS,
 };
 
 pub(crate) fn routes() -> Router<Shared> {
@@ -84,6 +84,7 @@ pub async fn login(
     }
     if local_password_ok(local.as_ref(), &body.password) {
         if let Some(user) = local {
+            rehash_password(&state, &user, &body.password)?;
             return start_session(&state, &headers, user, &username, &source);
         }
     }

@@ -625,6 +625,41 @@ async fn a_rejected_sign_in_uses_one_message_and_keeps_the_username() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn signing_in_with_an_old_password_hash_rehashes_it() {
+    let harness = TestApp::boot("signin-rehash", Options::default());
+    let app = harness.app.clone();
+    harness
+        .execute_sql(
+            "UPDATE users SET password_hash = \
+             'pbkdf2$120000$fb993fd3e9827ddba933bab117533724$0d8f2ae7617b9699c0a92895332bbf53078e2e5f69c342e9ae328a0eb26cf34d' \
+             WHERE username = 'admin'",
+        )
+        .await;
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/v1/login",
+        None,
+        None,
+        Some(json!({
+            "username": "admin",
+            "password": "koreograf-fixture-password",
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    assert!(cookie.is_some());
+    let stored = harness
+        .sql_text("SELECT password_hash FROM users WHERE username = 'admin'")
+        .await;
+    assert!(
+        stored[0].starts_with("pbkdf2$600000$"),
+        "the old hash was not rehashed: {}",
+        stored[0]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn api_tokens_authenticate_and_revoke() {
     let harness = TestApp::boot_sqlite("tokens", Options::default());
     let state = harness.state.clone();
@@ -1890,6 +1925,19 @@ async fn browser_sessions_list_current_flags_and_revoke_one_owner_at_a_time() {
     let cookie_b = cookie_b.expect("second admin cookie");
     assert_ne!(cookie_a, cookie_b);
 
+    let stored = harness.sql_text("SELECT token FROM sessions").await;
+    assert_eq!(stored.len(), 2, "{stored:?}");
+    for token in &stored {
+        assert_eq!(token.len(), 64, "{token}");
+        for cookie in [&cookie_a, &cookie_b] {
+            let presented = cookie.split('=').nth(1).expect("cookie token");
+            assert_ne!(
+                token, presented,
+                "the cookie token was stored in plain text"
+            );
+        }
+    }
+
     let (status, listed, _) = call(
         &app,
         "GET",
@@ -2647,7 +2695,7 @@ async fn an_ldap_profile_update_keeps_the_directory_password() {
     harness
         .execute_sql(
             "INSERT INTO sessions (token, id, user_id, created_at, last_seen_at, expires_at)
-             VALUES ('ldap-profile-token', 'ldap-profile-session', 'ldap-profile-user', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2099-01-01T00:00:00Z')",
+             VALUES ('f4bc970c0f14dc50ad42b0b69f8f90de66e886f61855dac9dbc534a686202e66', 'ldap-profile-session', 'ldap-profile-user', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z', '2099-01-01T00:00:00Z')",
         )
         .await;
     let cookie = "koreograf_session=ldap-profile-token";

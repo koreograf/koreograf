@@ -166,6 +166,18 @@ pub fn local_password_ok(user: Option<&User>, password: &str) -> bool {
     matches && user.is_some_and(|item| item.password_hash.is_some())
 }
 
+pub(crate) fn rehash_password(state: &Shared, user: &User, password: &str) -> AppResult<()> {
+    let Some(stored) = user.password_hash.as_deref() else {
+        return Ok(());
+    };
+    if !crypto::password_needs_rehash(stored) {
+        return Ok(());
+    }
+    state
+        .store()
+        .set_password_hash(&user.id, &hash_password(password))
+}
+
 fn dummy_hash() -> &'static str {
     static DUMMY: OnceLock<String> = OnceLock::new();
     DUMMY.get_or_init(|| hash_password("not-a-real-password"))
