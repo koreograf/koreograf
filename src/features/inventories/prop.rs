@@ -397,9 +397,13 @@ proptest! {
         prop_assume!(body.len() <= MAX_STATIC_BYTES);
         let error = find_ini_error(&body);
         let valid = validate_static_inventory(&body);
-        prop_assert_eq!(error.is_none(), valid.is_ok(), "{}", body);
+        if error.is_some() {
+            prop_assert!(valid.is_err(), "{}", body);
+            return Ok(());
+        }
+        let data = parse_inventory(&body);
+        prop_assert_eq!(valid.is_ok(), first_cycle_group(&data).is_none(), "{}", body);
         if valid.is_ok() {
-            let data = parse_inventory(&body);
             prop_assert!(data.hosts.len() <= MAX_STATIC_HOSTS);
             prop_assert!(data.groups.len() <= MAX_STATIC_GROUPS);
         }

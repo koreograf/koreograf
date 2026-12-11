@@ -21,7 +21,6 @@ use super::model::{
 };
 
 const PAGE_SIZE: usize = 100;
-const MAX_CYCLE_STEPS: usize = 1_000_000;
 
 /// At most this many `group_vars` and `host_vars` files are read per inventory.
 pub const MAX_VAR_FILES: usize = 200;
@@ -484,7 +483,7 @@ pub fn validate_static_inventory(body: &str) -> AppResult<()> {
             ));
         }
         let data = parse_yaml_inventory(body);
-        return check_static_counts(data.hosts.len(), data.groups.len());
+        return check_static_data(&data);
     }
     let scan = scan_ini(body);
     if let Some(line) = scan.error {
@@ -493,7 +492,50 @@ pub fn validate_static_inventory(body: &str) -> AppResult<()> {
             [("line", line.to_string())],
         ));
     }
+    let data = parse_ini(body);
+    if let Some(group) = first_cycle_group(&data) {
+        return Err(ApiError::bad_vars(
+            "inventory_group_cycle",
+            [("group", group)],
+        ));
+    }
     check_static_counts(scan.hosts, scan.groups)
+}
+
+fn check_static_data(data: &InventoryData) -> AppResult<()> {
+    if let Some(group) = first_cycle_group(data) {
+        return Err(ApiError::bad_vars(
+            "inventory_group_cycle",
+            [("group", group)],
+        ));
+    }
+    check_static_counts(data.hosts.len(), data.groups.len())
+}
+
+pub(crate) fn first_cycle_group(data: &InventoryData) -> Option<String> {
+    let parents = parent_map(data);
+    let children = children_map(data);
+    let mut names: BTreeSet<String> = data.groups.iter().map(|group| group.name.clone()).collect();
+    names.extend(parents.keys().cloned());
+    names.extend(children.keys().cloned());
+    let components = group_components(&names, &children, &parents);
+    let mut sizes: BTreeMap<usize, usize> = BTreeMap::new();
+    for component in components.values() {
+        let size = sizes.entry(*component).or_insert(0);
+        *size = size.saturating_add(1);
+    }
+    for (name, component) in &components {
+        if sizes.get(component).copied().unwrap_or(0) > 1 {
+            return Some(name.clone());
+        }
+        if parents
+            .get(name)
+            .is_some_and(|items| items.iter().any(|parent| parent == name))
+        {
+            return Some(name.clone());
+        }
+    }
+    None
 }
 
 /// Find the first line of a YAML inventory that cannot be parsed.
@@ -569,9 +611,14 @@ pub fn effective_vars(data: &InventoryData, host_name: &str) -> Vec<EffectiveVar
     let Some(host) = data.hosts.iter().find(|host| host.name == host_name) else {
         return Vec::new();
     };
+    let by_name: BTreeMap<&str, &InventoryGroup> = data
+        .groups
+        .iter()
+        .map(|group| (group.name.as_str(), group))
+        .collect();
     let mut vars = BTreeMap::new();
     for (_, group) in ordered_groups(data, &host_groups(data, host_name)) {
-        if let Some(item) = data.groups.iter().find(|item| item.name == group) {
+        if let Some(item) = by_name.get(group.as_str()) {
             apply_group_vars(&mut vars, item);
         }
     }
@@ -601,9 +648,14 @@ pub fn effective_group_vars(data: &InventoryData, group_name: &str) -> Vec<Effec
     if data.groups.iter().any(|group| group.name == "all") {
         names.insert("all".to_string());
     }
+    let by_name: BTreeMap<&str, &InventoryGroup> = data
+        .groups
+        .iter()
+        .map(|group| (group.name.as_str(), group))
+        .collect();
     let mut vars = BTreeMap::new();
     for (_, group) in ordered_groups(data, &names.into_iter().collect::<Vec<_>>()) {
-        if let Some(item) = data.groups.iter().find(|item| item.name == group) {
+        if let Some(item) = by_name.get(group.as_str()) {
             apply_group_vars(&mut vars, item);
         }
     }
@@ -783,97 +835,40 @@ fn finish_order(names: &BTreeSet<String>, children: &BTreeMap<String, Vec<String
     order
 }
 
-struct ComponentGraph {
-    members: BTreeMap<usize, Vec<String>>,
-    children: BTreeMap<usize, Vec<usize>>,
-    pending: BTreeMap<usize, usize>,
-    cyclic: BTreeSet<usize>,
-}
-
-fn component_graph(
-    components: &BTreeMap<String, usize>,
-    parents: &BTreeMap<String, Vec<String>>,
-) -> ComponentGraph {
-    let count = components.values().copied().max().map_or(0, |max| max + 1);
-    let mut members: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-    for (name, component) in components {
-        members.entry(*component).or_default().push(name.clone());
-    }
-    let mut children: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    let mut cyclic = BTreeSet::new();
-    for (name, component) in components {
-        let Some(items) = parents.get(name) else {
-            continue;
-        };
-        for parent in items {
-            let Some(parent_component) = components.get(parent).copied() else {
-                continue;
-            };
-            if parent_component == *component {
-                cyclic.insert(*component);
-            } else {
-                children
-                    .entry(parent_component)
-                    .or_default()
-                    .push(*component);
-            }
-        }
-    }
-    let mut pending: BTreeMap<usize, usize> = (0..count).map(|index| (index, 0)).collect();
-    for items in children.values() {
-        for child in items {
-            if let Some(count) = pending.get_mut(child) {
-                *count = count.saturating_add(1);
-            }
-        }
-    }
-    ComponentGraph {
-        members,
-        children,
-        pending,
-        cyclic,
-    }
-}
-
 fn component_depths(
     components: &BTreeMap<String, usize>,
     parents: &BTreeMap<String, Vec<String>>,
 ) -> BTreeMap<String, usize> {
-    let graph = component_graph(components, parents);
-    let mut pending = graph.pending;
-    let mut depths = BTreeMap::new();
-    let mut ready: VecDeque<usize> = pending
-        .iter()
-        .filter(|(_, count)| **count == 0)
-        .map(|(component, _)| *component)
-        .collect();
-    let mut budget = MAX_CYCLE_STEPS;
-    while let Some(component) = ready.pop_front() {
-        let Some(names) = graph.members.get(&component) else {
-            continue;
-        };
-        if graph.cyclic.contains(&component) {
-            let values = exact_component_depths(names, parents, &depths, &mut budget)
-                .unwrap_or_else(|| fallback_component_depths(names, parents, &depths));
-            depths.extend(values);
-        } else if let Some(name) = names.first() {
-            let depth = parents
-                .get(name)
-                .and_then(|items| {
-                    items
-                        .iter()
-                        .filter_map(|parent| depths.get(parent))
-                        .map(|value| value.saturating_add(1))
-                        .max()
-                })
-                .unwrap_or(0);
-            depths.insert(name.clone(), depth);
+    let count = components.values().copied().max().map_or(0, |max| max + 1);
+    let mut children: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); count];
+    let mut pending = vec![0usize; count];
+    for (name, component) in components {
+        for parent in parents.get(name).into_iter().flatten() {
+            let Some(from) = components.get(parent) else {
+                continue;
+            };
+            if from != component
+                && children
+                    .get_mut(*from)
+                    .is_some_and(|set| set.insert(*component))
+            {
+                if let Some(count) = pending.get_mut(*component) {
+                    *count += 1;
+                }
+            }
         }
-        let Some(items) = graph.children.get(&component) else {
-            continue;
-        };
-        for child in items {
-            if let Some(count) = pending.get_mut(child) {
+    }
+    let mut depth = vec![0usize; count];
+    let mut ready: VecDeque<usize> = (0..count)
+        .filter(|item| pending.get(*item) == Some(&0))
+        .collect();
+    while let Some(component) = ready.pop_front() {
+        let next = depth.get(component).copied().unwrap_or(0).saturating_add(1);
+        for child in children.get(component).into_iter().flatten() {
+            if let Some(value) = depth.get_mut(*child) {
+                *value = (*value).max(next);
+            }
+            if let Some(count) = pending.get_mut(*child) {
                 *count = count.saturating_sub(1);
                 if *count == 0 {
                     ready.push_back(*child);
@@ -881,115 +876,10 @@ fn component_depths(
             }
         }
     }
-    depths
-}
-
-fn exact_component_depths(
-    names: &[String],
-    parents: &BTreeMap<String, Vec<String>>,
-    known: &BTreeMap<String, usize>,
-    budget: &mut usize,
-) -> Option<BTreeMap<String, usize>> {
-    if names.len() > u128::BITS as usize {
-        return None;
-    }
-    let index: BTreeMap<&str, usize> = names
+    components
         .iter()
-        .enumerate()
-        .map(|(position, name)| (name.as_str(), position))
-        .collect();
-    let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); names.len()];
-    let mut exit: Vec<usize> = vec![0; names.len()];
-    for (name, position) in &index {
-        let Some(items) = parents.get(*name) else {
-            continue;
-        };
-        let Some(entry) = adjacency.get_mut(*position) else {
-            continue;
-        };
-        for parent in items {
-            match index.get(parent.as_str()) {
-                Some(internal) => entry.push(*internal),
-                None => {
-                    let value = known.get(parent).copied().unwrap_or(0);
-                    if let Some(current) = exit.get_mut(*position) {
-                        *current = (*current).max(value.saturating_add(1));
-                    }
-                }
-            }
-        }
-    }
-    let mut depths = BTreeMap::new();
-    for (position, name) in names.iter().enumerate() {
-        depths.insert(
-            name.clone(),
-            memo_depth(position, &adjacency, &exit, budget)?,
-        );
-    }
-    Some(depths)
-}
-
-fn memo_depth(
-    start: usize,
-    adjacency: &[Vec<usize>],
-    exit: &[usize],
-    budget: &mut usize,
-) -> Option<usize> {
-    let mut memo: BTreeMap<(usize, u128), usize> = BTreeMap::new();
-    let mut pending = vec![(start, 1u128 << start, false)];
-    while let Some((node, mask, expanded)) = pending.pop() {
-        let key = (node, mask);
-        if memo.contains_key(&key) {
-            continue;
-        }
-        if !expanded {
-            pending.push((node, mask, true));
-            if let Some(items) = adjacency.get(node) {
-                for parent in items {
-                    let bit = 1u128 << *parent;
-                    if mask & bit == 0 {
-                        pending.push((*parent, mask | bit, false));
-                    }
-                }
-            }
-            continue;
-        }
-        if *budget == 0 {
-            return None;
-        }
-        *budget -= 1;
-        let mut value = exit.get(node).copied().unwrap_or(0);
-        if let Some(items) = adjacency.get(node) {
-            for parent in items {
-                let bit = 1u128 << *parent;
-                if mask & bit != 0 {
-                    value = value.max(1);
-                } else {
-                    let next = memo.get(&(*parent, mask | bit)).copied().unwrap_or(0);
-                    value = value.max(next.saturating_add(1));
-                }
-            }
-        }
-        memo.insert(key, value);
-    }
-    memo.get(&(start, 1u128 << start)).copied()
-}
-
-fn fallback_component_depths(
-    names: &[String],
-    parents: &BTreeMap<String, Vec<String>>,
-    known: &BTreeMap<String, usize>,
-) -> BTreeMap<String, usize> {
-    let outside = names
-        .iter()
-        .flat_map(|name| parents.get(name).into_iter().flatten())
-        .filter(|parent| !names.contains(parent))
-        .filter_map(|parent| known.get(parent))
-        .max()
-        .copied()
-        .unwrap_or(0);
-    let depth = outside.saturating_add(names.len());
-    names.iter().map(|name| (name.clone(), depth)).collect()
+        .map(|(name, item)| (name.clone(), depth.get(*item).copied().unwrap_or(0)))
+        .collect()
 }
 
 /// Find the first line of a static INI inventory that Ansible cannot read.

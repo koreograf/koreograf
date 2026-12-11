@@ -508,6 +508,71 @@ fn a_ten_thousand_group_chain_resolves_in_linear_time() {
     assert_eq!(group_hosts(&data, &format!("c{}", groups - 1)).len(), 1);
 }
 
+fn main_depth(
+    name: &str,
+    parents: &BTreeMap<String, Vec<String>>,
+    seen: &mut BTreeSet<String>,
+) -> usize {
+    if !seen.insert(name.to_string()) {
+        return 0;
+    }
+    let depth = parents
+        .get(name)
+        .and_then(|items| {
+            items
+                .iter()
+                .map(|parent| main_depth(parent, parents, seen) + 1)
+                .max()
+        })
+        .unwrap_or(0);
+    seen.remove(name);
+    depth
+}
+
+fn main_order(data: &InventoryData) -> Vec<String> {
+    let parents = parent_map(data);
+    let mut ordered: Vec<(usize, String)> = data
+        .groups
+        .iter()
+        .map(|group| {
+            (
+                main_depth(&group.name, &parents, &mut BTreeSet::new()),
+                group.name.clone(),
+            )
+        })
+        .collect();
+    ordered.sort_by(|left, right| {
+        let left_all = left.1 == "all";
+        let right_all = right.1 == "all";
+        (!left_all, left.0, &left.1).cmp(&(!right_all, right.0, &right.1))
+    });
+    ordered.into_iter().map(|(_, name)| name).collect()
+}
+
+fn cycle_body(order: &[usize]) -> String {
+    let sections = [
+        "[x:children]\na\n[x:vars]\nv=x\n",
+        "[a:children]\nb\n[a:vars]\nv=a\n",
+        "[b:children]\nc\nb\n[b:vars]\nv=b\n",
+        "[c:children]\na\nd\n[c:vars]\nv=c\n",
+        "[d:vars]\nv=d\n[d]\nh1\n",
+    ];
+    let mut body = String::new();
+    for index in order {
+        if let Some(section) = sections.get(*index) {
+            body.push_str(section);
+        }
+    }
+    body
+}
+
+fn error_key(error: ApiError) -> String {
+    match error {
+        ApiError::BadRequest(message) => message.key,
+        other => panic!("unexpected error: {other:?}"),
+    }
+}
+
 #[test]
 fn a_group_cycle_terminates_with_a_defined_depth() {
     let body = "\
@@ -579,7 +644,7 @@ h1
 }
 
 #[test]
-fn a_self_looping_group_stays_behind_a_plain_group() {
+fn a_self_loop_shares_the_root_depth() {
     let body = "\
 [a:children]
 a
@@ -599,14 +664,14 @@ h1
             .iter()
             .map(|(_, name)| name.as_str())
             .collect::<Vec<_>>(),
-        vec!["b", "a"]
+        vec!["a", "b"]
     );
     let vars = effective_vars(&data, "h1");
     assert_eq!(
         vars.iter()
             .find(|item| item.name == "v")
             .map(|item| item.value.as_str()),
-        Some("a")
+        Some("b")
     );
 }
 
@@ -647,7 +712,7 @@ h1
 }
 
 #[test]
-fn two_cycles_keep_their_relative_order() {
+fn two_cycles_sort_by_name() {
     let body = "\
 [a:children]
 c
@@ -671,19 +736,19 @@ h1
             .iter()
             .map(|(_, name)| name.as_str())
             .collect::<Vec<_>>(),
-        vec!["b", "a", "c"]
+        vec!["a", "b", "c"]
     );
     let vars = effective_vars(&data, "h1");
     assert_eq!(
         vars.iter()
             .find(|item| item.name == "v")
             .map(|item| item.value.as_str()),
-        Some("a")
+        Some("b")
     );
 }
 
 #[test]
-fn a_chorded_group_cycle_keeps_the_same_order() {
+fn a_chorded_group_cycle_sorts_by_name() {
     let body = "\
 [a:children]
 b
@@ -721,86 +786,6 @@ h1
             .find(|item| item.name == "v")
             .map(|item| item.value.as_str()),
         Some("d")
-    );
-}
-
-#[test]
-fn a_chorded_cycle_keeps_the_main_order() {
-    let body = "\
-[z:children]
-a
-b
-c
-[a:children]
-z
-[b:children]
-z
-[c:children]
-z
-[z:vars]
-v=z
-[a:vars]
-v=a
-[b:vars]
-v=b
-[c:vars]
-v=c
-[a]
-h1
-";
-    let data = parse_inventory(body);
-    let ordered = ordered_groups(&data, &host_groups(&data, "h1"));
-    assert_eq!(
-        ordered
-            .iter()
-            .map(|(_, name)| name.as_str())
-            .collect::<Vec<_>>(),
-        vec!["z", "a", "b", "c"]
-    );
-    let vars = effective_vars(&data, "h1");
-    assert_eq!(
-        vars.iter()
-            .find(|item| item.name == "v")
-            .map(|item| item.value.as_str()),
-        Some("c")
-    );
-    let group = effective_group_vars(&data, "a");
-    assert_eq!(
-        group
-            .iter()
-            .find(|item| item.name == "v")
-            .map(|item| item.value.as_str()),
-        Some("c")
-    );
-}
-
-#[test]
-fn a_wide_cycle_keeps_the_center_first() {
-    let leaves = 17;
-    let mut body = String::new();
-    body.push_str("[z:children]\n");
-    for leaf in 0..leaves {
-        body.push_str(&format!("a{leaf:02}\n"));
-    }
-    for leaf in 0..leaves {
-        body.push_str(&format!("[a{leaf:02}:children]\nz\n"));
-        body.push_str(&format!("[a{leaf:02}:vars]\nv=a{leaf:02}\n"));
-    }
-    body.push_str("[z:vars]\nv=z\n");
-    body.push_str("[a00]\nh1\n");
-
-    let data = parse_inventory(&body);
-    let ordered = ordered_groups(&data, &host_groups(&data, "h1"));
-    let names: Vec<&str> = ordered.iter().map(|(_, name)| name.as_str()).collect();
-    assert_eq!(names.first().copied(), Some("z"));
-    assert_eq!(names.last().copied(), Some("a16"));
-    assert_eq!(names.len(), leaves + 1);
-    let vars = effective_vars(&data, "h1");
-    assert_eq!(
-        vars.iter()
-            .find(|item| item.name == "v")
-            .map(|item| item.value.as_str()),
-        Some("a16")
     );
 }
 
@@ -846,147 +831,117 @@ fn a_cycle_below_a_layered_inventory_stays_last() {
     );
 }
 
-#[test]
-fn a_wide_cycle_beats_a_plain_chain_by_its_own_depth() {
-    let leaves = 65;
-    let chain = 66;
-    let mut body = String::new();
-    body.push_str("[z:children]\n");
-    for leaf in 0..leaves {
-        body.push_str(&format!("a{leaf:02}\n"));
+proptest! {
+    #[test]
+    fn a_cycle_order_is_deterministic(keys in proptest::collection::vec(any::<u32>(), 5)) {
+        let mut order: Vec<usize> = (0..5).collect();
+        order.sort_by_key(|index| keys.get(*index).copied().unwrap_or(0));
+        let data = parse_inventory(&cycle_body(&order));
+        let ordered = ordered_groups(&data, &host_groups(&data, "h1"));
+        let names: Vec<&str> = ordered.iter().map(|(_, name)| name.as_str()).collect();
+        prop_assert_eq!(names, vec!["x", "a", "b", "c", "d"]);
+        let vars = effective_vars(&data, "h1");
+        prop_assert_eq!(
+            vars.iter()
+                .find(|item| item.name == "v")
+                .map(|item| item.value.as_str()),
+            Some("d")
+        );
     }
-    for leaf in 0..leaves {
-        body.push_str(&format!("[a{leaf:02}:children]\nz\n"));
-        body.push_str(&format!("[a{leaf:02}:vars]\nv=a{leaf:02}\n"));
-    }
-    body.push_str("[z:vars]\nv=z\n");
-    for step in 1..chain {
-        body.push_str(&format!("[n{:02}:children]\nn{step:02}\n", step - 1));
-    }
-    body.push_str("[a00]\nh1\n");
-    body.push_str(&format!("[n{:02}]\nh1\n", chain - 1));
-
-    let data = parse_inventory(&body);
-    let ordered = ordered_groups(&data, &host_groups(&data, "h1"));
-    let names: Vec<&str> = ordered.iter().map(|(_, name)| name.as_str()).collect();
-    assert_eq!(names.first().copied(), Some("n00"));
-    assert_eq!(names.get(1).copied(), Some("n01"));
-    assert_eq!(names.get(2).copied(), Some("n02"));
-    assert_eq!(names.get(3).copied(), Some("z"));
-    assert_eq!(names.get(4).copied(), Some("a00"));
-    assert_eq!(names.last().copied(), Some("n65"));
-    let vars = effective_vars(&data, "h1");
-    assert_eq!(
-        vars.iter()
-            .find(|item| item.name == "v")
-            .map(|item| item.value.as_str()),
-        Some("a64")
-    );
-    let group = effective_group_vars(&data, "a00");
-    assert_eq!(
-        group
-            .iter()
-            .find(|item| item.name == "v")
-            .map(|item| item.value.as_str()),
-        Some("a64")
-    );
 }
 
-#[test]
-fn a_cycle_below_layers_and_a_chain_keeps_each_depth() {
-    let layers = 18;
-    let chain = 19;
-    let mut body = String::new();
-    for layer in 0..layers {
-        body.push_str(&format!("[l{layer:02}a:vars]\nv=l{layer:02}a\n"));
-        body.push_str(&format!("[l{layer:02}b:vars]\nv=l{layer:02}b\n"));
-    }
-    for layer in 1..layers {
-        for suffix in ["a", "b"] {
-            body.push_str(&format!("[l{:02}{suffix}:children]\n", layer - 1));
-            body.push_str(&format!("l{layer:02}a\nl{layer:02}b\n"));
-        }
-    }
-    body.push_str(&format!("[l{:02}a:children]\nk1\n", layers - 1));
-    body.push_str("[k1:children]\nk2\n[k2:children]\nk1\n");
-    body.push_str("[k1:vars]\nv=k1\n");
-    for step in 1..chain {
-        body.push_str(&format!("[m{:02}:children]\nm{step:02}\n", step - 1));
-    }
-    for step in 0..chain {
-        body.push_str(&format!("[m{step:02}:vars]\nv=m{step:02}\n"));
-    }
-    body.push_str("[k1]\nh1\n");
-    body.push_str(&format!("[m{:02}]\nh1\n", chain - 1));
-
-    let data = parse_inventory(&body);
-    let ordered = ordered_groups(&data, &host_groups(&data, "h1"));
-    let names: Vec<&str> = ordered.iter().map(|(_, name)| name.as_str()).collect();
-    assert_eq!(names.get(names.len() - 3).copied(), Some("k1"));
-    assert_eq!(names.get(names.len() - 2).copied(), Some("m18"));
-    assert_eq!(names.last().copied(), Some("k2"));
-    let vars = effective_vars(&data, "h1");
-    assert_eq!(
-        vars.iter()
-            .find(|item| item.name == "v")
-            .map(|item| item.value.as_str()),
-        Some("m18")
-    );
-    let group = effective_group_vars(&data, "k1");
-    assert_eq!(
-        group
-            .iter()
-            .find(|item| item.name == "v")
-            .map(|item| item.value.as_str()),
-        Some("k1")
-    );
-}
-
-#[test]
-fn a_layered_ring_cycle_keeps_each_depth() {
-    let layers = 12;
-    let mut body = String::new();
-    for layer in 0..layers {
-        for suffix in ["n0", "n1"] {
-            body.push_str(&format!(
-                "[l{layer:02}{suffix}:vars]\nv=l{layer:02}{suffix}\n"
-            ));
-        }
-    }
-    for layer in 0..layers {
-        let next = (layer + 1) % layers;
-        for suffix in ["n0", "n1"] {
-            body.push_str(&format!("[l{layer:02}{suffix}:children]\n"));
-            body.push_str(&format!("l{next:02}n0\nl{next:02}n1\n"));
-            if layer == 5 && suffix == "n1" {
-                body.push_str("p\n");
+proptest! {
+    #[test]
+    fn random_dags_keep_the_main_order(
+        count in 1usize..14,
+        edges in proptest::collection::vec((0usize..14, 0usize..14), 0..40),
+    ) {
+        let names: Vec<String> = (0..count).map(|index| format!("g{index:02}")).collect();
+        let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (from, to) in edges {
+            if from < to && from < count && to < count {
+                if let (Some(from_name), Some(to_name)) = (names.get(from), names.get(to)) {
+                    children
+                        .entry(from_name.clone())
+                        .or_default()
+                        .push(to_name.clone());
+                }
             }
         }
-    }
-    body.push_str("[p:children]\nl05n1\n");
-    body.push_str("[l00n0]\nh1\n");
-
-    let data = parse_inventory(&body);
-    let ordered = ordered_groups(&data, &host_groups(&data, "h1"));
-    let names: Vec<&str> = ordered.iter().map(|(_, name)| name.as_str()).collect();
-    assert_eq!(names.get(names.len() - 3).copied(), Some("l04n0"));
-    assert_eq!(names.get(names.len() - 2).copied(), Some("l04n1"));
-    assert_eq!(names.last().copied(), Some("p"));
-    let vars = effective_vars(&data, "h1");
-    assert_eq!(
-        vars.iter()
-            .find(|item| item.name == "v")
-            .map(|item| item.value.as_str()),
-        Some("l04n1")
-    );
-    let group = effective_group_vars(&data, "l00n0");
-    assert_eq!(
-        group
+        let groups = names
             .iter()
-            .find(|item| item.name == "v")
-            .map(|item| item.value.as_str()),
-        Some("l04n1")
+            .map(|name| InventoryGroup {
+                name: name.clone(),
+                children: children.get(name).cloned().unwrap_or_default(),
+                vars: [("v".to_string(), name.clone())].into_iter().collect(),
+                masked: Vec::new(),
+                unsafe_vars: BTreeSet::new(),
+            })
+            .collect();
+        let hosts = vec![InventoryHost {
+            name: "h1".to_string(),
+            groups: names.clone(),
+            vars: BTreeMap::new(),
+            masked: Vec::new(),
+            unsafe_vars: BTreeSet::new(),
+        }];
+        let data = InventoryData { hosts, groups };
+        let expected = main_order(&data);
+        let actual: Vec<String> = ordered_groups(&data, &names)
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect();
+        prop_assert_eq!(&actual, &expected);
+        let vars = effective_vars(&data, "h1");
+        prop_assert_eq!(
+            vars.iter()
+                .find(|item| item.name == "v")
+                .map(|item| item.value.as_str()),
+            expected.last().map(String::as_str)
+        );
+    }
+}
+
+#[test]
+fn rejects_a_group_cycle_in_ini_and_yaml() {
+    let bodies = [
+        "[a:children]\nb\n[b:children]\na\n[a]\nh1\n",
+        "a:\n  children:\n    b:\n      children:\n        a:\n          hosts:\n            h1:\n",
+        "[a:children]\na\n[a]\nh1\n",
+        "a:\n  children:\n    a:\n      hosts:\n        h1:\n",
+    ];
+    for body in bodies {
+        let error = validate_static_inventory(body).unwrap_err();
+        assert_eq!(error_key(error), "inventory_group_cycle", "{body}");
+    }
+    assert!(validate_static_inventory("[a:children]\nb\n[b]\nh1\n").is_ok());
+}
+
+#[test]
+fn a_ten_thousand_group_ring_resolves_in_linear_time() {
+    let groups = 10_000;
+    let mut body = String::new();
+    for group in 0..groups {
+        let next = (group + 1) % groups;
+        body.push_str(&format!("[c{group}:children]\nc{next}\n"));
+    }
+    body.push_str("[c0]\nh1\n");
+
+    let started = Instant::now();
+    let data = parse_inventory(&body);
+    let vars = effective_vars(&data, "h1");
+    let elapsed = started.elapsed();
+    let limit = if cfg!(debug_assertions) {
+        Duration::from_secs(10)
+    } else {
+        Duration::from_millis(100)
+    };
+    assert!(
+        elapsed < limit,
+        "{groups} groups took {elapsed:?}, limit {limit:?}"
     );
+    assert!(vars.is_empty());
+    assert_eq!(host_groups(&data, "h1").len(), groups);
 }
 
 #[test]
