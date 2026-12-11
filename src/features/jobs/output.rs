@@ -137,7 +137,13 @@ impl JobOutput {
             .and_then(|mut jobs| jobs.remove(job_id));
         if let Some(hosts) = pending {
             if hosts.stored != hosts.written {
-                let _ = backend.set_failed_hosts(job_id, &hosts.stored);
+                if let Err(err) = backend.set_failed_hosts(job_id, &hosts.stored) {
+                    tracing::warn!(
+                        job_id,
+                        error = %err,
+                        "Could not store the failed host results"
+                    );
+                }
             }
         }
     }

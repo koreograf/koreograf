@@ -378,7 +378,9 @@ async fn tail_loop(
 
 fn store(state: &Shared, job_id: &str, event: Option<String>) {
     if let Some(line) = event {
-        let _ = state.store().insert_event(job_id, STREAM, &line);
+        if state.store().insert_event(job_id, STREAM, &line).is_err() {
+            state.note_dropped_event(job_id);
+        }
     }
 }
 

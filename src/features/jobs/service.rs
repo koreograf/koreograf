@@ -1483,8 +1483,20 @@ pub fn launch_workflow(
     tokio::spawn(async move {
         if let Err(err) = drive(shared.clone(), run_id.clone()).await {
             tracing::error!(error = %err, workflow_job = %run_id, "workflow");
-            let _ = stop_waiting(&shared, &run_id, None);
-            let _ = shared.store().set_workflow_status(&run_id, "failed", true);
+            if let Err(err) = stop_waiting(&shared, &run_id, None) {
+                tracing::warn!(
+                    error = %err,
+                    workflow_job = %run_id,
+                    "Could not stop the waiting workflow jobs"
+                );
+            }
+            if let Err(err) = shared.store().set_workflow_status(&run_id, "failed", true) {
+                tracing::warn!(
+                    error = %err,
+                    workflow_job = %run_id,
+                    "Could not mark the workflow run failed"
+                );
+            }
         }
     });
     Ok(id)

@@ -93,6 +93,9 @@ pub struct AppState {
     /// delete.
     pub(crate) cache: Mutex<()>,
     pub(crate) procs: Mutex<HashMap<String, RunningProc>>,
+    /// Event rows the backend refused to store, per job. The runner logs one
+    /// warning when the job ends instead of one warning for each lost line.
+    pub(crate) dropped_events: Mutex<HashMap<String, u64>>,
     pub(crate) output: features::jobs::JobOutput,
     /// Jobs whose later output is discarded. Set when cancel commits.
     pub(crate) canceled: Mutex<HashSet<String>>,
@@ -253,6 +256,25 @@ impl AppState {
 
     pub(crate) fn flush_pending_job_output(&self, job_id: &str) {
         self.output.flush_pending(self.store(), job_id);
+    }
+
+    /// Counts one event row the backend refused to store. The runner reports
+    /// the total once when the job ends, so a broken store cannot flood the
+    /// log with one warning for each output line.
+    pub(crate) fn note_dropped_event(&self, job_id: &str) {
+        if let Ok(mut counts) = self.dropped_events.lock() {
+            *counts.entry(job_id.to_string()).or_insert(0) += 1;
+        }
+    }
+
+    /// Returns how many event rows the backend refused for the job and
+    /// forgets the count.
+    pub(crate) fn take_dropped_events(&self, job_id: &str) -> u64 {
+        self.dropped_events
+            .lock()
+            .ok()
+            .and_then(|mut counts| counts.remove(job_id))
+            .unwrap_or(0)
     }
 
     /// Removes finished workflow runs and their nodes past
@@ -424,6 +446,7 @@ pub fn boot_with(mut cfg: Config, database: DatabaseConfig) -> anyhow::Result<Sh
         migration: Mutex::new(features::operations::Runtime::default()),
         cache: Mutex::new(()),
         procs: Mutex::new(HashMap::new()),
+        dropped_events: Mutex::new(HashMap::new()),
         output: features::jobs::JobOutput::new(),
         canceled: Mutex::new(HashSet::new()),
         job_queue,
