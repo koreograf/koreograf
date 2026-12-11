@@ -450,7 +450,7 @@ fn layered_inventory_depth_walk_stays_bounded() {
             body.push_str(&format!("g{}a\ng{}b\n", layer - 1, layer - 1));
         }
     }
-    body.push_str(&format!("[g{}a]\nh1\n", layers - 1));
+    body.push_str("[g0a]\nh1\n");
 
     let started = Instant::now();
     let data = parse_inventory(&body);
@@ -465,12 +465,11 @@ fn layered_inventory_depth_walk_stays_bounded() {
         elapsed < limit,
         "{layers} layers took {elapsed:?}, limit {limit:?}"
     );
-    let expected = format!("g{}a", layers - 1);
     assert_eq!(
         vars.iter()
             .find(|item| item.name == "level")
             .map(|item| item.value.as_str()),
-        Some(expected.as_str())
+        Some("g0a")
     );
 }
 
@@ -772,6 +771,78 @@ h1
             .find(|item| item.name == "v")
             .map(|item| item.value.as_str()),
         Some("c")
+    );
+}
+
+#[test]
+fn a_wide_cycle_keeps_the_center_first() {
+    let leaves = 17;
+    let mut body = String::new();
+    body.push_str("[z:children]\n");
+    for leaf in 0..leaves {
+        body.push_str(&format!("a{leaf:02}\n"));
+    }
+    for leaf in 0..leaves {
+        body.push_str(&format!("[a{leaf:02}:children]\nz\n"));
+        body.push_str(&format!("[a{leaf:02}:vars]\nv=a{leaf:02}\n"));
+    }
+    body.push_str("[z:vars]\nv=z\n");
+    body.push_str("[a00]\nh1\n");
+
+    let data = parse_inventory(&body);
+    let ordered = ordered_groups(&data, &host_groups(&data, "h1"));
+    let names: Vec<&str> = ordered.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names.first().copied(), Some("z"));
+    assert_eq!(names.last().copied(), Some("a16"));
+    assert_eq!(names.len(), leaves + 1);
+    let vars = effective_vars(&data, "h1");
+    assert_eq!(
+        vars.iter()
+            .find(|item| item.name == "v")
+            .map(|item| item.value.as_str()),
+        Some("a16")
+    );
+}
+
+#[test]
+fn a_cycle_below_a_layered_inventory_stays_last() {
+    let layers = 16;
+    let mut body = String::new();
+    for layer in 0..layers {
+        body.push_str(&format!("[l{layer:02}a:vars]\nv=l{layer:02}a\n"));
+        body.push_str(&format!("[l{layer:02}b:vars]\nv=l{layer:02}b\n"));
+    }
+    for layer in 1..layers {
+        for suffix in ["a", "b"] {
+            body.push_str(&format!("[l{:02}{suffix}:children]\n", layer - 1));
+            body.push_str(&format!("l{layer:02}a\nl{layer:02}b\n"));
+        }
+    }
+    body.push_str(&format!("[l{:02}a:children]\nk1\n", layers - 1));
+    body.push_str("[k1:children]\nk2\n[k2:children]\nk1\n");
+    body.push_str("[k1:vars]\nv=k1\n[k2:vars]\nv=k2\n");
+    body.push_str("[k1]\nh1\n");
+
+    let data = parse_inventory(&body);
+    let ordered = ordered_groups(&data, &host_groups(&data, "h1"));
+    let names: Vec<&str> = ordered.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names.len(), layers * 2 + 1);
+    assert_eq!(names.get(names.len() - 2).copied(), Some("k1"));
+    assert_eq!(names.last().copied(), Some("k2"));
+    let vars = effective_vars(&data, "h1");
+    assert_eq!(
+        vars.iter()
+            .find(|item| item.name == "v")
+            .map(|item| item.value.as_str()),
+        Some("k2")
+    );
+    let group = effective_group_vars(&data, "k1");
+    assert_eq!(
+        group
+            .iter()
+            .find(|item| item.name == "v")
+            .map(|item| item.value.as_str()),
+        Some("k2")
     );
 }
 

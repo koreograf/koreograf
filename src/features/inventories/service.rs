@@ -21,7 +21,7 @@ use super::model::{
 };
 
 const PAGE_SIZE: usize = 100;
-const MAX_EXACT_CYCLE: usize = 16;
+const MAX_EXACT_CYCLE: usize = 64;
 const MAX_CYCLE_STEPS: usize = 200_000;
 
 /// At most this many `group_vars` and `host_vars` files are read per inventory.
@@ -722,14 +722,15 @@ fn group_depths(data: &InventoryData) -> BTreeMap<String, usize> {
     names.extend(children.keys().cloned());
     let components = group_components(&names, &children, &parents);
     let cyclic = cyclic_components(&components, &parents);
-    let mut depths = cycle_depths(&components, &cyclic, &parents);
     let cyclic_nodes: BTreeSet<String> = components
         .iter()
         .filter(|(_, component)| cyclic.contains(component))
         .map(|(name, _)| name.clone())
         .collect();
-    let plain = non_cyclic_depths(&names, &cyclic_nodes, &parents, &children, &depths);
-    depths.extend(plain);
+    let plain = non_cyclic_depths(&names, &cyclic_nodes, &parents, &children, &BTreeMap::new());
+    let mut depths = cycle_depths(&components, &cyclic, &parents, &plain);
+    let rest = non_cyclic_depths(&names, &cyclic_nodes, &parents, &children, &depths);
+    depths.extend(rest);
     depths
 }
 
@@ -815,6 +816,7 @@ fn cycle_depths(
     components: &BTreeMap<String, usize>,
     cyclic: &BTreeSet<usize>,
     parents: &BTreeMap<String, Vec<String>>,
+    plain: &BTreeMap<String, usize>,
 ) -> BTreeMap<String, usize> {
     let mut members: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for (name, component) in components {
@@ -824,12 +826,18 @@ fn cycle_depths(
     }
     let mut depths = BTreeMap::new();
     let mut budget = MAX_CYCLE_STEPS;
-    for names in members.values() {
+    for (component, names) in &members {
         let exact = exact_component_depths(names, parents, &mut budget).unwrap_or_else(|| {
-            names
+            let outside = names
                 .iter()
-                .map(|name| (name.clone(), names.len()))
-                .collect()
+                .flat_map(|name| parents.get(name).into_iter().flatten())
+                .filter(|parent| components.get(*parent) != Some(component))
+                .filter_map(|parent| plain.get(parent))
+                .max()
+                .copied()
+                .unwrap_or(0);
+            let depth = outside.saturating_add(names.len());
+            names.iter().map(|name| (name.clone(), depth)).collect()
         });
         depths.extend(exact);
     }
