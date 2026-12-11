@@ -7847,7 +7847,10 @@ printf 'GATHERING=%s\n' "${ANSIBLE_GATHERING:-}"
             "ok": true,
             "missing": null,
             "labels": {"instance": "web-1"},
-            "hosts": ["a"]
+            "hosts": ["a"],
+            "empty_object": {},
+            "empty_array": [],
+            "nested_empty": [{}]
         });
         let yaml = ansible_extra_yaml(&extra);
         assert!(yaml.starts_with("---\n"), "{yaml}");
@@ -7860,6 +7863,9 @@ printf 'GATHERING=%s\n' "${ANSIBLE_GATHERING:-}"
         assert!(yaml.contains("missing: null"), "{yaml}");
         assert!(yaml.contains("instance: !unsafe 'web-1'"), "{yaml}");
         assert!(yaml.contains("- !unsafe 'a'"), "{yaml}");
+        assert!(yaml.contains("empty_object: {}\n"), "{yaml}");
+        assert!(yaml.contains("empty_array: []\n"), "{yaml}");
+        assert!(yaml.contains("nested_empty:\n  - {}\n"), "{yaml}");
         assert!(!yaml.contains("lookup('pipe'"), "{yaml}");
     }
 
