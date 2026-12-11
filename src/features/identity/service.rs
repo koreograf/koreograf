@@ -353,30 +353,32 @@ pub fn launcher_is_admin(
     store: &dyn crate::backend::Backend,
     launched_by: &str,
 ) -> AppResult<bool> {
-    principal_is_admin(store, launched_by, 0)
+    principal_is_admin(store, launched_by)
 }
 
-fn principal_is_admin(
-    store: &dyn crate::backend::Backend,
-    launched_by: &str,
-    depth: u8,
-) -> AppResult<bool> {
-    if depth > 8 {
-        return Ok(false);
-    }
-    if let Some(id) = launched_by.strip_prefix("workflow:") {
-        let Some(job) = store.workflow_job(id)? else {
+fn principal_is_admin(store: &dyn crate::backend::Backend, launched_by: &str) -> AppResult<bool> {
+    let mut depth = 0u8;
+    let mut current = launched_by.to_string();
+    loop {
+        if depth > 8 {
+            return Ok(false);
+        }
+        if let Some(id) = current.strip_prefix("workflow:") {
+            let Some(job) = store.workflow_job(id)? else {
+                return Ok(false);
+            };
+            current = job.launched_by;
+            depth += 1;
+            continue;
+        }
+        if current.is_empty() || current.starts_with("hook:") {
+            return Ok(false);
+        }
+        let Some(user) = store.user_by_username(&current)? else {
             return Ok(false);
         };
-        return principal_is_admin(store, &job.launched_by, depth + 1);
+        return Ok(user.is_admin && !user.disabled);
     }
-    if launched_by.is_empty() || launched_by.starts_with("hook:") {
-        return Ok(false);
-    }
-    let Some(user) = store.user_by_username(launched_by)? else {
-        return Ok(false);
-    };
-    Ok(user.is_admin && !user.disabled)
 }
 
 /// A local run needs every object that supplies the command to have been saved

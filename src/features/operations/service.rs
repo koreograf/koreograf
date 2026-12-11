@@ -1328,39 +1328,53 @@ fn collect_tofu_state(data_dir: &Path) -> AppResult<Vec<(String, Vec<u8>)>> {
     Ok(out)
 }
 
+const MAX_TREE_DEPTH: usize = 128;
+const MAX_TREE_ENTRIES: usize = 100_000;
+
 fn collect_files(
     dir: &Path,
     prefix: &str,
     out: &mut Vec<(String, Vec<u8>)>,
     total: &mut u64,
 ) -> AppResult<()> {
-    let entries = fs::read_dir(dir).map_err(|err| ApiError::Internal(err.to_string()))?;
-    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if !safe_component(&name) {
-            continue;
+    let mut entries = 0usize;
+    let mut pending = vec![(dir.to_path_buf(), prefix.to_string(), 0usize)];
+    while let Some((dir, prefix, depth)) = pending.pop() {
+        if depth > MAX_TREE_DEPTH {
+            return Err(ApiError::bad("the_backup_tree_is_too_deep"));
         }
-        let metadata = entry
-            .metadata()
-            .map_err(|err| ApiError::Internal(err.to_string()))?;
-        if metadata.file_type().is_symlink() {
-            continue;
-        }
-        let child = entry.path();
-        if metadata.is_dir() {
-            collect_files(&child, &format!("{prefix}/{name}"), out, total)?;
-        } else if metadata.is_file() {
-            if metadata.len() > MAX_BYTES {
-                return Err(ApiError::bad("the_backup_is_empty_or_too_large"));
+        let listing = fs::read_dir(&dir).map_err(|err| ApiError::Internal(err.to_string()))?;
+        let mut listing: Vec<_> = listing.filter_map(Result::ok).collect();
+        listing.sort_by_key(|entry| entry.file_name());
+        for entry in listing {
+            entries += 1;
+            if entries > MAX_TREE_ENTRIES {
+                return Err(ApiError::bad("the_backup_tree_has_too_many_entries"));
             }
-            let bytes = fs::read(&child).map_err(|err| ApiError::Internal(err.to_string()))?;
-            *total = total.saturating_add(bytes.len() as u64);
-            if *total > MAX_BYTES {
-                return Err(ApiError::bad("the_backup_is_empty_or_too_large"));
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !safe_component(&name) {
+                continue;
             }
-            out.push((format!("{prefix}/{name}"), bytes));
+            let metadata = entry
+                .metadata()
+                .map_err(|err| ApiError::Internal(err.to_string()))?;
+            if metadata.file_type().is_symlink() {
+                continue;
+            }
+            let child = entry.path();
+            if metadata.is_dir() {
+                pending.push((child, format!("{prefix}/{name}"), depth + 1));
+            } else if metadata.is_file() {
+                if metadata.len() > MAX_BYTES {
+                    return Err(ApiError::bad("the_backup_is_empty_or_too_large"));
+                }
+                let bytes = fs::read(&child).map_err(|err| ApiError::Internal(err.to_string()))?;
+                *total = total.saturating_add(bytes.len() as u64);
+                if *total > MAX_BYTES {
+                    return Err(ApiError::bad("the_backup_is_empty_or_too_large"));
+                }
+                out.push((format!("{prefix}/{name}"), bytes));
+            }
         }
     }
     Ok(())
@@ -1934,19 +1948,30 @@ fn copy_state(source: &Path, data_dir: &Path, copy_cache: bool) -> anyhow::Resul
 
 fn copy_tree(source: &Path, dest: &Path) -> anyhow::Result<usize> {
     let mut copied = 0;
-    fs::create_dir_all(dest)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let metadata = fs::symlink_metadata(entry.path())?;
-        if metadata.file_type().is_symlink() {
-            continue;
+    let mut entries = 0usize;
+    let mut pending = vec![(source.to_path_buf(), dest.to_path_buf(), 0usize)];
+    while let Some((source, dest, depth)) = pending.pop() {
+        if depth > MAX_TREE_DEPTH {
+            anyhow::bail!("The backup tree is deeper than {MAX_TREE_DEPTH} levels.");
         }
-        let target = dest.join(entry.file_name());
-        if metadata.is_dir() {
-            copied += copy_tree(&entry.path(), &target)?;
-        } else if metadata.is_file() {
-            fs::copy(entry.path(), &target)?;
-            copied += 1;
+        fs::create_dir_all(&dest)?;
+        for entry in fs::read_dir(&source)? {
+            let entry = entry?;
+            entries += 1;
+            if entries > MAX_TREE_ENTRIES {
+                anyhow::bail!("The backup tree has more than {MAX_TREE_ENTRIES} entries.");
+            }
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if metadata.file_type().is_symlink() {
+                continue;
+            }
+            let target = dest.join(entry.file_name());
+            if metadata.is_dir() {
+                pending.push((entry.path(), target, depth + 1));
+            } else if metadata.is_file() {
+                fs::copy(entry.path(), &target)?;
+                copied += 1;
+            }
         }
     }
     Ok(copied)

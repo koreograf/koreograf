@@ -121,16 +121,26 @@ fn has_cycle(
     if done.contains(id) {
         return false;
     }
-    if !visiting.insert(id.to_string()) {
-        return true;
-    }
-    for edge in graph.edges.iter().filter(|e| e.from == id) {
-        if has_cycle(graph, &edge.to, visiting, done) {
+    let mut pending = vec![(id.to_string(), false)];
+    while let Some((node, exiting)) = pending.pop() {
+        if exiting {
+            visiting.remove(&node);
+            done.insert(node);
+            continue;
+        }
+        if done.contains(&node) {
+            continue;
+        }
+        if !visiting.insert(node.clone()) {
             return true;
         }
+        pending.push((node.clone(), true));
+        for edge in graph.edges.iter().filter(|edge| edge.from == node) {
+            if !done.contains(&edge.to) {
+                pending.push((edge.to.clone(), false));
+            }
+        }
     }
-    visiting.remove(id);
-    done.insert(id.to_string());
     false
 }
 
