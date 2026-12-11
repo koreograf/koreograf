@@ -21,7 +21,7 @@ use super::model::{
 };
 
 const PAGE_SIZE: usize = 100;
-const MAX_CYCLE_STEPS: usize = 60_000_000;
+const MAX_CYCLE_STEPS: usize = 1_000_000;
 
 /// At most this many `group_vars` and `host_vars` files are read per inventory.
 pub const MAX_VAR_FILES: usize = 200;
