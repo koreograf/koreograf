@@ -1060,6 +1060,14 @@ pub async fn execute(state: Shared, job_id: String) {
         }
     }
     state.flush_job_output(&job_id);
+    let dropped = state.take_dropped_events(&job_id);
+    if dropped > 0 {
+        tracing::warn!(
+            job_id,
+            lines = dropped,
+            "Could not store job output lines; they are missing from the job log"
+        );
+    }
     close_observation(&state, &job_id);
     forget_run(&state, &job_id);
 }
@@ -2670,18 +2678,23 @@ pub(crate) fn scrub_job_dirs(data_dir: &Path) {
     }
 }
 
-fn scrub_work_dir(work: &Path) {
+/// Removes every secret file in the work directory and returns how many
+/// removals failed. A failure is logged here so the caller only counts it.
+fn scrub_work_dir(work: &Path) -> usize {
+    let mut failed = 0;
     if let Ok(text) = fs::read_to_string(work.join(SECRET_MANIFEST)) {
         for line in text.lines() {
             let name = line.trim();
-            if safe_manifest_name(name) {
-                let _ = fs::remove_file(work.join(name));
+            if safe_manifest_name(name) && !remove_secret_file(work, name) {
+                failed += 1;
             }
         }
     }
-    let _ = fs::remove_file(work.join(SECRET_MANIFEST));
+    if !remove_secret_file(work, SECRET_MANIFEST) {
+        failed += 1;
+    }
     let Ok(entries) = fs::read_dir(work) else {
-        return;
+        return failed;
     };
     for entry in entries.flatten() {
         if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
@@ -2691,8 +2704,27 @@ fn scrub_work_dir(work: &Path) {
         let Some(name) = name.to_str() else {
             continue;
         };
-        if is_secret_file(name) {
-            let _ = fs::remove_file(entry.path());
+        if is_secret_file(name) && !remove_secret_file(work, name) {
+            failed += 1;
+        }
+    }
+    failed
+}
+
+/// Removes one secret file and reports a failure the job must not hide. The
+/// warning names only the directory and the file, never the content.
+fn remove_secret_file(work: &Path, name: &str) -> bool {
+    match fs::remove_file(work.join(name)) {
+        Ok(()) => true,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+        Err(err) => {
+            tracing::warn!(
+                directory = %work.display(),
+                file = name,
+                error = %err,
+                "Could not remove a secret file"
+            );
+            false
         }
     }
 }
@@ -3104,7 +3136,9 @@ fn store_project_commit(state: &Shared, job_id: &str, commit: &str) {
         Value::String(commit.to_string()),
     );
     if let Ok(raw) = serde_json::to_string(&parameters) {
-        let _ = db.set_job_parameters(job_id, &raw);
+        if let Err(err) = db.set_job_parameters(job_id, &raw) {
+            tracing::warn!(job_id, error = %err, "Could not record the project commit");
+        }
     }
 }
 
@@ -4824,7 +4858,9 @@ fn note_hosts(state: &Shared, job_id: &str, stream: &str, line: &str) {
 }
 
 fn log(state: &Shared, job_id: &str, stream: &str, line: &str) {
-    let _ = state.store().insert_event(job_id, stream, line);
+    if state.store().insert_event(job_id, stream, line).is_err() {
+        state.note_dropped_event(job_id);
+    }
     note_hosts(state, job_id, stream, line);
 }
 
@@ -4871,7 +4907,9 @@ fn saved_id(params: &Value, key: &str) -> Option<String> {
 fn finish(state: &Shared, job_id: &str, success: bool) {
     let status = if success { "successful" } else { "failed" };
     state.flush_job_output(job_id);
-    let _ = state.store().finish_job(job_id, status);
+    if let Err(err) = state.store().finish_job(job_id, status) {
+        tracing::error!(job_id, error = %err, "Could not record the finished job");
+    }
 }
 
 fn close_observation(state: &Shared, job_id: &str) {
@@ -7794,6 +7832,36 @@ printf 'GATHERING=%s\n' "${ANSIBLE_GATHERING:-}"
             "keep\n"
         );
         assert!(work.join("extra.json").exists());
+        let _ = std::fs::remove_dir_all(work);
+    }
+
+    #[test]
+    fn scrub_reports_a_secret_file_it_cannot_remove() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let work = std::env::temp_dir().join(format!("koreograf-scrub-readonly-{nanos}"));
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join("ssh_key"), "secret\n").unwrap();
+        std::fs::write(work.join("notes.txt"), "keep\n").unwrap();
+        let mut perms = std::fs::metadata(&work).unwrap().permissions();
+        perms.set_mode(0o555);
+        std::fs::set_permissions(&work, perms).unwrap();
+        let failed = scrub_work_dir(&work);
+        if !nix::unistd::Uid::effective().is_root() {
+            assert_eq!(failed, 1);
+            assert!(work.join("ssh_key").exists());
+        }
+        assert_eq!(
+            std::fs::read_to_string(work.join("notes.txt")).unwrap(),
+            "keep\n"
+        );
+        let mut perms = std::fs::metadata(&work).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&work, perms).unwrap();
         let _ = std::fs::remove_dir_all(work);
     }
 
