@@ -85,7 +85,7 @@ pub fn dir_size(path: &Path) -> u64 {
                 limit = MAX_WALK_DEPTH,
                 "The cache directory is too deep; its size is incomplete."
             );
-            break;
+            continue;
         }
         let Ok(entries) = fs::read_dir(&path) else {
             continue;
@@ -199,4 +199,36 @@ fn json_version(text: &str) -> Option<String> {
         .and_then(|v| v.as_str())
         .or_else(|| value.get("version").and_then(|v| v.as_str()))
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        reason = "test modules use fixed fixture paths"
+    )]
+    use std::fs;
+
+    use super::dir_size;
+
+    #[test]
+    fn a_deep_branch_does_not_hide_a_shallow_file() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-cache-size-{nanos}"));
+        let shallow = root.join("shallow");
+        fs::create_dir_all(&shallow).unwrap();
+        fs::write(shallow.join("file"), b"12345").unwrap();
+        let mut deep = root.join("deep");
+        fs::create_dir_all(&deep).unwrap();
+        for _ in 0..140 {
+            deep.push("d");
+            fs::create_dir(&deep).unwrap();
+        }
+        assert_eq!(dir_size(&root), 5);
+        let _ = fs::remove_dir_all(&root);
+    }
 }
