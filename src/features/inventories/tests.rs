@@ -648,6 +648,84 @@ h1
 }
 
 #[test]
+fn two_cycles_keep_their_relative_order() {
+    let body = "\
+[a:children]
+c
+[b:children]
+b
+[c:children]
+a
+[a:vars]
+v=a
+[b:vars]
+v=b
+[a]
+h1
+[b]
+h1
+";
+    let data = parse_inventory(body);
+    let ordered = ordered_groups(&data, &host_groups(&data, "h1"));
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["b", "a", "c"]
+    );
+    let vars = effective_vars(&data, "h1");
+    assert_eq!(
+        vars.iter()
+            .find(|item| item.name == "v")
+            .map(|item| item.value.as_str()),
+        Some("a")
+    );
+}
+
+#[test]
+fn a_chorded_group_cycle_keeps_the_same_order() {
+    let body = "\
+[a:children]
+b
+c
+d
+[b:children]
+a
+[c:children]
+a
+[d:children]
+a
+[a:vars]
+v=a
+[b:vars]
+v=b
+[c:vars]
+v=c
+[d:vars]
+v=d
+[b]
+h1
+";
+    let data = parse_inventory(body);
+    let ordered = ordered_groups(&data, &host_groups(&data, "h1"));
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a", "b", "c", "d"]
+    );
+    let vars = effective_vars(&data, "h1");
+    assert_eq!(
+        vars.iter()
+            .find(|item| item.name == "v")
+            .map(|item| item.value.as_str()),
+        Some("d")
+    );
+}
+
+#[test]
 fn computes_effective_variables_for_yaml() {
     let body = "\
 all:

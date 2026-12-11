@@ -789,15 +789,25 @@ fn finish_order(names: &BTreeSet<String>, children: &BTreeMap<String, Vec<String
     order
 }
 
-fn component_depths(
+struct ComponentGraph {
+    children: BTreeMap<usize, Vec<usize>>,
+    pending: BTreeMap<usize, usize>,
+    cyclic: BTreeSet<usize>,
+    sizes: BTreeMap<usize, usize>,
+}
+
+fn component_graph(
     components: &BTreeMap<String, usize>,
     parents: &BTreeMap<String, Vec<String>>,
-) -> BTreeMap<usize, usize> {
+) -> ComponentGraph {
     let count = components.values().copied().max().map_or(0, |max| max + 1);
+    let mut sizes: BTreeMap<usize, usize> = (0..count).map(|index| (index, 0)).collect();
     let mut children: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    let mut pending: BTreeMap<usize, usize> = (0..count).map(|index| (index, 0)).collect();
     let mut cyclic: BTreeSet<usize> = BTreeSet::new();
     for (name, component) in components {
+        if let Some(size) = sizes.get_mut(component) {
+            *size = size.saturating_add(1);
+        }
         let Some(items) = parents.get(name) else {
             continue;
         };
@@ -812,12 +822,36 @@ fn component_depths(
                     .entry(parent_component)
                     .or_default()
                     .push(*component);
-                if let Some(count) = pending.get_mut(component) {
-                    *count = count.saturating_add(1);
-                }
             }
         }
     }
+    let mut pending: BTreeMap<usize, usize> = (0..count).map(|index| (index, 0)).collect();
+    for items in children.values() {
+        for child in items {
+            if let Some(count) = pending.get_mut(child) {
+                *count = count.saturating_add(1);
+            }
+        }
+    }
+    ComponentGraph {
+        children,
+        pending,
+        cyclic,
+        sizes,
+    }
+}
+
+fn component_depths(
+    components: &BTreeMap<String, usize>,
+    parents: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<usize, usize> {
+    let ComponentGraph {
+        children,
+        mut pending,
+        cyclic,
+        sizes,
+    } = component_graph(components, parents);
+    let weight = |component: usize| sizes.get(&component).copied().unwrap_or(1);
     let mut ready: VecDeque<usize> = pending
         .iter()
         .filter(|(_, count)| **count == 0)
@@ -825,7 +859,14 @@ fn component_depths(
         .collect();
     let mut depths: BTreeMap<usize, usize> = ready
         .iter()
-        .map(|component| (*component, usize::from(cyclic.contains(component))))
+        .map(|component| {
+            let depth = if cyclic.contains(component) {
+                weight(*component)
+            } else {
+                0
+            };
+            (*component, depth)
+        })
         .collect();
     while let Some(component) = ready.pop_front() {
         let depth = depths.get(&component).copied().unwrap_or(0);
@@ -833,8 +874,13 @@ fn component_depths(
             continue;
         };
         for child in items {
+            let step = if cyclic.contains(child) {
+                weight(*child)
+            } else {
+                1
+            };
             let entry = depths.entry(*child).or_insert(0);
-            *entry = (*entry).max(depth.saturating_add(1));
+            *entry = (*entry).max(depth.saturating_add(step));
             if let Some(count) = pending.get_mut(child) {
                 *count = count.saturating_sub(1);
                 if *count == 0 {
