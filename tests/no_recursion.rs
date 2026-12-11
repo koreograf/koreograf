@@ -11,12 +11,7 @@
 use std::fs;
 use std::path::Path;
 
-/// The inventory group walks are tracked separately in #918.
-const ALLOWED: &[(&str, &str)] = &[
-    ("src/features/inventories/service.rs", "collect_ancestors"),
-    ("src/features/inventories/service.rs", "collect_descendants"),
-    ("src/features/inventories/service.rs", "depth_of"),
-];
+const ALLOWED: &[(&str, &str)] = &[];
 
 struct Function {
     name: String,
