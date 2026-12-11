@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
@@ -483,7 +483,7 @@ pub fn validate_static_inventory(body: &str) -> AppResult<()> {
             ));
         }
         let data = parse_yaml_inventory(body);
-        return check_static_counts(data.hosts.len(), data.groups.len());
+        return check_static_data(&data);
     }
     let scan = scan_ini(body);
     if let Some(line) = scan.error {
@@ -492,7 +492,50 @@ pub fn validate_static_inventory(body: &str) -> AppResult<()> {
             [("line", line.to_string())],
         ));
     }
+    let data = parse_ini(body);
+    if let Some(group) = first_cycle_group(&data) {
+        return Err(ApiError::bad_vars(
+            "inventory_group_cycle",
+            [("group", group)],
+        ));
+    }
     check_static_counts(scan.hosts, scan.groups)
+}
+
+fn check_static_data(data: &InventoryData) -> AppResult<()> {
+    if let Some(group) = first_cycle_group(data) {
+        return Err(ApiError::bad_vars(
+            "inventory_group_cycle",
+            [("group", group)],
+        ));
+    }
+    check_static_counts(data.hosts.len(), data.groups.len())
+}
+
+pub(crate) fn first_cycle_group(data: &InventoryData) -> Option<String> {
+    let parents = parent_map(data);
+    let children = children_map(data);
+    let mut names: BTreeSet<String> = data.groups.iter().map(|group| group.name.clone()).collect();
+    names.extend(parents.keys().cloned());
+    names.extend(children.keys().cloned());
+    let components = group_components(&names, &children, &parents);
+    let mut sizes: BTreeMap<usize, usize> = BTreeMap::new();
+    for component in components.values() {
+        let size = sizes.entry(*component).or_insert(0);
+        *size = size.saturating_add(1);
+    }
+    for (name, component) in &components {
+        if sizes.get(component).copied().unwrap_or(0) > 1 {
+            return Some(name.clone());
+        }
+        if parents
+            .get(name)
+            .is_some_and(|items| items.iter().any(|parent| parent == name))
+        {
+            return Some(name.clone());
+        }
+    }
+    None
 }
 
 /// Find the first line of a YAML inventory that cannot be parsed.
@@ -553,7 +596,7 @@ pub fn group_hosts<'a>(data: &'a InventoryData, group_name: &str) -> Vec<&'a Inv
         return data.hosts.iter().collect();
     }
     let mut names = BTreeSet::new();
-    collect_descendants(group_name, data, &mut names);
+    collect_descendants(group_name, &children_map(data), &mut names);
     data.hosts
         .iter()
         .filter(|host| host.groups.iter().any(|group| names.contains(group)))
@@ -568,9 +611,14 @@ pub fn effective_vars(data: &InventoryData, host_name: &str) -> Vec<EffectiveVar
     let Some(host) = data.hosts.iter().find(|host| host.name == host_name) else {
         return Vec::new();
     };
+    let by_name: BTreeMap<&str, &InventoryGroup> = data
+        .groups
+        .iter()
+        .map(|group| (group.name.as_str(), group))
+        .collect();
     let mut vars = BTreeMap::new();
     for (_, group) in ordered_groups(data, &host_groups(data, host_name)) {
-        if let Some(item) = data.groups.iter().find(|item| item.name == group) {
+        if let Some(item) = by_name.get(group.as_str()) {
             apply_group_vars(&mut vars, item);
         }
     }
@@ -600,9 +648,14 @@ pub fn effective_group_vars(data: &InventoryData, group_name: &str) -> Vec<Effec
     if data.groups.iter().any(|group| group.name == "all") {
         names.insert("all".to_string());
     }
+    let by_name: BTreeMap<&str, &InventoryGroup> = data
+        .groups
+        .iter()
+        .map(|group| (group.name.as_str(), group))
+        .collect();
     let mut vars = BTreeMap::new();
     for (_, group) in ordered_groups(data, &names.into_iter().collect::<Vec<_>>()) {
-        if let Some(item) = data.groups.iter().find(|item| item.name == group) {
+        if let Some(item) = by_name.get(group.as_str()) {
             apply_group_vars(&mut vars, item);
         }
     }
@@ -633,9 +686,10 @@ fn effective_map(vars: BTreeMap<String, (String, String, bool)>) -> Vec<Effectiv
 }
 
 fn ordered_groups(data: &InventoryData, groups: &[String]) -> Vec<(usize, String)> {
+    let depths = group_depths(data);
     let mut ordered: Vec<(usize, String)> = groups
         .iter()
-        .map(|name| (group_depth(name, data), name.clone()))
+        .map(|name| (depths.get(name).copied().unwrap_or(0), name.clone()))
         .collect();
     ordered.sort_by(|left, right| {
         let left_all = left.1 == "all";
@@ -658,56 +712,174 @@ fn parent_map(data: &InventoryData) -> BTreeMap<String, Vec<String>> {
     parents
 }
 
+fn children_map(data: &InventoryData) -> BTreeMap<String, Vec<String>> {
+    let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for group in &data.groups {
+        for child in &group.children {
+            children
+                .entry(group.name.clone())
+                .or_default()
+                .push(child.clone());
+        }
+    }
+    children
+}
+
 fn collect_ancestors(
     name: &str,
     parents: &BTreeMap<String, Vec<String>>,
     names: &mut BTreeSet<String>,
 ) {
-    if !names.insert(name.to_string()) {
-        return;
-    }
-    if let Some(items) = parents.get(name) {
-        for parent in items {
-            collect_ancestors(parent, parents, names);
+    let mut pending = vec![name.to_string()];
+    while let Some(current) = pending.pop() {
+        if !names.insert(current.clone()) {
+            continue;
+        }
+        if let Some(items) = parents.get(&current) {
+            for parent in items {
+                if !names.contains(parent) {
+                    pending.push(parent.clone());
+                }
+            }
         }
     }
 }
 
-fn collect_descendants(name: &str, data: &InventoryData, names: &mut BTreeSet<String>) {
-    if !names.insert(name.to_string()) {
-        return;
-    }
-    if let Some(group) = data.groups.iter().find(|item| item.name == name) {
-        for child in &group.children {
-            collect_descendants(child, data, names);
-        }
-    }
-}
-
-fn group_depth(name: &str, data: &InventoryData) -> usize {
-    let parents = parent_map(data);
-    depth_of(name, &parents, &mut BTreeSet::new())
-}
-
-fn depth_of(
+fn collect_descendants(
     name: &str,
-    parents: &BTreeMap<String, Vec<String>>,
-    seen: &mut BTreeSet<String>,
-) -> usize {
-    if !seen.insert(name.to_string()) {
-        return 0;
+    children: &BTreeMap<String, Vec<String>>,
+    names: &mut BTreeSet<String>,
+) {
+    let mut pending = vec![name.to_string()];
+    while let Some(current) = pending.pop() {
+        if !names.insert(current.clone()) {
+            continue;
+        }
+        if let Some(items) = children.get(&current) {
+            for child in items {
+                if !names.contains(child) {
+                    pending.push(child.clone());
+                }
+            }
+        }
     }
-    let depth = parents
-        .get(name)
-        .and_then(|items| {
-            items
-                .iter()
-                .map(|item| depth_of(item, parents, seen) + 1)
-                .max()
-        })
-        .unwrap_or(0);
-    seen.remove(name);
-    depth
+}
+
+fn group_depths(data: &InventoryData) -> BTreeMap<String, usize> {
+    let parents = parent_map(data);
+    let children = children_map(data);
+    let mut names: BTreeSet<String> = data.groups.iter().map(|group| group.name.clone()).collect();
+    names.extend(parents.keys().cloned());
+    names.extend(children.keys().cloned());
+    let components = group_components(&names, &children, &parents);
+    component_depths(&components, &parents)
+}
+
+fn group_components(
+    names: &BTreeSet<String>,
+    children: &BTreeMap<String, Vec<String>>,
+    parents: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, usize> {
+    let order = finish_order(names, children);
+    let mut components: BTreeMap<String, usize> = BTreeMap::new();
+    let mut next = 0;
+    for start in order.iter().rev() {
+        if components.contains_key(start) {
+            continue;
+        }
+        let mut pending = vec![start.clone()];
+        while let Some(name) = pending.pop() {
+            if components.contains_key(&name) {
+                continue;
+            }
+            components.insert(name.clone(), next);
+            if let Some(items) = parents.get(&name) {
+                for parent in items {
+                    if !components.contains_key(parent) {
+                        pending.push(parent.clone());
+                    }
+                }
+            }
+        }
+        next += 1;
+    }
+    components
+}
+
+fn finish_order(names: &BTreeSet<String>, children: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut order = Vec::new();
+    for start in names {
+        if visited.contains(start) {
+            continue;
+        }
+        let mut pending = vec![(start.clone(), false)];
+        while let Some((name, expanded)) = pending.pop() {
+            if expanded {
+                order.push(name);
+                continue;
+            }
+            if !visited.insert(name.clone()) {
+                continue;
+            }
+            pending.push((name.clone(), true));
+            if let Some(items) = children.get(&name) {
+                for child in items.iter().rev() {
+                    if !visited.contains(child) {
+                        pending.push((child.clone(), false));
+                    }
+                }
+            }
+        }
+    }
+    order
+}
+
+fn component_depths(
+    components: &BTreeMap<String, usize>,
+    parents: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, usize> {
+    let count = components.values().copied().max().map_or(0, |max| max + 1);
+    let mut children: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); count];
+    let mut pending = vec![0usize; count];
+    for (name, component) in components {
+        for parent in parents.get(name).into_iter().flatten() {
+            let Some(from) = components.get(parent) else {
+                continue;
+            };
+            if from != component
+                && children
+                    .get_mut(*from)
+                    .is_some_and(|set| set.insert(*component))
+            {
+                if let Some(count) = pending.get_mut(*component) {
+                    *count += 1;
+                }
+            }
+        }
+    }
+    let mut depth = vec![0usize; count];
+    let mut ready: VecDeque<usize> = (0..count)
+        .filter(|item| pending.get(*item) == Some(&0))
+        .collect();
+    while let Some(component) = ready.pop_front() {
+        let next = depth.get(component).copied().unwrap_or(0).saturating_add(1);
+        for child in children.get(component).into_iter().flatten() {
+            if let Some(value) = depth.get_mut(*child) {
+                *value = (*value).max(next);
+            }
+            if let Some(count) = pending.get_mut(*child) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    ready.push_back(*child);
+                }
+            }
+        }
+    }
+    components
+        .iter()
+        .map(|(name, item)| (name.clone(), depth.get(*item).copied().unwrap_or(0)))
+        .collect()
 }
 
 /// Find the first line of a static INI inventory that Ansible cannot read.
