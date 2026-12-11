@@ -6,7 +6,9 @@ These rules apply to every Rust change. Read this page before you change code. T
 
 ### 1. Keep control flow simple
 
-Do not use recursion. Keep one entry and one exit where you can. Split a long branch into a function.
+Do not use recursion. Keep one entry and one exit where you can. Split a long branch into a function. Use a loop with an explicit stack or queue for a tree or graph walk, and bound its depth and entry count.
+
+`tests/no_recursion.rs` scans `src/` and fails when a function calls itself. It skips `prop.rs` and `tests.rs`. The inventory group walks in `src/features/inventories/service.rs` stay on the allowlist until [#918](https://github.com/koreograf/koreograf/issues/918) lands. A deliberate exception needs a comment that names its bound; add the file and function to that allowlist only with the comment.
 
 ### 2. Bound work in the job runner
 

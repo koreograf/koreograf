@@ -1595,6 +1595,24 @@ all:
 }
 
 #[test]
+fn project_scan_stops_at_a_deep_directory_tree() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!("koreograf-deep-scan-{nanos}"));
+    fs::create_dir_all(&root).unwrap();
+    let mut path = root.clone();
+    for _ in 0..2_000 {
+        path.push("d");
+        fs::create_dir(&path).unwrap();
+    }
+    let err = scan_project(&root).expect_err("deep tree");
+    assert_eq!(err, "the_project_is_too_deep_to_scan");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn demo_project_lists_the_playbook_and_the_inventory() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/demo");
     let found = scan_project(&root).unwrap();

@@ -2,22 +2,55 @@ use serde_json::{Map, Value};
 
 pub(crate) const SECRET_PLACEHOLDER: &str = "[redacted]";
 
+enum RedactTask<'a> {
+    Visit(&'a Value),
+    Constant(Value),
+    Array(usize),
+    Object(Vec<String>),
+}
+
 pub(crate) fn redact_extra_vars(value: &Value) -> Value {
-    match value {
-        Value::Object(fields) => {
-            let mut out = Map::new();
-            for (key, value) in fields {
-                if secret_field(key) {
-                    out.insert(key.clone(), Value::String(SECRET_PLACEHOLDER.into()));
-                } else {
-                    out.insert(key.clone(), redact_extra_vars(value));
+    let mut tasks = vec![RedactTask::Visit(value)];
+    let mut out = Vec::new();
+    while let Some(task) = tasks.pop() {
+        match task {
+            RedactTask::Visit(Value::Object(fields)) => {
+                tasks.push(RedactTask::Object(fields.keys().cloned().collect()));
+                for (key, child) in fields.iter().rev() {
+                    if secret_field(key) {
+                        tasks.push(RedactTask::Constant(Value::String(
+                            SECRET_PLACEHOLDER.into(),
+                        )));
+                    } else {
+                        tasks.push(RedactTask::Visit(child));
+                    }
                 }
             }
-            Value::Object(out)
+            RedactTask::Visit(Value::Array(items)) => {
+                tasks.push(RedactTask::Array(items.len()));
+                for item in items.iter().rev() {
+                    tasks.push(RedactTask::Visit(item));
+                }
+            }
+            RedactTask::Visit(other) => out.push(other.clone()),
+            RedactTask::Constant(value) => out.push(value),
+            RedactTask::Array(len) => {
+                let start = out.len().saturating_sub(len);
+                let items = out.split_off(start);
+                out.push(Value::Array(items));
+            }
+            RedactTask::Object(keys) => {
+                let start = out.len().saturating_sub(keys.len());
+                let values = out.split_off(start);
+                let mut map = Map::new();
+                for (key, value) in keys.into_iter().zip(values) {
+                    map.insert(key, value);
+                }
+                out.push(Value::Object(map));
+            }
         }
-        Value::Array(items) => Value::Array(items.iter().map(redact_extra_vars).collect()),
-        other => other.clone(),
     }
+    out.pop().unwrap_or(Value::Null)
 }
 
 pub(crate) fn secret_field(key: &str) -> bool {

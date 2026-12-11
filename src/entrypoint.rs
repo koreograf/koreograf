@@ -19,6 +19,8 @@ const DEFAULT_DATA_DIR: &str = "/var/lib/koreograf";
 const DEFAULT_SOCKET: &str = "/var/run/docker.sock";
 const SYSTEM_CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 pub(crate) const GIT_CA_BUNDLE: &str = "/tmp/koreograf-ca-bundle.pem";
+const MAX_TREE_DEPTH: usize = 128;
+const MAX_TREE_ENTRIES: usize = 500_000;
 
 pub fn entrypoint(args: &[String]) -> Result<(), String> {
     let command: Vec<OsString> = args.iter().skip(2).map(OsString::from).collect::<Vec<_>>();
@@ -160,6 +162,42 @@ fn open_dir(path: &Path) -> Result<nix::dir::Dir, String> {
     nix::dir::Dir::from_fd(fd).map_err(|err| format!("Could not read {} ({err}).", path.display()))
 }
 
+struct WalkFrame {
+    dir: nix::dir::Dir,
+    names: Vec<std::ffi::CString>,
+    index: usize,
+    depth: usize,
+}
+
+fn child_frame<F>(
+    current: &WalkFrame,
+    name: &std::ffi::CStr,
+    device: Option<u64>,
+    before_descend: &mut F,
+) -> Result<Option<WalkFrame>, String>
+where
+    F: FnMut(&nix::dir::Dir, &std::ffi::CStr),
+{
+    let depth = current.depth + 1;
+    if depth > MAX_TREE_DEPTH {
+        return Err(format!(
+            "The data directory tree is deeper than {MAX_TREE_DEPTH} levels."
+        ));
+    }
+    before_descend(&current.dir, name);
+    let Some(child) = open_child(&current.dir, name, device)? else {
+        return Ok(None);
+    };
+    let mut child = child;
+    let names = list_names(&mut child)?;
+    Ok(Some(WalkFrame {
+        dir: child,
+        names,
+        index: 0,
+        depth,
+    }))
+}
+
 fn walk_tree<F>(
     dir: &mut nix::dir::Dir,
     device: Option<u64>,
@@ -170,26 +208,54 @@ fn walk_tree<F>(
 where
     F: FnMut(&nix::dir::Dir, &std::ffi::CStr),
 {
-    let names = list_names(dir)?;
-    for name in names {
+    let fd = dir
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(|err| format!("Could not read the data directory ({err})."))?;
+    let mut root = nix::dir::Dir::from_fd(fd)
+        .map_err(|err| format!("Could not read the data directory ({err})."))?;
+    let names = list_names(&mut root)?;
+    let mut current = WalkFrame {
+        dir: root,
+        names,
+        index: 0,
+        depth: 0,
+    };
+    let mut parents: Vec<WalkFrame> = Vec::new();
+    let mut entries = 0usize;
+    loop {
+        let Some(name) = current.names.get(current.index).cloned() else {
+            match parents.pop() {
+                Some(parent) => current = parent,
+                None => break,
+            }
+            continue;
+        };
+        current.index += 1;
         let name = name.as_c_str();
-        let Some(entry) = entry_at(dir, name)? else {
+        entries += 1;
+        if entries > MAX_TREE_ENTRIES {
+            return Err(format!(
+                "The data directory has more than {MAX_TREE_ENTRIES} entries."
+            ));
+        }
+        let Some(entry) = entry_at(&current.dir, name)? else {
             continue;
         };
         if device.is_some_and(|device| entry.device != device) {
             continue;
         }
-        if (entry.uid != uid || entry.gid != gid) && !chown_entry(dir, name, uid, gid)? {
+        if (entry.uid != uid || entry.gid != gid) && !chown_entry(&current.dir, name, uid, gid)? {
             continue;
         }
         if !entry.directory {
             continue;
         }
-        before_descend(dir, name);
-        let Some(mut child) = open_child(dir, name, device)? else {
+        let Some(child) = child_frame(&current, name, device, before_descend)? else {
             continue;
         };
-        walk_tree(&mut child, device, uid, gid, before_descend)?;
+        parents.push(current);
+        current = child;
     }
     Ok(())
 }

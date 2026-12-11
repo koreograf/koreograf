@@ -70,6 +70,8 @@ impl RunnerError {
 const WRAPPER: &str = include_str!("wrapper.sh");
 const MAX_FILES: u32 = 4_000;
 const MAX_BYTES: u64 = 200 * 1024 * 1024;
+const MAX_TREE_DEPTH: usize = 128;
+const MAX_TREE_ENTRIES: usize = 20_000;
 const DEFAULT_INVENTORY: &str = "[all]\nlocalhost ansible_connection=local\n";
 /// Docker or Podman inspect can stall when the daemon does not answer.
 /// The timeout does not abort the blocking thread.
@@ -2765,7 +2767,18 @@ fn write_extra_file(work: &Path, tool: &str, extra: &Value) -> Result<String, Ru
 fn ansible_extra_yaml(value: &Value) -> String {
     let mut out = String::from("---\n");
     match value {
-        Value::Object(map) => write_yaml_object(&mut out, map, 0),
+        Value::Object(map) => {
+            let mut tasks: Vec<YamlTask<'_>> = map
+                .iter()
+                .rev()
+                .map(|(key, value)| YamlTask::ObjectEntry {
+                    key,
+                    value,
+                    indent: 0,
+                })
+                .collect();
+            write_yaml_tasks(&mut out, &mut tasks);
+        }
         other => {
             write_yaml_scalar(&mut out, other);
             out.push('\n');
@@ -2774,50 +2787,81 @@ fn ansible_extra_yaml(value: &Value) -> String {
     out
 }
 
-fn write_yaml_object(out: &mut String, map: &serde_json::Map<String, Value>, indent: usize) {
-    for (key, item) in map {
-        write_indent(out, indent);
-        out.push_str(&yaml_key(key));
-        out.push(':');
-        match item {
-            Value::Object(child) if child.is_empty() => out.push_str(" {}\n"),
-            Value::Object(child) => {
-                out.push('\n');
-                write_yaml_object(out, child, indent + 2);
+enum YamlTask<'a> {
+    ObjectEntry {
+        key: &'a str,
+        value: &'a Value,
+        indent: usize,
+    },
+    ArrayEntry {
+        value: &'a Value,
+        indent: usize,
+    },
+}
+
+fn write_yaml_tasks<'a>(out: &mut String, tasks: &mut Vec<YamlTask<'a>>) {
+    while let Some(task) = tasks.pop() {
+        match task {
+            YamlTask::ObjectEntry { key, value, indent } => {
+                write_indent(out, indent);
+                out.push_str(&yaml_key(key));
+                out.push(':');
+                write_yaml_child(out, tasks, value, indent, true);
             }
-            Value::Array(items) if items.is_empty() => out.push_str(" []\n"),
-            Value::Array(items) => {
-                out.push('\n');
-                write_yaml_array(out, items, indent + 2);
-            }
-            _ => {
-                out.push(' ');
-                write_yaml_scalar(out, item);
-                out.push('\n');
+            YamlTask::ArrayEntry { value, indent } => {
+                write_indent(out, indent);
+                out.push_str("- ");
+                write_yaml_child(out, tasks, value, indent, false);
             }
         }
     }
 }
 
-fn write_yaml_array(out: &mut String, items: &[Value], indent: usize) {
-    for item in items {
-        write_indent(out, indent);
-        out.push_str("- ");
-        match item {
-            Value::Object(child) if child.is_empty() => out.push_str("{}\n"),
-            Value::Object(child) => {
-                out.push('\n');
-                write_yaml_object(out, child, indent + 2);
+fn write_yaml_child<'a>(
+    out: &mut String,
+    tasks: &mut Vec<YamlTask<'a>>,
+    value: &'a Value,
+    indent: usize,
+    scalar_space: bool,
+) {
+    match value {
+        Value::Object(child) if child.is_empty() => {
+            if scalar_space {
+                out.push(' ');
             }
-            Value::Array(nested) if nested.is_empty() => out.push_str("[]\n"),
-            Value::Array(nested) => {
-                out.push('\n');
-                write_yaml_array(out, nested, indent + 2);
+            out.push_str("{}\n");
+        }
+        Value::Object(child) => {
+            out.push('\n');
+            for (key, value) in child.iter().rev() {
+                tasks.push(YamlTask::ObjectEntry {
+                    key,
+                    value,
+                    indent: indent + 2,
+                });
             }
-            _ => {
-                write_yaml_scalar(out, item);
-                out.push('\n');
+        }
+        Value::Array(items) if items.is_empty() => {
+            if scalar_space {
+                out.push(' ');
             }
+            out.push_str("[]\n");
+        }
+        Value::Array(items) => {
+            out.push('\n');
+            for value in items.iter().rev() {
+                tasks.push(YamlTask::ArrayEntry {
+                    value,
+                    indent: indent + 2,
+                });
+            }
+        }
+        _ => {
+            if scalar_space {
+                out.push(' ');
+            }
+            write_yaml_scalar(out, value);
+            out.push('\n');
         }
     }
 }
@@ -3622,38 +3666,49 @@ async fn git_sync(
 fn copy_tree(src: &Path, dst: &Path) -> Result<(), RunnerError> {
     let mut files = 0u32;
     let mut bytes = 0u64;
-    copy_inner(src, dst, &mut files, &mut bytes)
-}
-
-fn copy_inner(src: &Path, dst: &Path, files: &mut u32, bytes: &mut u64) -> Result<(), RunnerError> {
-    fs::create_dir_all(dst).map_err(|e| RunnerError::filesystem(e.to_string()))?;
-    for entry in fs::read_dir(src).map_err(|e| RunnerError::filesystem(e.to_string()))? {
-        let entry = entry.map_err(|e| RunnerError::filesystem(e.to_string()))?;
-        let name = entry.file_name();
-        let label = name.to_string_lossy();
-        if label == ".git" || label == ".terraform" || label == "target" {
-            continue;
+    let mut entries = 0usize;
+    let mut pending = vec![(src.to_path_buf(), dst.to_path_buf(), 0usize)];
+    while let Some((src, dst, depth)) = pending.pop() {
+        if depth > MAX_TREE_DEPTH {
+            return Err(RunnerError::project(format!(
+                "Project tree is deeper than {MAX_TREE_DEPTH} levels."
+            )));
         }
-        let kind = entry
-            .file_type()
-            .map_err(|e| RunnerError::filesystem(e.to_string()))?;
-        let to = dst.join(&name);
-        if kind.is_symlink() {
-            continue;
+        fs::create_dir_all(&dst).map_err(|e| RunnerError::filesystem(e.to_string()))?;
+        for entry in fs::read_dir(&src).map_err(|e| RunnerError::filesystem(e.to_string()))? {
+            let entry = entry.map_err(|e| RunnerError::filesystem(e.to_string()))?;
+            entries += 1;
+            if entries > MAX_TREE_ENTRIES {
+                return Err(RunnerError::project(format!(
+                    "Project tree has more than {MAX_TREE_ENTRIES} entries."
+                )));
+            }
+            let name = entry.file_name();
+            let label = name.to_string_lossy();
+            if label == ".git" || label == ".terraform" || label == "target" {
+                continue;
+            }
+            let kind = entry
+                .file_type()
+                .map_err(|e| RunnerError::filesystem(e.to_string()))?;
+            let to = dst.join(&name);
+            if kind.is_symlink() {
+                continue;
+            }
+            if kind.is_dir() {
+                pending.push((entry.path(), to, depth + 1));
+                continue;
+            }
+            files += 1;
+            let len = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+            bytes += len;
+            if files > MAX_FILES || bytes > MAX_BYTES {
+                return Err(RunnerError::project(
+                    "Project is too large for a run (limit 4000 files or 200 MB).",
+                ));
+            }
+            fs::copy(entry.path(), &to).map_err(|e| RunnerError::filesystem(e.to_string()))?;
         }
-        if kind.is_dir() {
-            copy_inner(&entry.path(), &to, files, bytes)?;
-            continue;
-        }
-        *files += 1;
-        let len = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
-        *bytes += len;
-        if *files > MAX_FILES || *bytes > MAX_BYTES {
-            return Err(RunnerError::project(
-                "Project is too large for a run (limit 4000 files or 200 MB).",
-            ));
-        }
-        fs::copy(entry.path(), &to).map_err(|e| RunnerError::filesystem(e.to_string()))?;
     }
     Ok(())
 }

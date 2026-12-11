@@ -2430,6 +2430,13 @@ fn render_yaml(hosts: &[NbHost]) -> String {
     out
 }
 
+struct YamlVarEntry<'a> {
+    key: &'a str,
+    value: &'a Value,
+    indent: usize,
+    nested: bool,
+}
+
 fn write_yaml_vars(
     out: &mut String,
     indent: usize,
@@ -2437,22 +2444,35 @@ fn write_yaml_vars(
     config: &BTreeMap<String, Value>,
     nested: bool,
 ) {
-    for (key, value) in vars {
-        out.push_str(&" ".repeat(indent));
-        out.push_str(&yaml_key(key));
-        match value {
+    let mut pending: Vec<YamlVarEntry<'_>> = vars
+        .iter()
+        .rev()
+        .map(|(key, value)| YamlVarEntry {
+            key,
+            value,
+            indent,
+            nested,
+        })
+        .collect();
+    while let Some(entry) = pending.pop() {
+        out.push_str(&" ".repeat(entry.indent));
+        out.push_str(&yaml_key(entry.key));
+        match entry.value {
             Value::Object(items) if !items.is_empty() => {
                 out.push_str(":\n");
-                let nested_items = items
-                    .iter()
-                    .map(|(key, value)| (key.clone(), value.clone()))
-                    .collect();
-                write_yaml_vars(out, indent + 2, &nested_items, config, true);
+                for (key, value) in items.iter().rev() {
+                    pending.push(YamlVarEntry {
+                        key,
+                        value,
+                        indent: entry.indent + 2,
+                        nested: true,
+                    });
+                }
             }
-            _ => {
+            value => {
                 out.push_str(": ");
-                let unsafe_tag = nested
-                    || config.get(key).is_some_and(|value| {
+                let unsafe_tag = entry.nested
+                    || config.get(entry.key).is_some_and(|value| {
                         matches!(value, Value::String(_) | Value::Array(_) | Value::Object(_))
                     });
                 out.push_str(&yaml_value(value, unsafe_tag));
@@ -2684,6 +2704,8 @@ const SKIP_DIRS: &[&str] = &[
     "target",
 ];
 const MAX_FILES: usize = 4_000;
+const MAX_TREE_DEPTH: usize = 128;
+const MAX_TREE_ENTRIES: usize = 20_000;
 const MAX_READ: u64 = 256 * 1024;
 
 pub fn scan_project(root: &Path) -> Result<ProjectContents, String> {
@@ -2696,8 +2718,7 @@ pub fn scan_project(root: &Path) -> Result<ProjectContents, String> {
     }
     let mut playbooks = Vec::new();
     let mut inventories = Vec::new();
-    let mut seen = 0usize;
-    walk(root, root, &mut seen, &mut playbooks, &mut inventories)?;
+    walk(root, &mut playbooks, &mut inventories)?;
     note_ansible_cfg(root, &mut inventories)?;
     playbooks.sort();
     playbooks.dedup();
@@ -2711,57 +2732,66 @@ pub fn scan_project(root: &Path) -> Result<ProjectContents, String> {
 
 fn walk(
     root: &Path,
-    dir: &Path,
-    seen: &mut usize,
     playbooks: &mut Vec<String>,
     inventories: &mut Vec<FoundInventory>,
 ) -> Result<(), String> {
-    let entries = fs::read_dir(dir).map_err(|err| err.to_string())?;
-    for entry in entries {
-        let entry = entry.map_err(|err| err.to_string())?;
-        let name = entry.file_name();
-        let label = name.to_string_lossy();
-        if label.starts_with('.') {
-            continue;
+    let mut seen = 0usize;
+    let mut entries = 0usize;
+    let mut pending = vec![(root.to_path_buf(), 0usize)];
+    while let Some((dir, depth)) = pending.pop() {
+        if depth > MAX_TREE_DEPTH {
+            return Err("the_project_is_too_deep_to_scan".into());
         }
-        let file_type = entry.file_type().map_err(|err| err.to_string())?;
-        if file_type.is_symlink() {
-            continue;
-        }
-        if file_type.is_dir() {
-            if SKIP_DIRS.contains(&label.as_ref()) {
+        for entry in fs::read_dir(&dir).map_err(|err| err.to_string())? {
+            let entry = entry.map_err(|err| err.to_string())?;
+            entries += 1;
+            if entries > MAX_TREE_ENTRIES {
+                return Err("the_project_has_too_many_entries_to_scan".into());
+            }
+            let name = entry.file_name();
+            let label = name.to_string_lossy();
+            if label.starts_with('.') {
                 continue;
             }
-            walk(root, &entry.path(), seen, playbooks, inventories)?;
-            continue;
-        }
-        *seen += 1;
-        if *seen > MAX_FILES {
-            return Err("the_project_has_too_many_files_to_scan".into());
-        }
-        let full = entry.path();
-        let Ok(rel) = full.strip_prefix(root) else {
-            continue;
-        };
-        let path = rel
-            .components()
-            .map(|part| part.as_os_str().to_string_lossy())
-            .collect::<Vec<_>>()
-            .join("/");
-        if path.split('/').any(|part| SKIP_DIRS.contains(&part)) {
-            continue;
-        }
-        let meta = entry.metadata().map_err(|err| err.to_string())?;
-        if meta.len() > MAX_READ {
-            continue;
-        }
-        let text = fs::read_to_string(entry.path()).unwrap_or_default();
-        if looks_like_playbook(&label, &text) {
-            playbooks.push(path);
-            continue;
-        }
-        if let Some(found) = classify_inventory(&path, &text) {
-            inventories.push(found);
+            let file_type = entry.file_type().map_err(|err| err.to_string())?;
+            if file_type.is_symlink() {
+                continue;
+            }
+            if file_type.is_dir() {
+                if SKIP_DIRS.contains(&label.as_ref()) {
+                    continue;
+                }
+                pending.push((entry.path(), depth + 1));
+                continue;
+            }
+            seen += 1;
+            if seen > MAX_FILES {
+                return Err("the_project_has_too_many_files_to_scan".into());
+            }
+            let full = entry.path();
+            let Ok(rel) = full.strip_prefix(root) else {
+                continue;
+            };
+            let path = rel
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/");
+            if path.split('/').any(|part| SKIP_DIRS.contains(&part)) {
+                continue;
+            }
+            let meta = entry.metadata().map_err(|err| err.to_string())?;
+            if meta.len() > MAX_READ {
+                continue;
+            }
+            let text = fs::read_to_string(entry.path()).unwrap_or_default();
+            if looks_like_playbook(&label, &text) {
+                playbooks.push(path);
+                continue;
+            }
+            if let Some(found) = classify_inventory(&path, &text) {
+                inventories.push(found);
+            }
         }
     }
     Ok(())

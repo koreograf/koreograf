@@ -1144,19 +1144,14 @@ pub(super) fn collect_secrets(
 }
 
 fn collect_strings(value: &Value, secrets: &mut SecretSet) {
-    match value {
-        Value::String(text) => secrets.add(text),
-        Value::Array(items) => {
-            for item in items {
-                collect_strings(item, secrets);
-            }
+    let mut pending = vec![value];
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::String(text) => secrets.add(text),
+            Value::Array(items) => pending.extend(items),
+            Value::Object(fields) => pending.extend(fields.values()),
+            _ => {}
         }
-        Value::Object(fields) => {
-            for value in fields.values() {
-                collect_strings(value, secrets);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -1311,33 +1306,66 @@ fn redact_prefixed_tokens(text: &str) -> String {
     out
 }
 
+enum RedactValueTask<'a> {
+    Visit(&'a Value),
+    Constant(Value),
+    Array(usize),
+    Object(Vec<String>),
+}
+
 pub(super) fn redact_value(value: &Value, secrets: &SecretSet) -> Value {
-    match value {
-        Value::String(text) => Value::String(redact_text(text, secrets)),
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .map(|item| redact_value(item, secrets))
-                .collect(),
-        ),
-        Value::Object(fields) => {
-            let mut out = Map::new();
-            let secret_value = fields
-                .get("name")
-                .and_then(Value::as_str)
-                .is_some_and(secret_field)
-                && fields.contains_key("value");
-            for (key, value) in fields {
-                if key == "extra_vars" || secret_field(key) || (secret_value && key == "value") {
-                    out.insert(key.clone(), Value::String("[redacted]".into()));
-                } else {
-                    out.insert(key.clone(), redact_value(value, secrets));
+    let mut tasks = vec![RedactValueTask::Visit(value)];
+    let mut out = Vec::new();
+    while let Some(task) = tasks.pop() {
+        match task {
+            RedactValueTask::Visit(Value::String(text)) => {
+                out.push(Value::String(redact_text(text, secrets)));
+            }
+            RedactValueTask::Visit(Value::Array(items)) => {
+                tasks.push(RedactValueTask::Array(items.len()));
+                for item in items.iter().rev() {
+                    tasks.push(RedactValueTask::Visit(item));
                 }
             }
-            Value::Object(out)
+            RedactValueTask::Visit(Value::Object(fields)) => {
+                let secret_value = fields
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(secret_field)
+                    && fields.contains_key("value");
+                tasks.push(RedactValueTask::Object(fields.keys().cloned().collect()));
+                for (key, child) in fields.iter().rev() {
+                    let secret = key == "extra_vars"
+                        || secret_field(key)
+                        || (secret_value && key == "value");
+                    if secret {
+                        tasks.push(RedactValueTask::Constant(Value::String(
+                            "[redacted]".into(),
+                        )));
+                    } else {
+                        tasks.push(RedactValueTask::Visit(child));
+                    }
+                }
+            }
+            RedactValueTask::Visit(other) => out.push(other.clone()),
+            RedactValueTask::Constant(value) => out.push(value),
+            RedactValueTask::Array(len) => {
+                let start = out.len().saturating_sub(len);
+                let items = out.split_off(start);
+                out.push(Value::Array(items));
+            }
+            RedactValueTask::Object(keys) => {
+                let start = out.len().saturating_sub(keys.len());
+                let values = out.split_off(start);
+                let mut map = Map::new();
+                for (key, value) in keys.into_iter().zip(values) {
+                    map.insert(key, value);
+                }
+                out.push(Value::Object(map));
+            }
         }
-        other => other.clone(),
     }
+    out.pop().unwrap_or(Value::Null)
 }
 
 pub(super) fn truncate_chars(text: &str, max: usize) -> String {

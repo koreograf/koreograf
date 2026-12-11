@@ -4,6 +4,9 @@ use std::path::Path;
 
 use serde::Serialize;
 
+const MAX_WALK_DEPTH: usize = 128;
+const MAX_WALK_ENTRIES: usize = 200_000;
+
 /// The disposable parts of the team cache. OpenTofu state and anything else
 /// under `data/cache/<team>/` stays.
 pub const CLEARABLE: [&str; 3] = ["collections", "roles", "tofu"];
@@ -72,23 +75,40 @@ pub fn clear_team_cache(data_dir: &Path, team_id: &str) -> io::Result<()> {
 }
 
 pub fn dir_size(path: &Path) -> u64 {
-    fn walk(path: &Path, total: &mut u64) {
-        let Ok(entries) = fs::read_dir(path) else {
-            return;
+    let mut total = 0;
+    let mut seen = 0usize;
+    let mut pending = vec![(path.to_path_buf(), 0usize)];
+    while let Some((path, depth)) = pending.pop() {
+        if depth > MAX_WALK_DEPTH {
+            tracing::warn!(
+                depth,
+                limit = MAX_WALK_DEPTH,
+                "The cache directory is too deep; its size is incomplete."
+            );
+            break;
+        }
+        let Ok(entries) = fs::read_dir(&path) else {
+            continue;
         };
         for entry in entries.flatten() {
+            seen += 1;
+            if seen > MAX_WALK_ENTRIES {
+                tracing::warn!(
+                    limit = MAX_WALK_ENTRIES,
+                    "The cache directory has too many entries; its size is incomplete."
+                );
+                return total;
+            }
             let Ok(kind) = entry.file_type() else {
                 continue;
             };
             if kind.is_dir() {
-                walk(&entry.path(), total);
+                pending.push((entry.path(), depth + 1));
             } else if let Ok(meta) = entry.metadata() {
-                *total += meta.len();
+                total += meta.len();
             }
         }
     }
-    let mut total = 0;
-    walk(path, &mut total);
     total
 }
 
