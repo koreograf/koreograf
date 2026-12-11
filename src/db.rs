@@ -1714,6 +1714,16 @@ mod tests {
         text
     }
 
+    fn source_defines_test(source: &str, name: &str) -> bool {
+        let needle = format!("fn {name}");
+        source.match_indices(&needle).any(|(index, _)| {
+            source[index + needle.len()..]
+                .chars()
+                .next()
+                .is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_')
+        })
+    }
+
     #[test]
     fn every_invariant_test_name_exists_in_the_source() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -1731,10 +1741,17 @@ mod tests {
         );
         for name in names {
             assert!(
-                source.contains(&format!("fn {name}")),
+                source_defines_test(&source, &name),
                 "docs/invariants.md names a missing test: {name}"
             );
         }
+    }
+
+    #[test]
+    fn a_test_name_prefix_does_not_count_as_the_full_name() {
+        let source = "    fn sample_test() {}";
+        assert!(source_defines_test(source, "sample_test"));
+        assert!(!source_defines_test(source, "sample"));
     }
 
     #[test]
