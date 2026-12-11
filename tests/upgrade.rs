@@ -23,7 +23,7 @@ const ALPHA15: &str = "alpha15";
 /// The schema version the released `0.1.0-alpha.15` image wrote.
 const ALPHA15_SCHEMA_VERSION: u32 = 10;
 const PREVIOUS_SCHEMA_VERSION: u32 = 17;
-const CURRENT_SCHEMA_VERSION: u32 = 21;
+const CURRENT_SCHEMA_VERSION: u32 = 22;
 
 fn previous_migrations(backend: &str) -> Vec<String> {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -160,7 +160,7 @@ fn assert_alpha_15_fixture_rows(conn: &rusqlite::Connection) {
     assert!(count("jobs") >= 3);
     assert!(count("workflows") >= 1);
     assert_eq!(count("host_results"), 3);
-    assert_eq!(count("sessions"), 2);
+    assert_eq!(count("sessions"), 0);
     assert!(count("activity") >= 2);
     assert!(count("hook_deliveries") >= 2);
     assert!(count("api_tokens") >= 3);
@@ -303,16 +303,6 @@ fn assert_alpha_15_fixture_rows(conn: &rusqlite::Connection) {
         .expect("expired token expiry");
     assert_eq!(expired_at, "2026-01-01T09:00:00Z");
 
-    let session: (String, Option<String>) = conn
-        .query_row(
-            "SELECT id, created_at FROM sessions WHERE token = 'fixture-session-token-user'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .expect("fixture session");
-    assert_eq!(session.0, "fixture-session-user");
-    assert!(session.1.is_some());
-
     let delivery: String = conn
         .query_row(
             "SELECT status FROM hook_deliveries WHERE id = 'fixture-delivery-ignored'",
@@ -376,7 +366,6 @@ async fn assert_alpha_15_postgres_rows(client: &tokio_postgres::Client) {
         ("jobs", 3),
         ("workflows", 1),
         ("host_results", 3),
-        ("sessions", 2),
         ("activity", 2),
         ("hook_deliveries", 2),
         ("api_tokens", 3),
@@ -388,6 +377,12 @@ async fn assert_alpha_15_postgres_rows(client: &tokio_postgres::Client) {
             .get(0);
         assert!(count >= minimum, "{table} is empty");
     }
+    let sessions: i64 = client
+        .query_one("SELECT COUNT(*) FROM sessions", &[])
+        .await
+        .expect("fixture sessions")
+        .get(0);
+    assert_eq!(sessions, 0);
 
     let user: String = client
         .query_one(
@@ -539,17 +534,6 @@ async fn assert_alpha_15_postgres_rows(client: &tokio_postgres::Client) {
         .expect("expired token expiry")
         .get(0);
     assert_eq!(expired_at, "2026-01-01T09:00:00Z");
-
-    let session: (String, Option<String>) = client
-        .query_one(
-            "SELECT id, created_at FROM sessions WHERE token = 'fixture-session-token-user'",
-            &[],
-        )
-        .await
-        .map(|row| (row.get(0), row.get(1)))
-        .expect("fixture session");
-    assert_eq!(session.0, "fixture-session-user");
-    assert!(session.1.is_some());
 
     let delivery: String = client
         .query_one(

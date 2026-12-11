@@ -11,7 +11,7 @@ use base64::Engine;
 
 use crate::error::{ApiError, AppResult};
 
-const PBKDF2_ITERS: u32 = 120_000;
+const PBKDF2_ITERS: u32 = 600_000;
 
 /// Shown when KOREOGRAF_SECRET_KEY is set but not a valid key. The value
 /// itself never appears in the message.
@@ -195,6 +195,19 @@ pub fn verify_password(stored: &str, password: &str) -> bool {
     aws_lc_rs::constant_time::verify_slices_are_equal(&out, &expected).is_ok()
 }
 
+pub fn password_needs_rehash(stored: &str) -> bool {
+    let mut parts = stored.split('$');
+    parts.next() == Some("pbkdf2")
+        && parts
+            .next()
+            .and_then(|value| value.parse::<u32>().ok())
+            .is_some_and(|iters| iters < PBKDF2_ITERS)
+}
+
+pub fn hash_session_token(token: &str) -> String {
+    hash_api_token(token)
+}
+
 pub fn random_token() -> String {
     let mut buf = [0u8; 32];
     rand::fill(&mut buf);
@@ -280,8 +293,16 @@ mod tests {
     }
 
     #[test]
+    fn an_old_hash_needs_a_rehash_and_a_current_hash_does_not() {
+        assert!(password_needs_rehash(FIXTURE_PASSWORD_HASH));
+        assert!(!password_needs_rehash(&hash_password("correct horse")));
+        assert!(!password_needs_rehash("garbage"));
+    }
+
+    #[test]
     fn api_token_hash_from_the_previous_implementation_matches() {
         assert_eq!(hash_api_token(FIXTURE_TOKEN), FIXTURE_TOKEN_HASH);
+        assert_eq!(hash_session_token(FIXTURE_TOKEN), FIXTURE_TOKEN_HASH);
     }
 
     #[test]

@@ -14,6 +14,8 @@ It does see the decrypted credential files of that job. The Helm chart keeps uid
 
 Turning checks off writes a warning, and a NetBox source that does so shows a badge.
 
+Local passwords use PBKDF2-HMAC-SHA256 with 600,000 iterations. An older hash with a lower count still verifies and is replaced with a 600,000-iteration hash after a successful sign-in. The `sessions` table stores only the SHA-256 hash of a session token, as `api_tokens` stores a token hash. The cookie keeps the plain token, and a session lookup hashes the presented cookie. A copy of the database therefore does not yield working session cookies. Migration `0022_hashed_session_tokens` deletes the sessions of an older database, so every user signs in again after that upgrade.
+
 Responses set `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, and a content security policy. Pages set layout with style attributes, so that policy allows those attributes and still blocks inline scripts. `KOREOGRAF_HSTS=true` adds `Strict-Transport-Security`. Leave it off when the process is reached over plain HTTP. `KOREOGRAF_COOKIE_SECURE` defaults to `auto` and does not mark the session cookie `Secure` until a trusted proxy reports HTTPS, or until the flag is `true`.
 
 `POST /mcp` uses the same bind address and bearer tokens as the HTTP API. A cookie alone is not accepted, so a browser session cannot reach it. A missing or unknown token answers 401, and an expired token answers 401 `token_expired`. A read token can initialize, list the tools, and call every read tool, exactly like `koreograf mcp` over stdio. A write tool is refused by the same API guard with `token_is_read_only` and changes nothing. `KOREOGRAF_MCP=0` disables the route with 404.

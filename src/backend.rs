@@ -195,6 +195,12 @@ pub(crate) trait Backend: Send + Sync {
         email: Option<&str>,
         password_hash: Option<&str>,
     ) -> AppResult<()>;
+    fn set_password_hash(
+        &self,
+        id: &str,
+        expected_hash: &str,
+        password_hash: &str,
+    ) -> AppResult<bool>;
     fn set_user_email(&self, id: &str, email: Option<&str>) -> AppResult<()>;
     fn update_user(
         &self,
@@ -761,7 +767,7 @@ impl Backend for SqliteBackend {
 
     fn user_by_session(&self, token: &str) -> AppResult<Option<User>> {
         let conn = lock(&self.conn)?;
-        identity_store::user_by_session(&conn, token)
+        identity_store::user_by_session(&conn, &crate::crypto::hash_session_token(token))
     }
 
     fn user_by_api_token(&self, token_hash: &str) -> AppResult<Option<User>> {
@@ -781,12 +787,18 @@ impl Backend for SqliteBackend {
         source: Option<&str>,
     ) -> AppResult<()> {
         let conn = lock(&self.conn)?;
-        identity_store::create_session(&conn, token, user_id, user_agent, source)
+        identity_store::create_session(
+            &conn,
+            &crate::crypto::hash_session_token(token),
+            user_id,
+            user_agent,
+            source,
+        )
     }
 
     fn delete_session(&self, token: &str) -> AppResult<()> {
         let conn = lock(&self.conn)?;
-        identity_store::delete_session(&conn, token)
+        identity_store::delete_session(&conn, &crate::crypto::hash_session_token(token))
     }
 
     fn purge_sessions(&self) -> AppResult<()> {
@@ -795,7 +807,9 @@ impl Backend for SqliteBackend {
     }
 
     fn session_id(&self, token: &str) -> AppResult<Option<String>> {
-        self.with_read(|conn| identity_store::session_id(conn, token))
+        self.with_read(|conn| {
+            identity_store::session_id(conn, &crate::crypto::hash_session_token(token))
+        })
     }
 
     fn list_sessions(&self, user_id: &str) -> AppResult<Vec<Session>> {
@@ -864,6 +878,16 @@ impl Backend for SqliteBackend {
     ) -> AppResult<()> {
         let conn = lock(&self.conn)?;
         identity_store::update_profile(&conn, id, display_name, email, password_hash)
+    }
+
+    fn set_password_hash(
+        &self,
+        id: &str,
+        expected_hash: &str,
+        password_hash: &str,
+    ) -> AppResult<bool> {
+        let conn = lock(&self.conn)?;
+        identity_store::set_password_hash(&conn, id, expected_hash, password_hash)
     }
 
     fn set_user_email(&self, id: &str, email: Option<&str>) -> AppResult<()> {
@@ -2214,11 +2238,12 @@ impl Backend for PostgresBackend {
     }
 
     fn user_by_session(&self, token: &str) -> AppResult<Option<User>> {
+        let token_hash = crate::crypto::hash_session_token(token);
         let row = self.with_client(|client| async move {
             client
                 .query_opt(
                     &store::sql::postgres(identity_store::USER_BY_SESSION),
-                    &[&token],
+                    &[&token_hash],
                 )
                 .await
                 .map_err(ApiError::from)
@@ -2305,6 +2330,7 @@ impl Backend for PostgresBackend {
         source: Option<&str>,
     ) -> AppResult<()> {
         let times = db::session_times();
+        let token = crate::crypto::hash_session_token(token);
         self.with_client(|client| async move {
             client
                 .execute(
@@ -2326,6 +2352,7 @@ impl Backend for PostgresBackend {
     }
 
     fn delete_session(&self, token: &str) -> AppResult<()> {
+        let token = crate::crypto::hash_session_token(token);
         self.with_client(|client| async move {
             client
                 .execute(
@@ -2350,6 +2377,7 @@ impl Backend for PostgresBackend {
     }
 
     fn session_id(&self, token: &str) -> AppResult<Option<String>> {
+        let token = crate::crypto::hash_session_token(token);
         self.with_client(|client| async move {
             let row = client
                 .query_opt(&store::sql::postgres(identity_store::SESSION_ID), &[&token])
@@ -2504,6 +2532,23 @@ impl Backend for PostgresBackend {
                     .await?;
             }
             Ok(())
+        })
+    }
+
+    fn set_password_hash(
+        &self,
+        id: &str,
+        expected_hash: &str,
+        password_hash: &str,
+    ) -> AppResult<bool> {
+        self.with_client(|client| async move {
+            let changed = client
+                .execute(
+                    &store::sql::postgres(identity_store::UPDATE_PASSWORD_HASH),
+                    &[&id, &password_hash, &expected_hash],
+                )
+                .await?;
+            Ok(changed > 0)
         })
     }
 

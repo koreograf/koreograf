@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::error::{ApiError, AppResult};
 
-pub(crate) const SCHEMA_VERSION: u32 = 21;
+pub(crate) const SCHEMA_VERSION: u32 = 22;
 const BASELINE_VERSION: u32 = 1;
 
 /// Stored timestamps keep the UTC RFC 3339 shape with second precision.
@@ -159,6 +159,11 @@ pub(crate) const SQLITE_MIGRATIONS: &[Migration] = &[
         name: "0021_constructed_inventories",
         sql: include_str!("../migrations/sqlite/0021_constructed_inventories.sql"),
     },
+    Migration {
+        version: 22,
+        name: "0022_hashed_session_tokens",
+        sql: include_str!("../migrations/sqlite/0022_hashed_session_tokens.sql"),
+    },
 ];
 
 pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -266,6 +271,11 @@ pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 21,
         name: "0021_constructed_inventories",
         sql: include_str!("../migrations/postgres/0021_constructed_inventories.sql"),
+    },
+    Migration {
+        version: 22,
+        name: "0022_hashed_session_tokens",
+        sql: include_str!("../migrations/postgres/0022_hashed_session_tokens.sql"),
     },
 ];
 
@@ -1347,7 +1357,7 @@ mod tests {
             [],
         )
         .unwrap();
-        apply_sqlite_migrations(&conn, SQLITE_MIGRATIONS).unwrap();
+        apply_sqlite_migrations(&conn, &SQLITE_MIGRATIONS[..7]).unwrap();
         let (id, created_at, last_seen_at): (String, String, Option<String>) = conn
             .query_row(
                 "SELECT id, created_at, last_seen_at FROM sessions WHERE token = 'old-session'",
@@ -1358,6 +1368,32 @@ mod tests {
         uuid::Uuid::parse_str(&id).expect("the backfilled id is a UUID");
         assert!(!created_at.is_empty());
         assert!(last_seen_at.is_none());
+    }
+
+    #[test]
+    fn the_hashed_session_migration_deletes_old_sessions() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(META_TABLE).unwrap();
+        apply_sqlite_migrations(&conn, &SQLITE_MIGRATIONS[..21]).unwrap();
+        conn.execute(
+            "INSERT INTO users (id, username, display_name, password_hash, auth_source,
+                is_admin, disabled, created_at)
+             VALUES ('user', 'user', 'User', NULL, 'local', 0, 0, '2020-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sessions (token, user_id, expires_at)
+             VALUES ('old-session', 'user', '2099-01-01T00:00:00Z')",
+            [],
+        )
+        .unwrap();
+        apply_sqlite_migrations(&conn, SQLITE_MIGRATIONS).unwrap();
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
     }
 
     #[test]

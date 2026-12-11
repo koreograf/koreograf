@@ -132,7 +132,7 @@ Disabling the service account makes its tokens answer 401. Deleting it removes t
 
 ## Browser sessions
 
-A successful sign-in creates a session row with a private UUID `id`, `created_at`, `last_seen_at`, `expires_at`, `user_agent`, `source`, and the cookie token. `user_agent` is the `User-Agent` header shortened to 512 characters. `source` is the client address that the sign-in recorded. Both are `null` for a row that predates the columns. The token stays in the database and is never returned. A request through a session moves `last_seen_at` at most once per minute.
+A successful sign-in creates a session row with a private UUID `id`, `created_at`, `last_seen_at`, `expires_at`, `user_agent`, `source`, and a SHA-256 hash of the cookie token. `user_agent` is the `User-Agent` header shortened to 512 characters. `source` is the client address that the sign-in recorded. Both are `null` for a row that predates the columns. The plain token stays only in the cookie and is never returned. The database keeps its hash, like `api_tokens`. A request through a session moves `last_seen_at` at most once per minute. The migration to hashed session tokens deletes the sessions of an older database, so users sign in again after that upgrade.
 
 The list therefore follows activity without a write on every call. Koreograf purges expired sessions at startup, and they are never listed.
 
