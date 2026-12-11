@@ -943,6 +943,53 @@ fn a_cycle_below_layers_and_a_chain_keeps_each_depth() {
 }
 
 #[test]
+fn a_layered_ring_cycle_keeps_each_depth() {
+    let layers = 12;
+    let mut body = String::new();
+    for layer in 0..layers {
+        for suffix in ["n0", "n1"] {
+            body.push_str(&format!(
+                "[l{layer:02}{suffix}:vars]\nv=l{layer:02}{suffix}\n"
+            ));
+        }
+    }
+    for layer in 0..layers {
+        let next = (layer + 1) % layers;
+        for suffix in ["n0", "n1"] {
+            body.push_str(&format!("[l{layer:02}{suffix}:children]\n"));
+            body.push_str(&format!("l{next:02}n0\nl{next:02}n1\n"));
+            if layer == 5 && suffix == "n1" {
+                body.push_str("p\n");
+            }
+        }
+    }
+    body.push_str("[p:children]\nl05n1\n");
+    body.push_str("[l00n0]\nh1\n");
+
+    let data = parse_inventory(&body);
+    let ordered = ordered_groups(&data, &host_groups(&data, "h1"));
+    let names: Vec<&str> = ordered.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names.get(names.len() - 3).copied(), Some("l04n0"));
+    assert_eq!(names.get(names.len() - 2).copied(), Some("l04n1"));
+    assert_eq!(names.last().copied(), Some("p"));
+    let vars = effective_vars(&data, "h1");
+    assert_eq!(
+        vars.iter()
+            .find(|item| item.name == "v")
+            .map(|item| item.value.as_str()),
+        Some("l04n1")
+    );
+    let group = effective_group_vars(&data, "l00n0");
+    assert_eq!(
+        group
+            .iter()
+            .find(|item| item.name == "v")
+            .map(|item| item.value.as_str()),
+        Some("l04n1")
+    );
+}
+
+#[test]
 fn computes_effective_variables_for_yaml() {
     let body = "\
 all:

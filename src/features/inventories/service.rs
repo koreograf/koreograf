@@ -21,7 +21,7 @@ use super::model::{
 };
 
 const PAGE_SIZE: usize = 100;
-const MAX_CYCLE_STEPS: usize = 1_000_000;
+const MAX_CYCLE_STEPS: usize = 60_000_000;
 
 /// At most this many `group_vars` and `host_vars` files are read per inventory.
 pub const MAX_VAR_FILES: usize = 200;
@@ -890,60 +890,89 @@ fn exact_component_depths(
     known: &BTreeMap<String, usize>,
     budget: &mut usize,
 ) -> Option<BTreeMap<String, usize>> {
-    let members: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+    if names.len() > u128::BITS as usize {
+        return None;
+    }
+    let index: BTreeMap<&str, usize> = names
+        .iter()
+        .enumerate()
+        .map(|(position, name)| (name.as_str(), position))
+        .collect();
+    let mut adjacency: Vec<Vec<usize>> = vec![Vec::new(); names.len()];
+    let mut exit: Vec<usize> = vec![0; names.len()];
+    for (name, position) in &index {
+        let Some(items) = parents.get(*name) else {
+            continue;
+        };
+        let Some(entry) = adjacency.get_mut(*position) else {
+            continue;
+        };
+        for parent in items {
+            match index.get(parent.as_str()) {
+                Some(internal) => entry.push(*internal),
+                None => {
+                    let value = known.get(parent).copied().unwrap_or(0);
+                    if let Some(current) = exit.get_mut(*position) {
+                        *current = (*current).max(value.saturating_add(1));
+                    }
+                }
+            }
+        }
+    }
     let mut depths = BTreeMap::new();
-    for name in names {
+    for (position, name) in names.iter().enumerate() {
         depths.insert(
             name.clone(),
-            exact_depth(name, &members, parents, known, budget)?,
+            memo_depth(position, &adjacency, &exit, budget)?,
         );
     }
     Some(depths)
 }
 
-fn exact_depth(
-    start: &str,
-    members: &BTreeSet<&str>,
-    parents: &BTreeMap<String, Vec<String>>,
-    known: &BTreeMap<String, usize>,
+fn memo_depth(
+    start: usize,
+    adjacency: &[Vec<usize>],
+    exit: &[usize],
     budget: &mut usize,
 ) -> Option<usize> {
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    seen.insert(start.to_string());
-    let mut pending: Vec<(String, usize)> = vec![(start.to_string(), 0)];
-    let mut best = 0;
-    while let Some((name, index)) = pending.last() {
-        let name = name.clone();
-        let index = *index;
-        best = best.max(pending.len().saturating_sub(1));
-        let Some(parent) = parents
-            .get(&name)
-            .and_then(|items| items.get(index))
-            .cloned()
-        else {
-            if let Some((done, _)) = pending.pop() {
-                seen.remove(&done);
+    let mut memo: BTreeMap<(usize, u128), usize> = BTreeMap::new();
+    let mut pending = vec![(start, 1u128 << start, false)];
+    while let Some((node, mask, expanded)) = pending.pop() {
+        let key = (node, mask);
+        if memo.contains_key(&key) {
+            continue;
+        }
+        if !expanded {
+            pending.push((node, mask, true));
+            if let Some(items) = adjacency.get(node) {
+                for parent in items {
+                    let bit = 1u128 << *parent;
+                    if mask & bit == 0 {
+                        pending.push((*parent, mask | bit, false));
+                    }
+                }
             }
             continue;
-        };
-        if let Some(frame) = pending.last_mut() {
-            frame.1 = frame.1.saturating_add(1);
         }
         if *budget == 0 {
             return None;
         }
         *budget -= 1;
-        if !members.contains(parent.as_str()) {
-            let value = known.get(&parent).copied().unwrap_or(0);
-            best = best.max(pending.len().saturating_add(value));
-        } else if seen.contains(&parent) {
-            best = best.max(pending.len());
-        } else {
-            seen.insert(parent.clone());
-            pending.push((parent, 0));
+        let mut value = exit.get(node).copied().unwrap_or(0);
+        if let Some(items) = adjacency.get(node) {
+            for parent in items {
+                let bit = 1u128 << *parent;
+                if mask & bit != 0 {
+                    value = value.max(1);
+                } else {
+                    let next = memo.get(&(*parent, mask | bit)).copied().unwrap_or(0);
+                    value = value.max(next.saturating_add(1));
+                }
+            }
         }
+        memo.insert(key, value);
     }
-    Some(best)
+    memo.get(&(start, 1u128 << start)).copied()
 }
 
 fn fallback_component_depths(
