@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_yaml_ng::value::{Tag, TaggedValue};
-use serde_yaml_ng::{Mapping, Value};
+use yaml_serde::value::{Tag, TaggedValue};
+use yaml_serde::{Mapping, Value};
 
 use crate::error::{ApiError, AppResult};
 
@@ -55,7 +55,7 @@ pub fn parse_config(raw: &str) -> AppResult<ConstructedConfig> {
             [("max_bytes", MAX_CONSTRUCTED_BYTES.to_string())],
         ));
     }
-    let value: Value = serde_yaml_ng::from_str(raw).map_err(|error| {
+    let value: Value = yaml_serde::from_str(raw).map_err(|error| {
         let line = error
             .location()
             .map(|location| location.line())
@@ -144,7 +144,7 @@ fn scalar_text(value: &Value) -> String {
         Value::Bool(flag) => flag.to_string(),
         Value::Number(number) => number.to_string(),
         Value::String(text) => text.clone(),
-        other => serde_yaml_ng::to_string(other)
+        other => yaml_serde::to_string(other)
             .map(|text| text.trim().to_string())
             .unwrap_or_default(),
     }
@@ -1690,7 +1690,7 @@ pub fn render_inventory_yaml(data: &InventoryData) -> AppResult<String> {
     }
     let mut root = Mapping::new();
     root.insert(Value::String("all".into()), Value::Mapping(all));
-    serde_yaml_ng::to_string(&Value::Mapping(root)).map_err(|error| {
+    yaml_serde::to_string(&Value::Mapping(root)).map_err(|error| {
         ApiError::Internal(format!(
             "The constructed inventory cannot be written: {error}."
         ))
@@ -1765,7 +1765,7 @@ pub fn render_vars_yaml(
     vars: &BTreeMap<String, String>,
     unsafe_vars: &BTreeSet<String>,
 ) -> AppResult<String> {
-    serde_yaml_ng::to_string(&Value::Mapping(vars_mapping(vars, unsafe_vars))).map_err(|error| {
+    yaml_serde::to_string(&Value::Mapping(vars_mapping(vars, unsafe_vars))).map_err(|error| {
         ApiError::Internal(format!(
             "The constructed variables cannot be written: {error}."
         ))

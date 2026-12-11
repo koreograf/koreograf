@@ -503,7 +503,7 @@ pub fn find_yaml_error(body: &str) -> Option<usize> {
     if !looks_like_yaml_inventory(body) {
         return None;
     }
-    match serde_yaml_ng::from_str::<serde_yaml_ng::Value>(body) {
+    match yaml_serde::from_str::<yaml_serde::Value>(body) {
         Ok(_) => None,
         Err(error) => {
             let line = error
