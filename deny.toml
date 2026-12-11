@@ -4,6 +4,10 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+unmaintained = "all"
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained and arrives only through rmcp and schemars, which have no maintained release without it (#923)" },
+]
 
 [licenses]
 version = 2

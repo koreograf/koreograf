@@ -221,8 +221,8 @@ proptest! {
     fn yaml_key_reads_back_as_the_sanitized_name(value in text()) {
         let name = sanitize(&value);
         let key = yaml_key(&name);
-        let document: serde_yaml_ng::Value =
-            serde_yaml_ng::from_str(&format!("{key}: 1\n")).expect("valid yaml key");
+        let document: yaml_serde::Value =
+            yaml_serde::from_str(&format!("{key}: 1\n")).expect("valid yaml key");
         let parsed = document
             .as_mapping()
             .and_then(|map| map.keys().next())
@@ -250,8 +250,8 @@ proptest! {
             })
             .collect();
         let body = render_yaml(&hosts);
-        let document: serde_yaml_ng::Value =
-            serde_yaml_ng::from_str(&body).expect("valid inventory yaml");
+        let document: yaml_serde::Value =
+            yaml_serde::from_str(&body).expect("valid inventory yaml");
         let all = document.get("all").expect("all group");
         let host_keys: BTreeSet<String> = all
             .get("hosts")

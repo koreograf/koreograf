@@ -1045,7 +1045,7 @@ fn quotes_yaml_host_names_that_read_as_non_strings() {
         });
         let host = host_from_json(&device, false, &[], false, true).unwrap();
         let body = render_yaml(&[host]);
-        let doc: serde_yaml_ng::Value = serde_yaml_ng::from_str(&body).unwrap();
+        let doc: yaml_serde::Value = yaml_serde::from_str(&body).unwrap();
         let hosts = doc
             .get("all")
             .and_then(|item| item.get("hosts"))
@@ -1064,8 +1064,8 @@ proptest! {
     fn yaml_key_round_trips_sanitized_names(name in "[-A-Za-z0-9._/]{0,24}") {
         let name = sanitize(&name);
         let key = yaml_key(&name);
-        let doc: serde_yaml_ng::Value =
-            serde_yaml_ng::from_str(&format!("{key}: 1\n")).unwrap();
+        let doc: yaml_serde::Value =
+            yaml_serde::from_str(&format!("{key}: 1\n")).unwrap();
         let parsed = doc
             .as_mapping()
             .and_then(|map| map.keys().next())
