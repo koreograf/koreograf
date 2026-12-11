@@ -21,6 +21,8 @@ use super::model::{
 };
 
 const PAGE_SIZE: usize = 100;
+const MAX_EXACT_CYCLE: usize = 16;
+const MAX_CYCLE_STEPS: usize = 200_000;
 
 /// At most this many `group_vars` and `host_vars` files are read per inventory.
 pub const MAX_VAR_FILES: usize = 200;
@@ -719,14 +721,16 @@ fn group_depths(data: &InventoryData) -> BTreeMap<String, usize> {
     names.extend(parents.keys().cloned());
     names.extend(children.keys().cloned());
     let components = group_components(&names, &children, &parents);
-    let depths = component_depths(&components, &parents);
-    components
+    let cyclic = cyclic_components(&components, &parents);
+    let mut depths = cycle_depths(&components, &cyclic, &parents);
+    let cyclic_nodes: BTreeSet<String> = components
         .iter()
-        .map(|(name, component)| {
-            let depth = depths.get(component).copied().unwrap_or(0);
-            (name.clone(), depth)
-        })
-        .collect()
+        .filter(|(_, component)| cyclic.contains(component))
+        .map(|(name, _)| name.clone())
+        .collect();
+    let plain = non_cyclic_depths(&names, &cyclic_nodes, &parents, &children, &depths);
+    depths.extend(plain);
+    depths
 }
 
 fn group_components(
@@ -789,102 +793,162 @@ fn finish_order(names: &BTreeSet<String>, children: &BTreeMap<String, Vec<String
     order
 }
 
-struct ComponentGraph {
-    children: BTreeMap<usize, Vec<usize>>,
-    pending: BTreeMap<usize, usize>,
-    cyclic: BTreeSet<usize>,
-    sizes: BTreeMap<usize, usize>,
-}
-
-fn component_graph(
+fn cyclic_components(
     components: &BTreeMap<String, usize>,
     parents: &BTreeMap<String, Vec<String>>,
-) -> ComponentGraph {
-    let count = components.values().copied().max().map_or(0, |max| max + 1);
-    let mut sizes: BTreeMap<usize, usize> = (0..count).map(|index| (index, 0)).collect();
-    let mut children: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-    let mut cyclic: BTreeSet<usize> = BTreeSet::new();
+) -> BTreeSet<usize> {
+    let mut cyclic = BTreeSet::new();
     for (name, component) in components {
-        if let Some(size) = sizes.get_mut(component) {
-            *size = size.saturating_add(1);
-        }
         let Some(items) = parents.get(name) else {
             continue;
         };
         for parent in items {
-            let Some(parent_component) = components.get(parent).copied() else {
-                continue;
-            };
-            if parent_component == *component {
+            if components.get(parent) == Some(component) {
                 cyclic.insert(*component);
-            } else {
-                children
-                    .entry(parent_component)
-                    .or_default()
-                    .push(*component);
             }
         }
     }
-    let mut pending: BTreeMap<usize, usize> = (0..count).map(|index| (index, 0)).collect();
-    for items in children.values() {
-        for child in items {
-            if let Some(count) = pending.get_mut(child) {
-                *count = count.saturating_add(1);
-            }
-        }
-    }
-    ComponentGraph {
-        children,
-        pending,
-        cyclic,
-        sizes,
-    }
+    cyclic
 }
 
-fn component_depths(
+fn cycle_depths(
     components: &BTreeMap<String, usize>,
+    cyclic: &BTreeSet<usize>,
     parents: &BTreeMap<String, Vec<String>>,
-) -> BTreeMap<usize, usize> {
-    let ComponentGraph {
-        children,
-        mut pending,
-        cyclic,
-        sizes,
-    } = component_graph(components, parents);
-    let weight = |component: usize| sizes.get(&component).copied().unwrap_or(1);
-    let mut ready: VecDeque<usize> = pending
-        .iter()
-        .filter(|(_, count)| **count == 0)
-        .map(|(component, _)| *component)
-        .collect();
-    let mut depths: BTreeMap<usize, usize> = ready
-        .iter()
-        .map(|component| {
-            let depth = if cyclic.contains(component) {
-                weight(*component)
-            } else {
-                0
-            };
-            (*component, depth)
+) -> BTreeMap<String, usize> {
+    let mut members: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for (name, component) in components {
+        if cyclic.contains(component) {
+            members.entry(*component).or_default().push(name.clone());
+        }
+    }
+    let mut depths = BTreeMap::new();
+    let mut budget = MAX_CYCLE_STEPS;
+    for names in members.values() {
+        let exact = exact_component_depths(names, parents, &mut budget).unwrap_or_else(|| {
+            names
+                .iter()
+                .map(|name| (name.clone(), names.len()))
+                .collect()
+        });
+        depths.extend(exact);
+    }
+    depths
+}
+
+fn exact_component_depths(
+    names: &[String],
+    parents: &BTreeMap<String, Vec<String>>,
+    budget: &mut usize,
+) -> Option<BTreeMap<String, usize>> {
+    if names.len() > MAX_EXACT_CYCLE {
+        return None;
+    }
+    let mut depths = BTreeMap::new();
+    for name in names {
+        depths.insert(name.clone(), exact_depth(name, parents, budget)?);
+    }
+    Some(depths)
+}
+
+fn exact_depth(
+    start: &str,
+    parents: &BTreeMap<String, Vec<String>>,
+    budget: &mut usize,
+) -> Option<usize> {
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    seen.insert(start.to_string());
+    let mut pending: Vec<(String, usize)> = vec![(start.to_string(), 0)];
+    let mut best = 0;
+    while let Some((name, index)) = pending.last() {
+        let name = name.clone();
+        let index = *index;
+        best = best.max(pending.len().saturating_sub(1));
+        let Some(parent) = parents
+            .get(&name)
+            .and_then(|items| items.get(index))
+            .cloned()
+        else {
+            if let Some((done, _)) = pending.pop() {
+                seen.remove(&done);
+            }
+            continue;
+        };
+        if let Some(frame) = pending.last_mut() {
+            frame.1 = frame.1.saturating_add(1);
+        }
+        if *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        if seen.contains(&parent) {
+            best = best.max(pending.len());
+        } else {
+            seen.insert(parent.clone());
+            pending.push((parent, 0));
+        }
+    }
+    Some(best)
+}
+
+fn non_cyclic_depths(
+    names: &BTreeSet<String>,
+    cyclic_nodes: &BTreeSet<String>,
+    parents: &BTreeMap<String, Vec<String>>,
+    children: &BTreeMap<String, Vec<String>>,
+    known: &BTreeMap<String, usize>,
+) -> BTreeMap<String, usize> {
+    let mut pending: BTreeMap<String, usize> = BTreeMap::new();
+    for name in names {
+        if cyclic_nodes.contains(name) {
+            continue;
+        }
+        let count = parents.get(name).map_or(0, |items| {
+            items
+                .iter()
+                .filter(|parent| !cyclic_nodes.contains(*parent))
+                .count()
+        });
+        pending.insert(name.clone(), count);
+    }
+    let mut depths: BTreeMap<String, usize> = pending
+        .keys()
+        .map(|name| {
+            let depth = parents
+                .get(name)
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .filter(|parent| cyclic_nodes.contains(*parent))
+                        .filter_map(|parent| known.get(parent))
+                        .map(|value| value.saturating_add(1))
+                        .max()
+                })
+                .unwrap_or(0);
+            (name.clone(), depth)
         })
         .collect();
-    while let Some(component) = ready.pop_front() {
-        let depth = depths.get(&component).copied().unwrap_or(0);
-        let Some(items) = children.get(&component) else {
+    let mut ready: VecDeque<String> = pending
+        .iter()
+        .filter(|(_, count)| **count == 0)
+        .map(|(name, _)| name.clone())
+        .collect();
+    while let Some(name) = ready.pop_front() {
+        let depth = depths.get(&name).copied().unwrap_or(0);
+        let Some(items) = children.get(&name) else {
             continue;
         };
         for child in items {
-            let step = if cyclic.contains(child) {
-                weight(*child)
-            } else {
-                1
-            };
-            let entry = depths.entry(*child).or_insert(0);
-            *entry = (*entry).max(depth.saturating_add(step));
+            if cyclic_nodes.contains(child) || !pending.contains_key(child) {
+                continue;
+            }
+            if let Some(entry) = depths.get_mut(child) {
+                *entry = (*entry).max(depth.saturating_add(1));
+            }
             if let Some(count) = pending.get_mut(child) {
                 *count = count.saturating_sub(1);
                 if *count == 0 {
-                    ready.push_back(*child);
+                    ready.push_back(child.clone());
                 }
             }
         }

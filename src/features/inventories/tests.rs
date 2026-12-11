@@ -726,6 +726,56 @@ h1
 }
 
 #[test]
+fn a_chorded_cycle_keeps_the_main_order() {
+    let body = "\
+[z:children]
+a
+b
+c
+[a:children]
+z
+[b:children]
+z
+[c:children]
+z
+[z:vars]
+v=z
+[a:vars]
+v=a
+[b:vars]
+v=b
+[c:vars]
+v=c
+[a]
+h1
+";
+    let data = parse_inventory(body);
+    let ordered = ordered_groups(&data, &host_groups(&data, "h1"));
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|(_, name)| name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["z", "a", "b", "c"]
+    );
+    let vars = effective_vars(&data, "h1");
+    assert_eq!(
+        vars.iter()
+            .find(|item| item.name == "v")
+            .map(|item| item.value.as_str()),
+        Some("c")
+    );
+    let group = effective_group_vars(&data, "a");
+    assert_eq!(
+        group
+            .iter()
+            .find(|item| item.name == "v")
+            .map(|item| item.value.as_str()),
+        Some("c")
+    );
+}
+
+#[test]
 fn computes_effective_variables_for_yaml() {
     let body = "\
 all:
