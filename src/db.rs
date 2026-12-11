@@ -1652,6 +1652,109 @@ mod tests {
     }
 
     #[test]
+    fn foreign_keys_are_on_for_writer_and_reader_connections() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("koreograf-foreign-keys-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("koreograf.db");
+        let writer = open(&path).unwrap();
+        let reader = open_reader(&path).unwrap();
+        let enabled = |conn: &Connection| -> i64 {
+            conn.query_row("PRAGMA foreign_keys", [], |row| row.get(0))
+                .unwrap()
+        };
+        assert_eq!(enabled(&writer), 1);
+        assert_eq!(enabled(&reader), 1);
+        drop(writer);
+        drop(reader);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn invariant_test_names(table: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        for line in table.lines() {
+            if !line.starts_with("| ") || line.starts_with("| ---") || line.starts_with("| #") {
+                continue;
+            }
+            let Some(test) = line.split('|').nth(4) else {
+                continue;
+            };
+            for token in test.split('`').skip(1).step_by(2) {
+                let is_name = token.contains('_')
+                    && token
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+                if is_name {
+                    names.push(token.to_string());
+                }
+            }
+        }
+        names
+    }
+
+    fn rust_sources(dir: &Path) -> String {
+        let mut pending = vec![dir.to_path_buf()];
+        let mut text = String::new();
+        while let Some(path) = pending.pop() {
+            let Ok(entries) = fs::read_dir(&path) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    pending.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    text.push_str(&fs::read_to_string(&path).unwrap());
+                }
+            }
+        }
+        text
+    }
+
+    fn source_defines_test(source: &str, name: &str) -> bool {
+        let needle = format!("fn {name}");
+        source.match_indices(&needle).any(|(index, _)| {
+            source[index + needle.len()..]
+                .chars()
+                .next()
+                .is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_')
+        })
+    }
+
+    #[test]
+    fn every_invariant_test_name_exists_in_the_source() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let table = fs::read_to_string(root.join("docs/invariants.md")).unwrap();
+        let names = invariant_test_names(&table);
+        assert!(
+            names.len() > 20,
+            "the invariant table should name many tests, found {}",
+            names.len()
+        );
+        let source = format!(
+            "{}{}",
+            rust_sources(&root.join("src")),
+            rust_sources(&root.join("tests"))
+        );
+        for name in names {
+            assert!(
+                source_defines_test(&source, &name),
+                "docs/invariants.md names a missing test: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_test_name_prefix_does_not_count_as_the_full_name() {
+        let source = "    fn sample_test() {}";
+        assert!(source_defines_test(source, "sample_test"));
+        assert!(!source_defines_test(source, "sample"));
+    }
+
+    #[test]
     fn stored_timestamps_keep_the_utc_second_format() {
         let at: jiff::Timestamp = "2026-03-29T01:30:00Z".parse().expect("timestamp");
         assert_eq!(stored(at), "2026-03-29T01:30:00Z");
