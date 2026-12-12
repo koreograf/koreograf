@@ -24,8 +24,8 @@ use crate::Shared;
 
 use super::model::{NetboxResult, NetboxSource, DEFAULT_MAX_HOSTS, MASKED_VALUE, MAX_HOSTS_LIMIT};
 use super::service::{
-    check_request_endpoint, classify_inventory, effective_vars, fetch, parse_filters, parse_hosts,
-    preview, source_json_with_collisions, test_connection, valid_token,
+    check_request_endpoint, classify_inventory, fetch, parse_filters, parse_hosts, preview,
+    source_json_with_collisions, test_connection, valid_token,
 };
 
 pub(crate) fn routes() -> Router<Shared> {
@@ -512,18 +512,19 @@ pub async fn preview_constructed(
     let current = Some(body.id.as_str()).filter(|id| !id.trim().is_empty());
     validate_constructed_inputs(db, &team, current, &body.input_ids)?;
     let inputs = inventory::constructed_input_data(db, &team, &body.input_ids)?;
-    let variables = constructed_preview_variables(&inputs);
-    let (data, warnings) = inventory::constructed_preview(inputs, &config)?;
-    Ok(Json(constructed_preview_response(
-        data, warnings, variables,
-    )))
+    let preview = inventory::constructed_preview(inputs, &config)?;
+    Ok(Json(constructed_preview_response(preview)))
 }
 
 fn constructed_preview_response(
-    data: InventoryData,
-    warnings: Vec<inventory::PreviewWarning>,
-    variables: Vec<String>,
+    preview: inventory::ConstructedPreview,
 ) -> ConstructedPreviewResponse {
+    let inventory::ConstructedPreview {
+        data,
+        warnings,
+        variables,
+        sample,
+    } = preview;
     let groups = constructed_preview_groups(&data, &warnings);
     let hosts_truncated = data.hosts.len() > CONSTRUCTED_PREVIEW_LIST_LIMIT;
     let groups_truncated = groups.len() > CONSTRUCTED_PREVIEW_LIST_LIMIT;
@@ -548,7 +549,26 @@ fn constructed_preview_response(
                 field: warning.field.to_string(),
             })
             .collect(),
-        sample_host: constructed_preview_sample(&data),
+        sample_host: sample.map(|sample| ConstructedPreviewHostResponse {
+            name: sample.name,
+            vars: sample
+                .vars
+                .into_iter()
+                .map(|item| {
+                    let masked = item.masked || inventory::looks_secret(&item.name);
+                    ConstructedPreviewVarResponse {
+                        name: item.name.clone(),
+                        value: if masked {
+                            MASKED_VALUE.to_string()
+                        } else {
+                            item.value
+                        },
+                        origin: item.origin,
+                        masked,
+                    }
+                })
+                .collect(),
+        }),
         variables,
         hosts_truncated,
         groups_truncated,
@@ -583,43 +603,6 @@ fn constructed_preview_groups(
     }
     groups.sort_by(|left, right| left.name.cmp(&right.name));
     groups
-}
-
-fn constructed_preview_sample(data: &InventoryData) -> Option<ConstructedPreviewHostResponse> {
-    let host = data.hosts.first()?;
-    let vars = effective_vars(data, &host.name)
-        .into_iter()
-        .map(|item| {
-            let masked = item.masked || inventory::looks_secret(&item.name);
-            ConstructedPreviewVarResponse {
-                name: item.name.clone(),
-                value: if masked {
-                    MASKED_VALUE.to_string()
-                } else {
-                    item.value
-                },
-                origin: item.origin,
-                masked,
-            }
-        })
-        .collect();
-    Some(ConstructedPreviewHostResponse {
-        name: host.name.clone(),
-        vars,
-    })
-}
-
-fn constructed_preview_variables(data: &InventoryData) -> Vec<String> {
-    let mut names = BTreeSet::new();
-    for host in &data.hosts {
-        for item in effective_vars(data, &host.name) {
-            names.insert(item.name);
-        }
-        for name in host.vars.keys() {
-            names.insert(name.clone());
-        }
-    }
-    names.into_iter().collect()
 }
 
 pub async fn sync_inventory(

@@ -6,9 +6,9 @@ use yaml_serde::{Mapping, Value};
 use crate::error::{ApiError, AppResult};
 
 use super::model::{
-    InventoryData, InventoryGroup, InventoryHost, MAX_STATIC_GROUPS, MAX_STATIC_HOSTS,
+    EffectiveVar, InventoryData, InventoryGroup, InventoryHost, MAX_STATIC_GROUPS, MAX_STATIC_HOSTS,
 };
-use super::service::{effective_vars, host_groups};
+use super::service::GroupIndex;
 
 /// At most this many input inventories may feed one constructed inventory.
 pub const MAX_CONSTRUCTED_INPUTS: usize = 8;
@@ -274,7 +274,28 @@ fn expression_error(expression: &str, reason: &str) -> ApiError {
     )
 }
 
-pub fn apply(mut data: InventoryData, config: &ConstructedConfig) -> AppResult<InventoryData> {
+pub(crate) struct ConstructedPreview {
+    pub(crate) data: InventoryData,
+    pub(crate) warnings: Vec<PreviewWarning>,
+    pub(crate) variables: Vec<String>,
+    pub(crate) sample: Option<PreviewSample>,
+}
+
+pub(crate) struct PreviewSample {
+    pub(crate) name: String,
+    pub(crate) vars: Vec<EffectiveVar>,
+}
+
+pub fn apply(data: InventoryData, config: &ConstructedConfig) -> AppResult<InventoryData> {
+    let evaluation = Evaluation::build(&data);
+    apply_evaluated(data, config, evaluation)
+}
+
+fn apply_evaluated(
+    mut data: InventoryData,
+    config: &ConstructedConfig,
+    mut evaluation: Evaluation,
+) -> AppResult<InventoryData> {
     if data.hosts.len() > MAX_STATIC_HOSTS {
         return Err(ApiError::bad_vars(
             "inventory_has_too_many_hosts",
@@ -293,9 +314,10 @@ pub fn apply(mut data: InventoryData, config: &ConstructedConfig) -> AppResult<I
         ));
     }
     apply_source_vars(&mut data, &config.source_vars);
-    apply_compose(&mut data, config)?;
-    apply_groups(&mut data, config)?;
-    apply_keyed_groups(&mut data, config)?;
+    evaluation.apply_source_vars(&config.source_vars);
+    apply_compose(&mut data, config, &mut evaluation)?;
+    apply_groups(&mut data, config, &mut evaluation)?;
+    apply_keyed_groups(&mut data, config, &mut evaluation)?;
     filter_limit(&mut data, &config.limit);
     if data.groups.len() > MAX_STATIC_GROUPS {
         return Err(ApiError::bad_vars(
@@ -306,26 +328,32 @@ pub fn apply(mut data: InventoryData, config: &ConstructedConfig) -> AppResult<I
     Ok(data)
 }
 
-pub fn preview(
-    data: InventoryData,
-    config: &ConstructedConfig,
-) -> AppResult<(InventoryData, Vec<PreviewWarning>)> {
-    let before = data.clone();
-    let after = apply(data, config)?;
-    let warnings = preview_warnings(&before, &after, config);
-    Ok((after, warnings))
+pub fn preview(data: InventoryData, config: &ConstructedConfig) -> AppResult<ConstructedPreview> {
+    let evaluation = Evaluation::build(&data);
+    let variables = evaluation.variables.iter().cloned().collect();
+    let known = evaluation.known_variables(config);
+    let before_limit_matches = preview_limit_matches(&data, config);
+    let after = apply_evaluated(data, config, evaluation)?;
+    let warnings = preview_warnings(&after, config, &before_limit_matches, &known);
+    let sample = preview_sample(&after);
+    Ok(ConstructedPreview {
+        data: after,
+        warnings,
+        variables,
+        sample,
+    })
 }
 
 fn preview_warnings(
-    before: &InventoryData,
     after: &InventoryData,
     config: &ConstructedConfig,
+    before_limit_matches: &BTreeMap<String, bool>,
+    known: &BTreeSet<String>,
 ) -> Vec<PreviewWarning> {
     let mut warnings = BTreeSet::new();
     warnings.extend(preview_empty_group_warnings(after, config));
-    warnings.extend(preview_limit_warnings(before, after, config));
-    let known = preview_known_variables(before, config);
-    warnings.extend(preview_unknown_variable_warnings(&known, config));
+    warnings.extend(preview_limit_warnings(after, config, before_limit_matches));
+    warnings.extend(preview_unknown_variable_warnings(known, config));
     warnings.into_iter().collect()
 }
 
@@ -351,12 +379,34 @@ fn preview_empty_group_warnings(
     warnings
 }
 
-fn preview_limit_warnings(
+fn preview_limit_matches(
     before: &InventoryData,
+    config: &ConstructedConfig,
+) -> BTreeMap<String, bool> {
+    let parents = group_parents(before);
+    let mut matches = BTreeMap::new();
+    for token in config.limit.split([',', ':']) {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let pattern = token
+            .strip_prefix('!')
+            .or_else(|| token.strip_prefix('&'))
+            .unwrap_or(token);
+        let hit = pattern.is_empty()
+            || pattern == "all"
+            || limit_token_matches(before, &parents, pattern);
+        matches.insert(token.to_string(), hit);
+    }
+    matches
+}
+
+fn preview_limit_warnings(
     after: &InventoryData,
     config: &ConstructedConfig,
+    before_matches: &BTreeMap<String, bool>,
 ) -> Vec<PreviewWarning> {
-    let before_parents = group_parents(before);
     let after_parents = group_parents(after);
     let mut warnings = Vec::new();
     for token in config.limit.split([',', ':']) {
@@ -371,7 +421,7 @@ fn preview_limit_warnings(
         if pattern.is_empty() || pattern == "all" {
             continue;
         }
-        let found = limit_token_matches(before, &before_parents, pattern)
+        let found = before_matches.get(token).copied().unwrap_or(false)
             || limit_token_matches(after, &after_parents, pattern);
         if !found {
             warnings.push(PreviewWarning {
@@ -394,26 +444,13 @@ fn limit_token_matches(
         .any(|host| pattern_matches(pattern, &host.name, &host.groups, parents))
 }
 
-fn preview_known_variables(before: &InventoryData, config: &ConstructedConfig) -> BTreeSet<String> {
-    let mut known = BTreeSet::new();
-    for host in &before.hosts {
-        for item in effective_vars(before, &host.name) {
-            known.insert(item.name);
-        }
-        for name in host.vars.keys() {
-            known.insert(name.clone());
-        }
-    }
-    known.extend(config.source_vars.keys().cloned());
-    known.extend(config.compose.keys().cloned());
-    for name in [
-        "inventory_hostname",
-        "inventory_hostname_short",
-        "group_names",
-    ] {
-        known.insert(name.to_string());
-    }
-    known
+fn preview_sample(data: &InventoryData) -> Option<PreviewSample> {
+    let host = data.hosts.first()?;
+    let vars = GroupIndex::new(data).effective_vars(data, host);
+    Some(PreviewSample {
+        name: host.name.clone(),
+        vars,
+    })
 }
 
 fn preview_unknown_variable_warnings(
@@ -585,64 +622,206 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     p == pattern.len()
 }
 
-fn expression_contexts(data: &InventoryData) -> BTreeMap<String, BTreeMap<String, String>> {
-    let mut contexts = BTreeMap::new();
-    for host in &data.hosts {
-        let mut vars: BTreeMap<String, String> = effective_vars(data, &host.name)
-            .into_iter()
-            .map(|item| (item.name, item.value))
-            .collect();
-        for (name, value) in &host.vars {
-            vars.insert(name.clone(), value.clone());
-        }
-        vars.insert("inventory_hostname".into(), host.name.clone());
-        vars.insert(
-            "inventory_hostname_short".into(),
-            host.name
-                .split('.')
-                .next()
-                .unwrap_or(&host.name)
-                .to_string(),
-        );
-        vars.insert(
-            "group_names".into(),
-            host_groups(data, &host.name).join(" "),
-        );
-        contexts.insert(host.name.clone(), vars);
-    }
-    contexts
+struct Evaluation {
+    index: GroupIndex,
+    contexts: BTreeMap<String, BTreeMap<String, String>>,
+    unsafe_contexts: BTreeMap<String, BTreeSet<String>>,
+    masked_contexts: BTreeMap<String, BTreeSet<String>>,
+    groups: BTreeMap<String, BTreeSet<String>>,
+    children: BTreeMap<String, BTreeSet<String>>,
+    host_positions: BTreeMap<String, usize>,
+    group_positions: BTreeMap<String, usize>,
+    variables: BTreeSet<String>,
 }
 
-fn unsafe_names(data: &InventoryData, host: &InventoryHost) -> BTreeSet<String> {
-    let mut names = host.unsafe_vars.clone();
-    for name in host_groups(data, &host.name) {
-        if let Some(group) = data.groups.iter().find(|item| item.name == name) {
-            names.extend(group.unsafe_vars.iter().cloned());
+impl Evaluation {
+    fn build(data: &InventoryData) -> Self {
+        let index = GroupIndex::new(data);
+        let mut contexts = BTreeMap::new();
+        let mut unsafe_contexts = BTreeMap::new();
+        let mut masked_contexts = BTreeMap::new();
+        let mut groups = BTreeMap::new();
+        let mut host_positions = BTreeMap::new();
+        let mut variables = BTreeSet::new();
+        for (position, host) in data.hosts.iter().enumerate() {
+            host_positions.entry(host.name.clone()).or_insert(position);
+            let (vars, unsafe_names, group_names) =
+                host_context(&index, data, host, &mut variables);
+            contexts.insert(host.name.clone(), vars);
+            unsafe_contexts.insert(host.name.clone(), unsafe_names);
+            masked_contexts.insert(host.name.clone(), host.masked.iter().cloned().collect());
+            groups.insert(host.name.clone(), group_names);
+        }
+        let (children, group_positions) = group_entries(data);
+        Self {
+            index,
+            contexts,
+            unsafe_contexts,
+            masked_contexts,
+            groups,
+            children,
+            host_positions,
+            group_positions,
+            variables,
         }
     }
-    names
+
+    fn known_variables(&self, config: &ConstructedConfig) -> BTreeSet<String> {
+        let mut known = self.variables.clone();
+        known.extend(config.source_vars.keys().cloned());
+        known.extend(config.compose.keys().cloned());
+        for name in [
+            "inventory_hostname",
+            "inventory_hostname_short",
+            "group_names",
+        ] {
+            known.insert(name.to_string());
+        }
+        known
+    }
+
+    fn apply_source_vars(&mut self, vars: &BTreeMap<String, String>) {
+        for context in self.contexts.values_mut() {
+            for (name, value) in vars {
+                context.insert(name.clone(), value.clone());
+            }
+        }
+    }
+
+    fn ensure_group(&mut self, data: &mut InventoryData, name: &str) {
+        if self.group_positions.contains_key(name) {
+            return;
+        }
+        let position = data.groups.len();
+        data.groups.push(InventoryGroup {
+            name: name.to_string(),
+            ..InventoryGroup::default()
+        });
+        self.group_positions.insert(name.to_string(), position);
+    }
+
+    fn add_host_group(&mut self, data: &mut InventoryData, host: &str, group: &str) {
+        let Some(names) = self.groups.get_mut(host) else {
+            return;
+        };
+        if !names.insert(group.to_string()) {
+            return;
+        }
+        if let Some(position) = self.host_positions.get(host).copied() {
+            if let Some(item) = data.hosts.get_mut(position) {
+                item.groups.push(group.to_string());
+            }
+        }
+        if self.index.has_inherited_vars(data, group) {
+            self.refresh_host(data, host);
+        } else {
+            let joined = self
+                .groups
+                .get(host)
+                .map(|names| names.iter().cloned().collect::<Vec<_>>().join(" "))
+                .unwrap_or_default();
+            if let Some(context) = self.contexts.get_mut(host) {
+                context.insert("group_names".into(), joined);
+            }
+        }
+    }
+
+    fn refresh_host(&mut self, data: &InventoryData, host_name: &str) {
+        let Some(position) = self.host_positions.get(host_name).copied() else {
+            return;
+        };
+        let Some(host) = data.hosts.get(position) else {
+            return;
+        };
+        let mut variables = BTreeSet::new();
+        let (vars, _, group_names) = host_context(&self.index, data, host, &mut variables);
+        self.contexts.insert(host_name.to_string(), vars);
+        self.groups.insert(host_name.to_string(), group_names);
+    }
+
+    fn add_child(&mut self, data: &mut InventoryData, parent: &str, child: &str) {
+        let inserted = self
+            .children
+            .entry(parent.to_string())
+            .or_default()
+            .insert(child.to_string());
+        if !inserted {
+            return;
+        }
+        if let Some(position) = self.group_positions.get(parent).copied() {
+            if let Some(group) = data.groups.get_mut(position) {
+                group.children.push(child.to_string());
+            }
+        }
+    }
 }
 
-fn apply_compose(data: &mut InventoryData, config: &ConstructedConfig) -> AppResult<()> {
-    let mut contexts = expression_contexts(data);
-    let mut unsafe_contexts: BTreeMap<String, BTreeSet<String>> = data
-        .hosts
-        .iter()
-        .map(|host| (host.name.clone(), unsafe_names(data, host)))
-        .collect();
-    let mut masked_contexts: BTreeMap<String, BTreeSet<String>> = data
-        .hosts
-        .iter()
-        .map(|host| (host.name.clone(), host.masked.iter().cloned().collect()))
-        .collect();
+fn host_context(
+    index: &GroupIndex,
+    data: &InventoryData,
+    host: &InventoryHost,
+    variables: &mut BTreeSet<String>,
+) -> (BTreeMap<String, String>, BTreeSet<String>, BTreeSet<String>) {
+    let group_names: BTreeSet<String> = index.host_groups(host).into_iter().collect();
+    let mut vars = BTreeMap::new();
+    for item in index.effective_vars(data, host) {
+        variables.insert(item.name.clone());
+        vars.insert(item.name, item.value);
+    }
+    for (name, value) in &host.vars {
+        variables.insert(name.clone());
+        vars.insert(name.clone(), value.clone());
+    }
+    vars.insert("inventory_hostname".into(), host.name.clone());
+    vars.insert(
+        "inventory_hostname_short".into(),
+        host.name
+            .split('.')
+            .next()
+            .unwrap_or(&host.name)
+            .to_string(),
+    );
+    vars.insert(
+        "group_names".into(),
+        group_names.iter().cloned().collect::<Vec<_>>().join(" "),
+    );
+    let mut unsafe_names = host.unsafe_vars.clone();
+    for name in &group_names {
+        if let Some(group) = index.group(data, name) {
+            unsafe_names.extend(group.unsafe_vars.iter().cloned());
+        }
+    }
+    (vars, unsafe_names, group_names)
+}
+
+fn group_entries(
+    data: &InventoryData,
+) -> (BTreeMap<String, BTreeSet<String>>, BTreeMap<String, usize>) {
+    let mut children: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut group_positions = BTreeMap::new();
+    for (position, group) in data.groups.iter().enumerate() {
+        group_positions
+            .entry(group.name.clone())
+            .or_insert(position);
+        let entry = children.entry(group.name.clone()).or_default();
+        for child in &group.children {
+            entry.insert(child.clone());
+        }
+    }
+    (children, group_positions)
+}
+
+fn apply_compose(
+    data: &mut InventoryData,
+    config: &ConstructedConfig,
+    evaluation: &mut Evaluation,
+) -> AppResult<()> {
     for host in &mut data.hosts {
-        let Some(context) = contexts.get_mut(&host.name) else {
+        let Some(context) = evaluation.contexts.get_mut(&host.name) else {
             continue;
         };
-        let mut unsafe_context = unsafe_contexts.get_mut(&host.name);
-        let mut masked_context = masked_contexts.get_mut(&host.name);
         for (name, expression) in &config.compose {
-            if let Some(unsafe_context) = unsafe_context.as_deref_mut() {
+            if let Some(unsafe_context) = evaluation.unsafe_contexts.get_mut(&host.name) {
                 if expression_variables(expression)
                     .iter()
                     .any(|item| unsafe_context.contains(item))
@@ -651,7 +830,7 @@ fn apply_compose(data: &mut InventoryData, config: &ConstructedConfig) -> AppRes
                     host.unsafe_vars.insert(name.clone());
                 }
             }
-            if let Some(masked_context) = masked_context.as_deref_mut() {
+            if let Some(masked_context) = evaluation.masked_contexts.get_mut(&host.name) {
                 if expression_reads_masked(expression, masked_context) {
                     masked_context.insert(name.clone());
                     push_unique(&mut host.masked, name);
@@ -670,13 +849,16 @@ fn apply_compose(data: &mut InventoryData, config: &ConstructedConfig) -> AppRes
     Ok(())
 }
 
-fn apply_groups(data: &mut InventoryData, config: &ConstructedConfig) -> AppResult<()> {
-    let contexts = expression_contexts(data);
+fn apply_groups(
+    data: &mut InventoryData,
+    config: &ConstructedConfig,
+    evaluation: &mut Evaluation,
+) -> AppResult<()> {
     let mut members: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (group, expression) in &config.groups {
         let name = sanitize_group_name(group);
         for host in &data.hosts {
-            let Some(vars) = contexts.get(&host.name) else {
+            let Some(vars) = evaluation.contexts.get(&host.name) else {
                 continue;
             };
             match evaluate_condition(expression, vars) {
@@ -691,28 +873,33 @@ fn apply_groups(data: &mut InventoryData, config: &ConstructedConfig) -> AppResu
         }
     }
     for (group, hosts) in members {
-        ensure_group(data, &group);
+        evaluation.ensure_group(data, &group);
         for host in hosts {
-            add_host_group(data, &host, &group);
+            evaluation.add_host_group(data, &host, &group);
         }
     }
     Ok(())
 }
 
-fn apply_keyed_groups(data: &mut InventoryData, config: &ConstructedConfig) -> AppResult<()> {
-    let contexts = expression_contexts(data);
+fn apply_keyed_groups(
+    data: &mut InventoryData,
+    config: &ConstructedConfig,
+    evaluation: &mut Evaluation,
+) -> AppResult<()> {
     let mut members: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut parents: BTreeMap<String, String> = BTreeMap::new();
     for rule in &config.keyed_groups {
         let masked = data.hosts.iter().any(|host| {
-            let names: BTreeSet<String> = host.masked.iter().cloned().collect();
-            expression_reads_masked(&rule.key, &names)
+            evaluation
+                .masked_contexts
+                .get(&host.name)
+                .is_some_and(|names| expression_reads_masked(&rule.key, names))
         });
         if masked {
             continue;
         }
         for host in &data.hosts {
-            let Some(vars) = contexts.get(&host.name) else {
+            let Some(vars) = evaluation.contexts.get(&host.name) else {
                 continue;
             };
             match keyed_value(rule, vars, config.strict) {
@@ -732,13 +919,13 @@ fn apply_keyed_groups(data: &mut InventoryData, config: &ConstructedConfig) -> A
         }
     }
     for (group, hosts) in members {
-        ensure_group(data, &group);
+        evaluation.ensure_group(data, &group);
         for host in hosts {
-            add_host_group(data, &host, &group);
+            evaluation.add_host_group(data, &host, &group);
         }
         if let Some(parent) = parents.get(&group) {
-            ensure_group(data, parent);
-            add_child(data, parent, &group);
+            evaluation.ensure_group(data, parent);
+            evaluation.add_child(data, parent, &group);
         }
     }
     Ok(())
@@ -848,32 +1035,6 @@ pub fn sanitize_group_name(raw: &str) -> String {
         "ungrouped".into()
     } else {
         name
-    }
-}
-
-fn ensure_group(data: &mut InventoryData, name: &str) {
-    if data.groups.iter().any(|group| group.name == name) {
-        return;
-    }
-    data.groups.push(InventoryGroup {
-        name: name.to_string(),
-        ..InventoryGroup::default()
-    });
-}
-
-fn add_host_group(data: &mut InventoryData, host: &str, group: &str) {
-    if let Some(item) = data.hosts.iter_mut().find(|item| item.name == host) {
-        if !item.groups.iter().any(|item| item == group) {
-            item.groups.push(group.to_string());
-        }
-    }
-}
-
-fn add_child(data: &mut InventoryData, parent: &str, child: &str) {
-    if let Some(group) = data.groups.iter_mut().find(|group| group.name == parent) {
-        if !group.children.iter().any(|item| item == child) {
-            group.children.push(child.to_string());
-        }
     }
 }
 
@@ -1774,6 +1935,9 @@ pub fn render_vars_yaml(
 
 #[cfg(test)]
 mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::super::service::{effective_vars, host_groups};
     use super::*;
 
     fn host(name: &str, vars: &[(&str, &str)]) -> InventoryHost {
@@ -1944,7 +2108,7 @@ mod tests {
         web.groups = vec!["web".into()];
         let mut db = host("db-1", &[]);
         db.groups = vec!["db".into()];
-        let (result, warnings) = preview(
+        let preview = preview(
             InventoryData {
                 hosts: vec![web, db],
                 groups: Vec::new(),
@@ -1952,12 +2116,13 @@ mod tests {
             &config,
         )
         .unwrap();
-        assert_eq!(result.hosts.len(), 1);
+        assert_eq!(preview.data.hosts.len(), 1);
         assert_eq!(
-            result.hosts.first().map(|host| host.name.as_str()),
+            preview.data.hosts.first().map(|host| host.name.as_str()),
             Some("web-1")
         );
-        assert!(!warnings
+        assert!(!preview
+            .warnings
             .iter()
             .any(|warning| warning.key == "constructed_preview_limit_matches_nothing"));
     }
@@ -2170,5 +2335,186 @@ mod tests {
             !web.groups.iter().any(|item| item.starts_with("pw")),
             "{web:?}"
         );
+    }
+
+    fn legacy_contexts(data: &InventoryData) -> BTreeMap<String, BTreeMap<String, String>> {
+        let mut contexts = BTreeMap::new();
+        for host in &data.hosts {
+            let mut vars: BTreeMap<String, String> = effective_vars(data, &host.name)
+                .into_iter()
+                .map(|item| (item.name, item.value))
+                .collect();
+            for (name, value) in &host.vars {
+                vars.insert(name.clone(), value.clone());
+            }
+            vars.insert("inventory_hostname".into(), host.name.clone());
+            vars.insert(
+                "inventory_hostname_short".into(),
+                host.name
+                    .split('.')
+                    .next()
+                    .unwrap_or(&host.name)
+                    .to_string(),
+            );
+            vars.insert(
+                "group_names".into(),
+                host_groups(data, &host.name).join(" "),
+            );
+            contexts.insert(host.name.clone(), vars);
+        }
+        contexts
+    }
+
+    #[test]
+    fn evaluation_contexts_match_the_previous_per_host_walk() {
+        let mut web = host("web-1.example", &[("role", "web"), ("shared", "host")]);
+        web.groups = vec!["web".into()];
+        web.masked = vec!["vault_password".into()];
+        let mut db = host("db-1", &[("role", "db")]);
+        db.groups = vec!["db".into()];
+        let data = InventoryData {
+            hosts: vec![web, db],
+            groups: vec![
+                InventoryGroup {
+                    name: "all".into(),
+                    children: vec!["app".into()],
+                    vars: BTreeMap::from([("shared".into(), "all".into())]),
+                    ..InventoryGroup::default()
+                },
+                InventoryGroup {
+                    name: "app".into(),
+                    children: vec!["web".into(), "db".into()],
+                    vars: BTreeMap::from([("tier".into(), "app".into())]),
+                    ..InventoryGroup::default()
+                },
+                InventoryGroup {
+                    name: "web".into(),
+                    vars: BTreeMap::from([("http_port".into(), "8080".into())]),
+                    masked: vec!["vault_token".into()],
+                    ..InventoryGroup::default()
+                },
+                InventoryGroup {
+                    name: "db".into(),
+                    vars: BTreeMap::from([("db_port".into(), "5432".into())]),
+                    ..InventoryGroup::default()
+                },
+            ],
+        };
+        let evaluation = Evaluation::build(&data);
+        assert_eq!(evaluation.contexts, legacy_contexts(&data));
+    }
+
+    #[test]
+    fn nested_groups_and_masked_values_keep_the_previous_result() {
+        let config = parse_config(
+            "plugin: ansible.builtin.constructed\n\
+             compose:\n  label: ansible_password\n  tier_copy: tier\n\
+             groups:\n  app_hosts: tier == \"app\"\n\
+             keyed_groups:\n  - key: role\n    prefix: role\n",
+        )
+        .unwrap();
+        let mut web = host("web-1", &[("role", "web"), ("ansible_password", "hunter2")]);
+        web.groups = vec!["web".into()];
+        web.masked = vec!["ansible_password".into()];
+        let data = InventoryData {
+            hosts: vec![web],
+            groups: vec![
+                InventoryGroup {
+                    name: "all".into(),
+                    children: vec!["app".into()],
+                    ..InventoryGroup::default()
+                },
+                InventoryGroup {
+                    name: "app".into(),
+                    children: vec!["web".into()],
+                    vars: BTreeMap::from([("tier".into(), "app".into())]),
+                    ..InventoryGroup::default()
+                },
+                InventoryGroup {
+                    name: "web".into(),
+                    ..InventoryGroup::default()
+                },
+            ],
+        };
+        let result = apply(data, &config).unwrap();
+        let web = result.hosts.first().unwrap();
+        assert_eq!(web.vars.get("tier_copy").map(String::as_str), Some("app"));
+        assert!(web.groups.iter().any(|item| item == "app_hosts"), "{web:?}");
+        assert!(web.groups.iter().any(|item| item == "role_web"), "{web:?}");
+        assert!(web.masked.iter().any(|item| item == "label"), "{web:?}");
+        assert!(
+            web.unsafe_vars.is_empty(),
+            "masked values must not become unsafe: {web:?}"
+        );
+    }
+
+    #[test]
+    fn keyed_groups_see_variables_of_an_existing_group_that_a_rule_adds() {
+        let config = parse_config(
+            "plugin: ansible.builtin.constructed\n\
+             groups:\n  existing: inventory_hostname == \"web-1\"\n\
+             keyed_groups:\n  - key: tier\n    prefix: tier\n",
+        )
+        .unwrap();
+        let data = InventoryData {
+            hosts: vec![host("web-1", &[])],
+            groups: vec![InventoryGroup {
+                name: "existing".into(),
+                vars: BTreeMap::from([("tier".into(), "app".into())]),
+                ..InventoryGroup::default()
+            }],
+        };
+        let result = apply(data, &config).unwrap();
+        let web = result.hosts.first().unwrap();
+        assert!(web.groups.iter().any(|item| item == "existing"), "{web:?}");
+        assert!(web.groups.iter().any(|item| item == "tier_app"), "{web:?}");
+    }
+
+    #[test]
+    fn constructed_evaluation_stays_linear_in_hosts_and_groups() {
+        let host_count = 900;
+        let group_count = 900;
+        let mut data = InventoryData::default();
+        for index in 0..group_count {
+            data.groups.push(InventoryGroup {
+                name: format!("group{index}"),
+                ..InventoryGroup::default()
+            });
+        }
+        for index in 0..host_count {
+            let mut vars = BTreeMap::new();
+            for variable in 0..100 {
+                vars.insert(format!("var{variable}"), format!("value{index}-{variable}"));
+            }
+            data.hosts.push(InventoryHost {
+                name: format!("host{index}"),
+                groups: vec![format!("group{}", index % group_count)],
+                vars,
+                masked: Vec::new(),
+                unsafe_vars: BTreeSet::new(),
+            });
+        }
+        let names: Vec<String> = (0..10).map(|index| format!("'host{index}'")).collect();
+        let config = parse_config(&format!(
+            "plugin: ansible.builtin.constructed\n\
+             groups:\n  selected: inventory_hostname in [{}]\n",
+            names.join(", ")
+        ))
+        .unwrap();
+        let started = Instant::now();
+        let result = apply(data, &config).unwrap();
+        let elapsed = started.elapsed();
+        let limit = Duration::from_millis(500);
+        assert!(
+            elapsed < limit,
+            "{host_count} hosts and {group_count} groups took {elapsed:?}, limit {limit:?}"
+        );
+        assert_eq!(result.hosts.len(), host_count);
+        let selected = result
+            .hosts
+            .iter()
+            .filter(|host| host.groups.iter().any(|group| group == "selected"))
+            .count();
+        assert_eq!(selected, 10);
     }
 }
