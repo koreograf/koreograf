@@ -170,7 +170,7 @@ The same certificates apply to LDAP, NetBox, and git. Git gets them through a bu
 
 The file is `ca-bundle.pem` in the job work directory. Git, curl, and Python read it through `GIT_SSL_CAINFO`, `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, and `CURL_CA_BUNDLE`. A missing or empty system bundle leaves the image trust store unchanged.
 
-Compose pulls `ghcr.io/koreograf/koreograf:0.1.0-alpha.20`. <!-- x-release-please-version -->
+Compose pulls `ghcr.io/koreograf/koreograf:0.1.0-alpha.21`. <!-- x-release-please-version -->
 It does not compile. This quick start describes that release. Features merged into `main` after it are not in the published image until the next release. Build this checkout without replacing that published tag:
 
 ```bash
@@ -351,8 +351,8 @@ The new files belong to uid 10001. Check sign-in, credentials, path projects, an
 helm upgrade --install koreograf deploy/helm/koreograf
 ```
 
-The chart version, `appVersion`, and `image.tag` are `0.1.0-alpha.20`. <!-- x-release-please-version -->
-The chart pulls `ghcr.io/koreograf/koreograf:0.1.0-alpha.20`, the same image Compose uses. <!-- x-release-please-version -->
+The chart version, `appVersion`, and `image.tag` are `0.1.0-alpha.21`. <!-- x-release-please-version -->
+The chart pulls `ghcr.io/koreograf/koreograf:0.1.0-alpha.21`, the same image Compose uses. <!-- x-release-please-version -->
 It is published for `linux/amd64` and `linux/arm64`. On another architecture, build the image and set `image.repository` and `image.tag` to that build.
 
 By default the pod runs as uid and gid 10001. It uses `fsGroup` 10001, `runAsNonRoot`, a read-only root filesystem, and a `tmpfs` on `/tmp`. It also drops capabilities, blocks privilege escalation, and uses the runtime default seccomp profile. `fsGroup` is what makes an existing volume readable. A volume driver that ignores `fsGroup` leaves root-owned files. This pod cannot change them because it does not start as root.
