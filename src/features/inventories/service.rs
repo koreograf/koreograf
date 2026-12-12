@@ -574,20 +574,124 @@ fn check_static_counts(hosts: usize, groups: usize) -> AppResult<()> {
     Ok(())
 }
 
+pub(crate) struct GroupIndex {
+    parents: BTreeMap<String, Vec<String>>,
+    children: BTreeMap<String, Vec<String>>,
+    depths: BTreeMap<String, usize>,
+    positions: BTreeMap<String, usize>,
+}
+
+impl GroupIndex {
+    pub(crate) fn new(data: &InventoryData) -> Self {
+        let parents = parent_map(data);
+        let children = children_map(data);
+        let depths = group_depths(data, &parents, &children);
+        let mut positions = BTreeMap::new();
+        for (position, group) in data.groups.iter().enumerate() {
+            positions.entry(group.name.clone()).or_insert(position);
+        }
+        Self {
+            parents,
+            children,
+            depths,
+            positions,
+        }
+    }
+
+    pub(crate) fn host_groups(&self, host: &InventoryHost) -> Vec<String> {
+        let mut names = BTreeSet::new();
+        for group in &host.groups {
+            collect_ancestors(group, &self.parents, &mut names);
+        }
+        if self.positions.contains_key("all") {
+            names.insert("all".to_string());
+        }
+        names.into_iter().collect()
+    }
+
+    pub(crate) fn effective_vars(
+        &self,
+        data: &InventoryData,
+        host: &InventoryHost,
+    ) -> Vec<EffectiveVar> {
+        let mut vars = BTreeMap::new();
+        for (_, group) in self.ordered_groups(&self.host_groups(host)) {
+            if let Some(item) = self.group(data, &group) {
+                apply_group_vars(&mut vars, item);
+            }
+        }
+        for (key, value) in &host.vars {
+            vars.insert(key.clone(), (value.clone(), "host".into(), false));
+        }
+        for path in &host.masked {
+            vars.insert(
+                path.clone(),
+                (MASKED_VALUE.to_string(), "host".to_string(), true),
+            );
+        }
+        effective_map(vars)
+    }
+
+    pub(crate) fn context_vars(
+        &self,
+        data: &InventoryData,
+        host: &InventoryHost,
+        groups: &[String],
+    ) -> BTreeMap<String, String> {
+        let mut vars = BTreeMap::new();
+        for (_, group) in self.ordered_groups(groups) {
+            if let Some(item) = self.group(data, &group) {
+                for (name, value) in &item.vars {
+                    vars.insert(name.clone(), value.clone());
+                }
+                for name in &item.masked {
+                    vars.insert(name.clone(), MASKED_VALUE.to_string());
+                }
+            }
+        }
+        for (name, value) in &host.vars {
+            vars.insert(name.clone(), value.clone());
+        }
+        for name in &host.masked {
+            vars.insert(name.clone(), MASKED_VALUE.to_string());
+        }
+        vars
+    }
+
+    pub(crate) fn group<'a>(
+        &self,
+        data: &'a InventoryData,
+        name: &str,
+    ) -> Option<&'a InventoryGroup> {
+        self.positions
+            .get(name)
+            .and_then(|position| data.groups.get(*position))
+    }
+
+    fn ordered_groups(&self, groups: &[String]) -> Vec<(usize, String)> {
+        let mut ordered: Vec<(usize, String)> = groups
+            .iter()
+            .map(|name| (self.depths.get(name).copied().unwrap_or(0), name.clone()))
+            .collect();
+        ordered.sort_by(|left, right| {
+            let left_all = left.1 == "all";
+            let right_all = right.1 == "all";
+            (!left_all, left.0, &left.1).cmp(&(!right_all, right.0, &right.1))
+        });
+        ordered
+    }
+
+    fn collect_descendants(&self, name: &str, names: &mut BTreeSet<String>) {
+        collect_descendants(name, &self.children, names);
+    }
+}
+
 /// Group names of a host, including parents that list it through `children`.
 pub fn host_groups(data: &InventoryData, host_name: &str) -> Vec<String> {
     let Some(host) = data.hosts.iter().find(|host| host.name == host_name) else {
         return Vec::new();
     };
-    let parents = parent_map(data);
-    let mut names = BTreeSet::new();
-    for group in &host.groups {
-        collect_ancestors(group, &parents, &mut names);
-    }
-    if data.groups.iter().any(|group| group.name == "all") {
-        names.insert("all".to_string());
-    }
-    names.into_iter().collect()
+    GroupIndex::new(data).host_groups(host)
 }
 
 /// Hosts in a group or in one of its child groups, in inventory order.
@@ -595,8 +699,9 @@ pub fn group_hosts<'a>(data: &'a InventoryData, group_name: &str) -> Vec<&'a Inv
     if group_name == "all" {
         return data.hosts.iter().collect();
     }
+    let index = GroupIndex::new(data);
     let mut names = BTreeSet::new();
-    collect_descendants(group_name, &children_map(data), &mut names);
+    index.collect_descendants(group_name, &mut names);
     data.hosts
         .iter()
         .filter(|host| host.groups.iter().any(|group| names.contains(group)))
@@ -611,27 +716,7 @@ pub fn effective_vars(data: &InventoryData, host_name: &str) -> Vec<EffectiveVar
     let Some(host) = data.hosts.iter().find(|host| host.name == host_name) else {
         return Vec::new();
     };
-    let by_name: BTreeMap<&str, &InventoryGroup> = data
-        .groups
-        .iter()
-        .map(|group| (group.name.as_str(), group))
-        .collect();
-    let mut vars = BTreeMap::new();
-    for (_, group) in ordered_groups(data, &host_groups(data, host_name)) {
-        if let Some(item) = by_name.get(group.as_str()) {
-            apply_group_vars(&mut vars, item);
-        }
-    }
-    for (key, value) in &host.vars {
-        vars.insert(key.clone(), (value.clone(), "host".into(), false));
-    }
-    for path in &host.masked {
-        vars.insert(
-            path.clone(),
-            (MASKED_VALUE.to_string(), "host".to_string(), true),
-        );
-    }
-    effective_map(vars)
+    GroupIndex::new(data).effective_vars(data, host)
 }
 
 /// Effective variables of a group in Ansible precedence order.
@@ -639,23 +724,18 @@ pub fn effective_vars(data: &InventoryData, host_name: &str) -> Vec<EffectiveVar
 /// The group's own directory variables override its parents and `all`, just as
 /// they do for a host. A group page shows this inherited view.
 pub fn effective_group_vars(data: &InventoryData, group_name: &str) -> Vec<EffectiveVar> {
-    if !data.groups.iter().any(|group| group.name == group_name) {
+    let index = GroupIndex::new(data);
+    if index.group(data, group_name).is_none() {
         return Vec::new();
     }
-    let parents = parent_map(data);
     let mut names = BTreeSet::new();
-    collect_ancestors(group_name, &parents, &mut names);
-    if data.groups.iter().any(|group| group.name == "all") {
+    collect_ancestors(group_name, &index.parents, &mut names);
+    if index.positions.contains_key("all") {
         names.insert("all".to_string());
     }
-    let by_name: BTreeMap<&str, &InventoryGroup> = data
-        .groups
-        .iter()
-        .map(|group| (group.name.as_str(), group))
-        .collect();
     let mut vars = BTreeMap::new();
-    for (_, group) in ordered_groups(data, &names.into_iter().collect::<Vec<_>>()) {
-        if let Some(item) = by_name.get(group.as_str()) {
+    for (_, group) in index.ordered_groups(&names.into_iter().collect::<Vec<_>>()) {
+        if let Some(item) = index.group(data, &group) {
             apply_group_vars(&mut vars, item);
         }
     }
@@ -685,18 +765,9 @@ fn effective_map(vars: BTreeMap<String, (String, String, bool)>) -> Vec<Effectiv
         .collect()
 }
 
+#[cfg(test)]
 fn ordered_groups(data: &InventoryData, groups: &[String]) -> Vec<(usize, String)> {
-    let depths = group_depths(data);
-    let mut ordered: Vec<(usize, String)> = groups
-        .iter()
-        .map(|name| (depths.get(name).copied().unwrap_or(0), name.clone()))
-        .collect();
-    ordered.sort_by(|left, right| {
-        let left_all = left.1 == "all";
-        let right_all = right.1 == "all";
-        (!left_all, left.0, &left.1).cmp(&(!right_all, right.0, &right.1))
-    });
-    ordered
+    GroupIndex::new(data).ordered_groups(groups)
 }
 
 fn parent_map(data: &InventoryData) -> BTreeMap<String, Vec<String>> {
@@ -765,14 +836,16 @@ fn collect_descendants(
     }
 }
 
-fn group_depths(data: &InventoryData) -> BTreeMap<String, usize> {
-    let parents = parent_map(data);
-    let children = children_map(data);
+fn group_depths(
+    data: &InventoryData,
+    parents: &BTreeMap<String, Vec<String>>,
+    children: &BTreeMap<String, Vec<String>>,
+) -> BTreeMap<String, usize> {
     let mut names: BTreeSet<String> = data.groups.iter().map(|group| group.name.clone()).collect();
     names.extend(parents.keys().cloned());
     names.extend(children.keys().cloned());
-    let components = group_components(&names, &children, &parents);
-    component_depths(&components, &parents)
+    let components = group_components(&names, children, parents);
+    component_depths(&components, parents)
 }
 
 fn group_components(

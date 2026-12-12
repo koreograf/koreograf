@@ -6,7 +6,8 @@ pub(crate) mod store;
 
 pub(crate) use constructed::{
     looks_secret, parse_config as parse_constructed_config, preview as constructed_preview,
-    render_inventory_yaml, render_vars_yaml, PreviewWarning, MAX_CONSTRUCTED_INPUTS,
+    render_inventory_yaml, render_vars_yaml, ConstructedPreview, PreviewWarning,
+    MAX_CONSTRUCTED_INPUTS,
 };
 pub(crate) use model::{EffectiveVar, InventoryData, InventoryHost, ProjectContents};
 pub(crate) use routes::{create_with_sources, routes, SourceInput};
