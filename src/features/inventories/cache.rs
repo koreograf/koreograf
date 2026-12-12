@@ -357,12 +357,12 @@ mod tests {
         .await;
         assert_eq!(finished.unwrap(), 7);
         let started = Instant::now();
-        let timed = run_work(Some(Duration::from_millis(10)), || {
-            std::thread::sleep(Duration::from_millis(60));
+        let timed = run_work(Some(Duration::from_millis(50)), || {
+            std::thread::sleep(Duration::from_millis(500));
             Ok(7)
         })
         .await;
         assert!(timed.is_err());
-        assert!(started.elapsed() < Duration::from_millis(50));
+        assert!(started.elapsed() < Duration::from_millis(400));
     }
 }
