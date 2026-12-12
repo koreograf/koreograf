@@ -330,8 +330,8 @@ fn apply_evaluated(
 
 pub fn preview(data: InventoryData, config: &ConstructedConfig) -> AppResult<ConstructedPreview> {
     let evaluation = Evaluation::build(&data);
-    let variables = evaluation.variables.iter().cloned().collect();
-    let known = evaluation.known_variables(config);
+    let variables = evaluation.variable_names();
+    let known = known_variables(&variables, config);
     let before_limit_matches = preview_limit_matches(&data, config);
     let after = apply_evaluated(data, config, evaluation)?;
     let warnings = preview_warnings(&after, config, &before_limit_matches, &known);
@@ -339,9 +339,23 @@ pub fn preview(data: InventoryData, config: &ConstructedConfig) -> AppResult<Con
     Ok(ConstructedPreview {
         data: after,
         warnings,
-        variables,
+        variables: variables.into_iter().collect(),
         sample,
     })
+}
+
+fn known_variables(variables: &BTreeSet<String>, config: &ConstructedConfig) -> BTreeSet<String> {
+    let mut known = variables.clone();
+    known.extend(config.source_vars.keys().cloned());
+    known.extend(config.compose.keys().cloned());
+    for name in [
+        "inventory_hostname",
+        "inventory_hostname_short",
+        "group_names",
+    ] {
+        known.insert(name.to_string());
+    }
+    known
 }
 
 fn preview_warnings(
@@ -631,7 +645,6 @@ struct Evaluation {
     children: BTreeMap<String, BTreeSet<String>>,
     host_positions: BTreeMap<String, usize>,
     group_positions: BTreeMap<String, usize>,
-    variables: BTreeSet<String>,
 }
 
 impl Evaluation {
@@ -642,11 +655,9 @@ impl Evaluation {
         let mut masked_contexts = BTreeMap::new();
         let mut groups = BTreeMap::new();
         let mut host_positions = BTreeMap::new();
-        let mut variables = BTreeSet::new();
         for (position, host) in data.hosts.iter().enumerate() {
             host_positions.entry(host.name.clone()).or_insert(position);
-            let (vars, unsafe_names, group_names) =
-                host_context(&index, data, host, &mut variables);
+            let (vars, unsafe_names, group_names) = host_context(&index, data, host);
             contexts.insert(host.name.clone(), vars);
             unsafe_contexts.insert(host.name.clone(), unsafe_names);
             masked_contexts.insert(host.name.clone(), host.masked.iter().cloned().collect());
@@ -662,22 +673,22 @@ impl Evaluation {
             children,
             host_positions,
             group_positions,
-            variables,
         }
     }
 
-    fn known_variables(&self, config: &ConstructedConfig) -> BTreeSet<String> {
-        let mut known = self.variables.clone();
-        known.extend(config.source_vars.keys().cloned());
-        known.extend(config.compose.keys().cloned());
-        for name in [
-            "inventory_hostname",
-            "inventory_hostname_short",
-            "group_names",
-        ] {
-            known.insert(name.to_string());
+    fn variable_names(&self) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        for context in self.contexts.values() {
+            for name in context.keys() {
+                if !matches!(
+                    name.as_str(),
+                    "inventory_hostname" | "inventory_hostname_short" | "group_names"
+                ) {
+                    names.insert(name.clone());
+                }
+            }
         }
-        known
+        names
     }
 
     fn apply_source_vars(&mut self, vars: &BTreeMap<String, String>) {
@@ -733,8 +744,7 @@ impl Evaluation {
         let Some(host) = data.hosts.get(position) else {
             return;
         };
-        let mut variables = BTreeSet::new();
-        let (vars, _, group_names) = host_context(&self.index, data, host, &mut variables);
+        let (vars, _, group_names) = host_context(&self.index, data, host);
         self.contexts.insert(host_name.to_string(), vars);
         self.groups.insert(host_name.to_string(), group_names);
     }
@@ -760,18 +770,10 @@ fn host_context(
     index: &GroupIndex,
     data: &InventoryData,
     host: &InventoryHost,
-    variables: &mut BTreeSet<String>,
 ) -> (BTreeMap<String, String>, BTreeSet<String>, BTreeSet<String>) {
-    let group_names: BTreeSet<String> = index.host_groups(host).into_iter().collect();
-    let mut vars = BTreeMap::new();
-    for item in index.effective_vars(data, host) {
-        variables.insert(item.name.clone());
-        vars.insert(item.name, item.value);
-    }
-    for (name, value) in &host.vars {
-        variables.insert(name.clone());
-        vars.insert(name.clone(), value.clone());
-    }
+    let group_list = index.host_groups(host);
+    let group_names: BTreeSet<String> = group_list.iter().cloned().collect();
+    let mut vars = index.context_vars(data, host, &group_list);
     vars.insert("inventory_hostname".into(), host.name.clone());
     vars.insert(
         "inventory_hostname_short".into(),

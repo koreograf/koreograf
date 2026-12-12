@@ -632,6 +632,32 @@ impl GroupIndex {
         effective_map(vars)
     }
 
+    pub(crate) fn context_vars(
+        &self,
+        data: &InventoryData,
+        host: &InventoryHost,
+        groups: &[String],
+    ) -> BTreeMap<String, String> {
+        let mut vars = BTreeMap::new();
+        for (_, group) in self.ordered_groups(groups) {
+            if let Some(item) = self.group(data, &group) {
+                for (name, value) in &item.vars {
+                    vars.insert(name.clone(), value.clone());
+                }
+                for name in &item.masked {
+                    vars.insert(name.clone(), MASKED_VALUE.to_string());
+                }
+            }
+        }
+        for (name, value) in &host.vars {
+            vars.insert(name.clone(), value.clone());
+        }
+        for name in &host.masked {
+            vars.insert(name.clone(), MASKED_VALUE.to_string());
+        }
+        vars
+    }
+
     pub(crate) fn group<'a>(
         &self,
         data: &'a InventoryData,
