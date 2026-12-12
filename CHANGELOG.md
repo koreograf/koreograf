@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.0-alpha.21](https://github.com/koreograf/koreograf/compare/v0.1.0-alpha.20...v0.1.0-alpha.21) (2026-12-12)
+
+
+### Bug Fixes
+
+* align the constructed form rows ([#916](https://github.com/koreograf/koreograf/issues/916)) ([adf5031](https://github.com/koreograf/koreograf/commit/adf50319e9b403d33fd0637ecc71628156ea1c0e))
+* bound the inventory group depth walk ([#927](https://github.com/koreograf/koreograf/issues/927)) ([4606e0d](https://github.com/koreograf/koreograf/commit/4606e0d11957cf36e1395f52f5d5962504de0537))
+* hash session tokens and raise the pbkdf2 factor ([#926](https://github.com/koreograf/koreograf/issues/926)) ([b938e56](https://github.com/koreograf/koreograf/commit/b938e560d58d96fbaad925c874b0bf8d99953c46))
+* keep constructed evaluation off the async workers ([#935](https://github.com/koreograf/koreograf/issues/935)) ([81626ce](https://github.com/koreograf/koreograf/commit/81626ce9bac4e2ae3a251d256a1d6852a03feaf9))
+* log failed secret and job state writes ([#930](https://github.com/koreograf/koreograf/issues/930)) ([3746ed7](https://github.com/koreograf/koreograf/commit/3746ed772d514f0307da5a566b1369e50c24326a))
+* make constructed evaluation linear ([#934](https://github.com/koreograf/koreograf/issues/934)) ([acf2727](https://github.com/koreograf/koreograf/commit/acf27273aac70eb54301c592c52bbccffd372325))
+
 ## [0.1.0-alpha.20](https://github.com/koreograf/koreograf/compare/v0.1.0-alpha.19...v0.1.0-alpha.20) (2026-12-09)
 
 
