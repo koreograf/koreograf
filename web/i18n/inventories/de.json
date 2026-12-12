@@ -63,6 +63,7 @@
   "constructed_preview_group_count": "{count} Gruppen",
   "constructed_preview_groups": "Gruppen",
   "constructed_preview_hosts": "Hosts",
+  "constructed_preview_loading": "Das Inventar wird ausgewertet. Du kannst währenddessen weiterarbeiten.",
   "constructed_preview_no_warnings": "Keine Warnungen.",
   "constructed_preview_truncated": "Die ersten {count} werden angezeigt.",
   "constructed_preview_waiting": "Wähle Eingaben, um eine Vorschau zu sehen.",

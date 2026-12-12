@@ -63,6 +63,7 @@
   "constructed_preview_group_count": "{count} groups",
   "constructed_preview_groups": "Groups",
   "constructed_preview_hosts": "Hosts",
+  "constructed_preview_loading": "Evaluating the inventory. You can keep editing while this runs.",
   "constructed_preview_no_warnings": "No warnings.",
   "constructed_preview_truncated": "Showing the first {count}.",
   "constructed_preview_waiting": "Choose inputs to see a preview.",

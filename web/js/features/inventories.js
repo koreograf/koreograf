@@ -13,6 +13,33 @@ import { openLaunchPrompt } from "./templates.js";
 let sourceNotice = null;
 let variablesSerial = 0;
 
+export function latestRequest(send) {
+  let current = 0;
+  let controller = null;
+  const abort = () => {
+    current += 1;
+    if (controller) controller.abort();
+    controller = null;
+  };
+  const run = async (payload) => {
+    abort();
+    const task = current;
+    controller = new AbortController();
+    const signal = controller.signal;
+    try {
+      const result = await send(payload, signal);
+      if (task !== current) return { stale: true };
+      return { stale: false, result };
+    } catch (error) {
+      if (task !== current || error?.name === "AbortError") return { stale: true };
+      throw error;
+    } finally {
+      if (task === current) controller = null;
+    }
+  };
+  return { run, abort };
+}
+
 function sourceKindLabel(kind) {
   return { ini: t("manual"), project: t("project"), netbox: t("netbox"), mixed: t("several"), constructed: t("constructed") }[kind] || kind || t("manual");
 }
@@ -881,10 +908,12 @@ export function mountConstructedDraft(container, inventories, preset = {}) {
     tab: parsed.representable ? "form" : "advanced",
     preview: null,
     previewError: "",
+    previewLoading: false,
     previewTimer: 0,
-    suggestionTimer: 0,
     yamlTimer: 0,
   };
+  const previewRequest = latestRequest((payload, signal) =>
+    api("POST", "/api/v1/inventories/constructed/preview", payload, { signal }));
   const inputOptions = available
     .map((item) => `<option value="${esc(item.name)}"></option>`)
     .join("");
@@ -1092,19 +1121,13 @@ export function mountConstructedDraft(container, inventories, preset = {}) {
     yamlArea.value = constructedFormToYaml(state);
   };
 
-  const scheduleSuggestions = () => {
-    if (ui.suggestionTimer) clearTimeout(ui.suggestionTimer);
-    ui.suggestionTimer = setTimeout(() => {
-      ui.suggestionTimer = 0;
-      refreshSuggestions();
-    }, 200);
-  };
-
   const schedulePreview = () => {
     if (ui.previewTimer) clearTimeout(ui.previewTimer);
     if (!ui.inputs.length) {
+      previewRequest.abort();
       ui.preview = null;
       ui.previewError = "";
+      ui.previewLoading = false;
       renderPreview();
       return;
     }
@@ -1133,31 +1156,13 @@ export function mountConstructedDraft(container, inventories, preset = {}) {
     row.querySelector("[data-group-condition]").textContent = String(group.custom || "").trim() || constructedGroupExpression(group.members || []);
   };
 
-  const refreshSuggestions = async () => {
-    if (!ui.inputs.length) {
-      ui.suggestions = { hosts: [], groups: [], variables: [] };
-      updateDatalists();
+  const renderPreview = () => {
+    if (ui.previewLoading) {
+      previewHost.setAttribute("aria-busy", "true");
+      previewHost.innerHTML = `<p class="banner" role="status">${h("constructed_preview_loading")}</p>`;
       return;
     }
-    try {
-      const result = await api("POST", "/api/v1/inventories/constructed/preview", {
-        id: preset.id || "",
-        input_ids: ui.inputs,
-        body: `plugin: ${CONSTRUCTED_PLUGIN}\n`,
-      });
-      ui.suggestions = {
-        hosts: result.hosts || [],
-        groups: (result.groups || []).map((item) => item.name),
-        variables: result.variables || [],
-      };
-      updateDatalists();
-    } catch {
-      ui.suggestions = { hosts: [], groups: [], variables: [] };
-      updateDatalists();
-    }
-  };
-
-  const renderPreview = () => {
+    previewHost.removeAttribute("aria-busy");
     if (ui.previewError) {
       previewHost.innerHTML = `<p class="banner bad" role="alert">${esc(ui.previewError)}</p>`;
       return;
@@ -1189,23 +1194,37 @@ export function mountConstructedDraft(container, inventories, preset = {}) {
 
   const refreshPreview = async () => {
     if (!ui.inputs.length) {
+      previewRequest.abort();
       ui.preview = null;
       ui.previewError = "";
+      ui.previewLoading = false;
       renderPreview();
       return;
     }
+    ui.previewLoading = true;
+    ui.previewError = "";
+    renderPreview();
+    const payload = {
+      id: preset.id || "",
+      input_ids: [...ui.inputs],
+      body: yamlArea.value,
+    };
     try {
-      const result = await api("POST", "/api/v1/inventories/constructed/preview", {
-        id: preset.id || "",
-        input_ids: ui.inputs,
-        body: yamlArea.value,
-      });
+      const { stale, result } = await previewRequest.run(payload);
+      if (stale) return;
       ui.preview = result;
       ui.previewError = "";
+      ui.suggestions = {
+        hosts: result.hosts || [],
+        groups: (result.groups || []).map((item) => item.name),
+        variables: result.variables || [],
+      };
+      updateDatalists();
     } catch (error) {
       ui.preview = null;
       ui.previewError = t(error.message || "error.generic", error.vars);
     }
+    ui.previewLoading = false;
     renderPreview();
   };
 
@@ -1263,7 +1282,6 @@ export function mountConstructedDraft(container, inventories, preset = {}) {
     renderInputs(item);
     inputNote.textContent = t("constructed_order_changed", { name: inputName(item), n: to + 1 });
     markDirty();
-    scheduleSuggestions();
     schedulePreview();
   };
 
@@ -1291,7 +1309,6 @@ export function mountConstructedDraft(container, inventories, preset = {}) {
     inputNote.textContent = "";
     renderInputs(item.id);
     markDirty();
-    scheduleSuggestions();
     schedulePreview();
   };
 
@@ -1409,7 +1426,6 @@ export function mountConstructedDraft(container, inventories, preset = {}) {
       if (index >= 0) ui.inputs.splice(index, 1);
       renderInputs();
       markDirty();
-      scheduleSuggestions();
       schedulePreview();
       return;
     }
@@ -1558,7 +1574,6 @@ export function mountConstructedDraft(container, inventories, preset = {}) {
   updateDatalists();
   renderPreview();
   if (ui.inputs.length) {
-    scheduleSuggestions();
     schedulePreview();
   }
   return card;

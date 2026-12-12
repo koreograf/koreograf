@@ -378,3 +378,58 @@ test("group names render as escaped text in chips", async () => {
   assert.match(hostGroupChip(name, "inv-1"), /&lt;img/);
   assert.doesNotMatch(hostGroupDetail([name, `${name}_two`], "inv-1"), /<img/);
 });
+
+function deferredSend() {
+  const requests = [];
+  const send = (payload, signal) => new Promise((resolve, reject) => {
+    const entry = { payload, signal, resolve, reject };
+    requests.push(entry);
+    signal.addEventListener("abort", () => {
+      const error = new Error("aborted");
+      error.name = "AbortError";
+      reject(error);
+    });
+  });
+  return { requests, send };
+}
+
+test("a constructed preview starts one newest request and aborts the old one", async () => {
+  const { latestRequest } = await load();
+  const { requests, send } = deferredSend();
+  const queue = latestRequest(send);
+
+  const first = queue.run({ id: "one" });
+  assert.equal(requests.length, 1);
+  const second = queue.run({ id: "two" });
+  assert.equal(requests.length, 2);
+  assert.equal(requests[0].signal.aborted, true);
+  assert.equal(requests[1].signal.aborted, false);
+
+  requests[0].resolve({ host_count: 1 });
+  const old = await first;
+  assert.equal(old.stale, true);
+
+  requests[1].resolve({ host_count: 2 });
+  const fresh = await second;
+  assert.equal(fresh.stale, false);
+  assert.deepEqual(fresh.result, { host_count: 2 });
+});
+
+test("a response that is not the newest cannot replace the newer preview", async () => {
+  const { latestRequest } = await load();
+  const { requests, send } = deferredSend();
+  const queue = latestRequest(send);
+
+  const first = queue.run({ id: "one" });
+  const second = queue.run({ id: "two" });
+  assert.equal(requests[0].signal.aborted, true);
+
+  requests[1].resolve({ host_count: 2 });
+  const fresh = await second;
+  assert.equal(fresh.stale, false);
+  assert.equal(fresh.result.host_count, 2);
+
+  requests[0].resolve({ host_count: 1 });
+  const old = await first;
+  assert.equal(old.stale, true);
+});
