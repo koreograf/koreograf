@@ -723,18 +723,7 @@ impl Evaluation {
                 item.groups.push(group.to_string());
             }
         }
-        if self.index.has_inherited_vars(data, group) {
-            self.refresh_host(data, host);
-        } else {
-            let joined = self
-                .groups
-                .get(host)
-                .map(|names| names.iter().cloned().collect::<Vec<_>>().join(" "))
-                .unwrap_or_default();
-            if let Some(context) = self.contexts.get_mut(host) {
-                context.insert("group_names".into(), joined);
-            }
-        }
+        self.refresh_host(data, host);
     }
 
     fn refresh_host(&mut self, data: &InventoryData, host_name: &str) {
@@ -2470,6 +2459,59 @@ mod tests {
         let web = result.hosts.first().unwrap();
         assert!(web.groups.iter().any(|item| item == "existing"), "{web:?}");
         assert!(web.groups.iter().any(|item| item == "tier_app"), "{web:?}");
+    }
+
+    fn nested_group_data() -> InventoryData {
+        InventoryData {
+            hosts: vec![InventoryHost {
+                name: "h1".into(),
+                groups: Vec::new(),
+                vars: BTreeMap::new(),
+                masked: Vec::new(),
+                unsafe_vars: BTreeSet::new(),
+            }],
+            groups: vec![
+                InventoryGroup {
+                    name: "prod".into(),
+                    children: vec!["web".into()],
+                    ..InventoryGroup::default()
+                },
+                InventoryGroup {
+                    name: "web".into(),
+                    ..InventoryGroup::default()
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn group_rule_contexts_match_the_previous_per_host_walk() {
+        let config = parse_config(
+            "plugin: ansible.builtin.constructed\n\
+             groups:\n  web: inventory_hostname == \"h1\"\n",
+        )
+        .unwrap();
+        let mut data = nested_group_data();
+        let mut evaluation = Evaluation::build(&data);
+        apply_groups(&mut data, &config, &mut evaluation).unwrap();
+        assert_eq!(evaluation.contexts, legacy_contexts(&data));
+    }
+
+    #[test]
+    fn keyed_groups_see_parents_of_a_group_that_a_rule_adds() {
+        let config = parse_config(
+            "plugin: ansible.builtin.constructed\n\
+             groups:\n  web: inventory_hostname == \"h1\"\n\
+             keyed_groups:\n  - key: group_names\n    prefix: gn\n",
+        )
+        .unwrap();
+        let result = apply(nested_group_data(), &config).unwrap();
+        let host = result.hosts.first().unwrap();
+        assert!(host.groups.iter().any(|item| item == "web"), "{host:?}");
+        assert!(
+            host.groups.iter().any(|item| item == "gn_prod_web"),
+            "{host:?}"
+        );
     }
 
     #[test]

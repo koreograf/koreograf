@@ -668,25 +668,6 @@ impl GroupIndex {
             .and_then(|position| data.groups.get(*position))
     }
 
-    pub(crate) fn has_inherited_vars(&self, data: &InventoryData, name: &str) -> bool {
-        let mut pending = vec![name.to_string()];
-        let mut seen = BTreeSet::new();
-        while let Some(current) = pending.pop() {
-            if !seen.insert(current.clone()) {
-                continue;
-            }
-            if let Some(group) = self.group(data, &current) {
-                if !group.vars.is_empty() || !group.masked.is_empty() {
-                    return true;
-                }
-            }
-            if let Some(parents) = self.parents.get(&current) {
-                pending.extend(parents.iter().cloned());
-            }
-        }
-        false
-    }
-
     fn ordered_groups(&self, groups: &[String]) -> Vec<(usize, String)> {
         let mut ordered: Vec<(usize, String)> = groups
             .iter()
