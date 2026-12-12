@@ -1,10 +1,11 @@
 import * as appState from "./state.js";
 
-export async function api(method, path, body) {
+export async function api(method, path, body, options = {}) {
   const headers = {};
   if (appState.teamId) headers["X-Team-Id"] = appState.teamId;
   const init = { method, headers, credentials: "same-origin" };
-  if (method === "GET" && appState.navToken) init.signal = appState.navToken.signal;
+  if (options.signal) init.signal = options.signal;
+  else if (method === "GET" && appState.navToken) init.signal = appState.navToken.signal;
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(body);

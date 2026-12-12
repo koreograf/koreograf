@@ -2270,7 +2270,7 @@ fn write_constructed_inventory(
     inventory: &db::Inventory,
     work: &Path,
 ) -> Result<String, RunnerError> {
-    let data = crate::features::inventories::inventory_data(db, inventory)
+    let data = crate::features::inventories::inventory_data_blocking(db, inventory)
         .map_err(|e| RunnerError::spec(format!("The constructed inventory is invalid: {e}.")))?;
     let body = crate::features::inventories::render_inventory_yaml(&data)
         .map_err(|e| RunnerError::internal(e.to_string()))?;
