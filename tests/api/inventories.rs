@@ -4234,3 +4234,74 @@ async fn constructed_inventory_rejects_bad_inputs_and_config() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn constructed_preview_keeps_health_responsive_under_load() {
+    let harness = TestApp::boot("constructed-load", Options::default());
+    let app = harness.app.clone();
+    let (cookie, team) = harness.sign_in().await;
+
+    let body = (0..900)
+        .map(|index| {
+            format!(
+                "host-{index:03} ansible_host=10.0.{}.{}\n",
+                index / 200,
+                index % 200
+            )
+        })
+        .collect::<String>();
+    let (status, created, _) = call(
+        &app,
+        "POST",
+        "/api/inventories",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"name": "Load input", "body": body})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let input_id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(created["host_count"], 900);
+
+    let mut tasks = Vec::new();
+    for index in 0..8 {
+        let app = app.clone();
+        let cookie = cookie.clone();
+        let team = team.clone();
+        let input_id = input_id.clone();
+        tasks.push(tokio::spawn(async move {
+            let config =
+                format!("plugin: ansible.builtin.constructed\ngroups:\n  group_{index}: 'true'\n");
+            call(
+                &app,
+                "POST",
+                "/api/inventories/constructed/preview",
+                Some(&cookie),
+                Some(&team),
+                Some(json!({
+                    "id": "",
+                    "input_ids": [input_id],
+                    "body": config,
+                })),
+            )
+            .await
+        }));
+    }
+
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let started = Instant::now();
+    let (status, _, bytes) = request(&app, "GET", "/healthz", &[], None).await;
+    let elapsed = started.elapsed();
+    assert_eq!(status, StatusCode::OK);
+    assert!(bytes.starts_with(b"ok"), "{bytes:?}");
+    assert!(
+        elapsed < Duration::from_millis(100),
+        "health took {elapsed:?} while previews run"
+    );
+
+    for task in tasks {
+        let (status, preview, _) = task.await.unwrap();
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        assert_eq!(preview["host_count"], 900, "{preview}");
+    }
+}

@@ -125,6 +125,7 @@
   "image_is_not_a_reference": "Das Image muss eine OCI-Referenz wie registry.example.com/team/image:tag sein.",
   "invalid_query_parameter": "Der Wert von {field} ist ungültig.",
   "inventory_body_is_too_large": "Der Inventarinhalt ist größer als {max_bytes} Bytes.",
+  "inventory_evaluation_timed_out": "Die Inventarauswertung dauert länger als 5 Sekunden. Versuche es erneut oder verkleinere die Eingabe.",
   "inventory_group_cycle": "Das Inventar enthält einen Gruppenzyklus über \"{group}\".",
   "inventory_has_too_many_groups": "Das Inventar enthält mehr Gruppen als die Grenze von {max}.",
   "inventory_has_too_many_hosts": "Das Inventar enthält mehr Hosts als die Grenze von {max}.",

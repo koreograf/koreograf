@@ -107,6 +107,7 @@ pub struct AppState {
     pub(crate) preflight: Mutex<Option<preflight::Report>>,
     pub(crate) catalogs: i18n::Catalogs,
     pub(crate) workflow_poll: Mutex<Option<(Duration, u64)>>,
+    pub(crate) constructed_cache: features::inventories::ConstructedCache,
 }
 
 pub type Shared = Arc<AppState>;
@@ -453,6 +454,7 @@ pub fn boot_with(mut cfg: Config, database: DatabaseConfig) -> anyhow::Result<Sh
         preflight: Mutex::new(None),
         catalogs,
         workflow_poll: Mutex::new(None),
+        constructed_cache: features::inventories::ConstructedCache::default(),
     });
     // No runner exists before the port opens, so anything still pending or
     // running belongs to the previous process.
