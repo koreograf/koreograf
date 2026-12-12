@@ -2695,7 +2695,7 @@ async fn inventory_summary(
     item: &Inventory,
 ) -> AppResult<InventorySummaryResponse> {
     let item = item.clone();
-    super::cache::run_blocking(state, move |state| {
+    super::cache::run_blocking_unbounded(state, move |state| {
         inventory_summary_blocking(state.store(), &state.constructed_cache, &item)
     })
     .await
@@ -2752,7 +2752,7 @@ pub(crate) async fn inventory_detail(
     item: &Inventory,
 ) -> AppResult<InventoryDetailResponse> {
     let item = item.clone();
-    super::cache::run_blocking(state, move |state| {
+    super::cache::run_blocking_unbounded(state, move |state| {
         inventory_detail_blocking(state.store(), &state.constructed_cache, &item)
     })
     .await

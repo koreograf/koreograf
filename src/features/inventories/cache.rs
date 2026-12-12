@@ -1,7 +1,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::backend::Backend;
@@ -76,7 +76,7 @@ pub(crate) struct ConstructedCache {
     data: Mutex<HashMap<InventoryKey, Arc<InventoryData>>>,
     previews: Mutex<HashMap<InventoryKey, Arc<ConstructedPreview>>>,
     counts: Mutex<HashMap<InventoryKey, (usize, usize)>>,
-    evaluation: Mutex<()>,
+    evaluations: Mutex<HashMap<InventoryKey, Arc<Mutex<()>>>>,
 }
 
 impl ConstructedCache {
@@ -137,10 +137,21 @@ impl ConstructedCache {
         Ok(())
     }
 
-    fn evaluation(&self) -> AppResult<MutexGuard<'_, ()>> {
-        self.evaluation
+    fn key_lock(&self, key: &InventoryKey) -> AppResult<Arc<Mutex<()>>> {
+        let mut entries = self
+            .evaluations
             .lock()
-            .map_err(|_| ApiError::Internal("inventory cache lock is damaged".into()))
+            .map_err(|_| ApiError::Internal("inventory cache lock is damaged".into()))?;
+        if let Some(lock) = entries.get(key) {
+            return Ok(lock.clone());
+        }
+        entries.retain(|_, lock| Arc::strong_count(lock) > 1);
+        if entries.len() >= MAX_CACHE_ENTRIES {
+            entries.clear();
+        }
+        let lock = Arc::new(Mutex::new(()));
+        entries.insert(key.clone(), lock.clone());
+        Ok(lock)
     }
 }
 
@@ -161,7 +172,10 @@ pub(crate) fn constructed_data(
     if let Some(data) = cache.data(&key)? {
         return Ok(data);
     }
-    let _guard = cache.evaluation()?;
+    let gate = cache.key_lock(&key)?;
+    let _guard = gate
+        .lock()
+        .map_err(|_| ApiError::Internal("inventory cache lock is damaged".into()))?;
     if let Some(data) = cache.data(&key)? {
         return Ok(data);
     }
@@ -194,7 +208,10 @@ pub(crate) fn constructed_preview(
     if let Some(preview) = cache.preview(&key)? {
         return Ok(preview);
     }
-    let _guard = cache.evaluation()?;
+    let gate = cache.key_lock(&key)?;
+    let _guard = gate
+        .lock()
+        .map_err(|_| ApiError::Internal("inventory cache lock is damaged".into()))?;
     if let Some(preview) = cache.preview(&key)? {
         return Ok(preview);
     }
@@ -221,18 +238,32 @@ where
     F: FnOnce(crate::Shared) -> AppResult<T> + Send + 'static,
 {
     let state = state.clone();
-    match tokio::time::timeout(
-        INVENTORY_TIMEOUT,
-        tokio::task::spawn_blocking(move || work(state)),
-    )
-    .await
-    {
-        Ok(Ok(result)) => result,
-        Ok(Err(error)) => Err(ApiError::Internal(format!(
-            "the inventory task failed: {error}"
-        ))),
-        Err(_) => Err(ApiError::unavailable("inventory_evaluation_timed_out")),
-    }
+    run_work(Some(INVENTORY_TIMEOUT), move || work(state)).await
+}
+
+pub(crate) async fn run_blocking_unbounded<T, F>(state: &crate::Shared, work: F) -> AppResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce(crate::Shared) -> AppResult<T> + Send + 'static,
+{
+    let state = state.clone();
+    run_work(None, move || work(state)).await
+}
+
+async fn run_work<T, F>(deadline: Option<Duration>, work: F) -> AppResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> AppResult<T> + Send + 'static,
+{
+    let task = tokio::task::spawn_blocking(work);
+    let joined = match deadline {
+        Some(limit) => match tokio::time::timeout(limit, task).await {
+            Ok(result) => result,
+            Err(_) => return Err(ApiError::unavailable("inventory_evaluation_timed_out")),
+        },
+        None => task.await,
+    };
+    joined.map_err(|error| ApiError::Internal(format!("the inventory task failed: {error}")))?
 }
 
 pub(crate) async fn inventory_data(
@@ -252,7 +283,10 @@ pub(crate) async fn inventory_data(
 
 #[cfg(test)]
 mod tests {
-    use super::{key, InventoryKey};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use super::{key, run_work, ConstructedCache, InventoryKey};
 
     fn ids(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_string()).collect()
@@ -294,5 +328,41 @@ mod tests {
         assert_eq!(base().input_ids, ids(&["one"]));
         assert_eq!(base().input_versions, ids(&["one:10"]));
         assert_eq!(base().config_hash, base().config_hash);
+    }
+
+    #[test]
+    fn evaluations_with_different_keys_do_not_share_a_lock() {
+        let cache = ConstructedCache::default();
+        let first = cache.key_lock(&base()).unwrap();
+        let same = cache.key_lock(&base()).unwrap();
+        assert!(Arc::ptr_eq(&first, &same));
+        let other = cache
+            .key_lock(&key(
+                &ids(&["two"]),
+                &ids(&["two:10"]),
+                "plugin: constructed\n",
+            ))
+            .unwrap();
+        let _held = first.lock().unwrap();
+        assert!(other.try_lock().is_ok());
+        assert!(same.try_lock().is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unbounded_work_ignores_the_preview_deadline() {
+        let finished = run_work(None, || {
+            std::thread::sleep(Duration::from_millis(30));
+            Ok(7)
+        })
+        .await;
+        assert_eq!(finished.unwrap(), 7);
+        let started = Instant::now();
+        let timed = run_work(Some(Duration::from_millis(10)), || {
+            std::thread::sleep(Duration::from_millis(60));
+            Ok(7)
+        })
+        .await;
+        assert!(timed.is_err());
+        assert!(started.elapsed() < Duration::from_millis(50));
     }
 }
