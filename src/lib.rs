@@ -82,6 +82,21 @@ pub fn reset_cache_walks_for_test(team: &str) {
     cacheinfo::reset_walks(team);
 }
 
+#[cfg(feature = "test-helpers")]
+pub fn inventory_parse_count() -> usize {
+    features::inventories::parse_calls()
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn reset_inventory_parse_count() {
+    features::inventories::reset_parse_calls();
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn clear_inventory_cache(state: &Shared) {
+    state.inventory_cache.clear_static();
+}
+
 #[doc(hidden)]
 pub async fn run_schedule_pass(state: &Shared) -> anyhow::Result<()> {
     features::schedules::run_pass(state)
@@ -119,7 +134,7 @@ pub struct AppState {
     pub(crate) cache_probe: cacheinfo::CacheProbe,
     pub(crate) catalogs: i18n::Catalogs,
     pub(crate) workflow_poll: Mutex<Option<(Duration, u64)>>,
-    pub(crate) constructed_cache: features::inventories::ConstructedCache,
+    pub(crate) inventory_cache: features::inventories::InventoryCache,
 }
 
 const RUNTIME_TTL: Duration = Duration::from_secs(60);
@@ -522,7 +537,7 @@ pub fn boot_with(mut cfg: Config, database: DatabaseConfig) -> anyhow::Result<Sh
         cache_probe: cacheinfo::CacheProbe::default(),
         catalogs,
         workflow_poll: Mutex::new(None),
-        constructed_cache: features::inventories::ConstructedCache::default(),
+        inventory_cache: features::inventories::InventoryCache::default(),
     });
     // No runner exists before the port opens, so anything still pending or
     // running belongs to the previous process.

@@ -24,8 +24,8 @@ use crate::Shared;
 
 use super::model::{NetboxResult, NetboxSource, DEFAULT_MAX_HOSTS, MASKED_VALUE, MAX_HOSTS_LIMIT};
 use super::service::{
-    check_request_endpoint, classify_inventory, fetch, parse_filters, parse_hosts, preview,
-    source_json_with_collisions, test_connection, valid_token,
+    check_request_endpoint, classify_inventory, fetch, group_count, group_parents, parse_filters,
+    parse_hosts, preview, source_json_with_collisions, test_connection, valid_token,
 };
 
 pub(crate) fn routes() -> Router<Shared> {
@@ -518,7 +518,7 @@ pub async fn preview_constructed(
         validate_constructed_inputs(db, &team, current, &body.input_ids)?;
         let preview = super::cache::constructed_preview(
             db,
-            &state.constructed_cache,
+            state.inventory_cache.constructed(),
             &team,
             &body.input_ids,
             &body.body,
@@ -1725,22 +1725,22 @@ pub(super) struct InventorySourceResponse {
 }
 
 impl InventorySourceResponse {
-    fn summary(source: &InventorySource) -> Self {
+    fn summary(source: &InventorySource, host_count: Option<usize>) -> Self {
         Self {
             id: source.id.clone(),
             name: source.name.clone(),
             kind: source.kind.clone(),
             source: db::json_object(&source.source_json),
             credential_id: source.credential_id.clone(),
-            host_count: inventory::parse_hosts(&source.body).len(),
+            host_count: host_count.unwrap_or_else(|| inventory::parse_hosts(&source.body).len()),
             body: None,
         }
     }
 
-    fn detail(source: &InventorySource) -> Self {
+    fn detail(source: &InventorySource, host_count: Option<usize>) -> Self {
         Self {
             body: Some(source.body.clone()),
-            ..Self::summary(source)
+            ..Self::summary(source, host_count)
         }
     }
 }
@@ -1966,7 +1966,6 @@ pub async fn list_inventory_hosts(
         .hosts
         .iter()
         .filter(|host| matches_host(host, &needle, &group))
-        .cloned()
         .collect();
     let page = page_hosts(shown, &query);
     Ok(Json(InventoryHostsResponse {
@@ -2021,7 +2020,7 @@ fn page_children(children: &[String], query: &HostQuery) -> ChildPage {
     }
 }
 
-fn page_hosts(mut hosts: Vec<InventoryHost>, query: &HostQuery) -> HostPage {
+fn page_hosts(mut hosts: Vec<&InventoryHost>, query: &HostQuery) -> HostPage {
     sort_hosts(&mut hosts, &query.sort);
     let total = hosts.len();
     let page_size = query
@@ -2037,7 +2036,12 @@ fn page_hosts(mut hosts: Vec<InventoryHost>, query: &HostQuery) -> HostPage {
             .saturating_mul(page_size)
     });
     let page = offset / page_size + 1;
-    let hosts = hosts.into_iter().skip(offset).take(page_size).collect();
+    let hosts = hosts
+        .into_iter()
+        .skip(offset)
+        .take(page_size)
+        .cloned()
+        .collect();
     HostPage {
         total,
         page,
@@ -2201,10 +2205,7 @@ pub async fn get_inventory_group(
     let Some(group) = data.groups.iter().find(|group| group.name == name).cloned() else {
         return Err(ApiError::NotFound);
     };
-    let hosts: Vec<InventoryHost> = inventory::group_hosts(&data, &name)
-        .into_iter()
-        .cloned()
-        .collect();
+    let hosts = inventory::group_hosts(&data, &name);
     let needle = query.search.trim().to_lowercase();
     let shown: Vec<_> = hosts
         .into_iter()
@@ -2254,44 +2255,6 @@ fn group_names(data: &InventoryData) -> Vec<String> {
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect()
-}
-
-fn group_parents(data: &InventoryData) -> BTreeMap<&str, Vec<&str>> {
-    let mut parents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for group in &data.groups {
-        for child in &group.children {
-            parents
-                .entry(child.as_str())
-                .or_default()
-                .push(group.name.as_str());
-        }
-    }
-    parents
-}
-
-fn group_count(data: &InventoryData) -> usize {
-    let parents = group_parents(data);
-    let mut with_hosts: BTreeSet<&str> = BTreeSet::new();
-    for host in &data.hosts {
-        for group in &host.groups {
-            with_hosts.insert(group.as_str());
-        }
-    }
-    let mut pending: Vec<&str> = with_hosts.iter().copied().collect();
-    while let Some(name) = pending.pop() {
-        if let Some(items) = parents.get(name) {
-            for parent in items {
-                if with_hosts.insert(*parent) {
-                    pending.push(*parent);
-                }
-            }
-        }
-    }
-    data.groups
-        .iter()
-        .filter(|group| group.name != "all" && group.name != "ungrouped")
-        .filter(|group| with_hosts.contains(group.name.as_str()))
-        .count()
 }
 
 fn group_host_counts(data: &InventoryData) -> BTreeMap<String, usize> {
@@ -2373,13 +2336,13 @@ fn matches_host(
         })
 }
 
-fn sort_hosts(hosts: &mut [crate::features::inventories::InventoryHost], sort: &str) {
+fn sort_hosts(hosts: &mut [&InventoryHost], sort: &str) {
     let (field, reverse) = match sort.trim().strip_prefix('-') {
         Some(field) => (field, true),
         None => (sort.trim(), false),
     };
     hosts.sort_by(|left, right| {
-        let key = |host: &crate::features::inventories::InventoryHost| match field {
+        let key = |host: &InventoryHost| match field {
             "address" => host
                 .vars
                 .get("ansible_host")
@@ -2696,18 +2659,18 @@ async fn inventory_summary(
 ) -> AppResult<InventorySummaryResponse> {
     let item = item.clone();
     super::cache::run_blocking_unbounded(state, move |state| {
-        inventory_summary_blocking(state.store(), &state.constructed_cache, &item)
+        inventory_summary_blocking(state.store(), &state.inventory_cache, &item)
     })
     .await
 }
 
 fn inventory_summary_blocking(
     c: &dyn Backend,
-    cache: &inventory::ConstructedCache,
+    cache: &inventory::InventoryCache,
     item: &Inventory,
 ) -> AppResult<InventorySummaryResponse> {
     let sources = c.list_inventory_sources(&item.id)?;
-    let (host_count, groups) = summary_counts(c, cache, item)?;
+    let counts = cache.counts(c, item)?;
     Ok(InventorySummaryResponse {
         id: item.id.clone(),
         team_id: item.team_id.clone(),
@@ -2721,30 +2684,17 @@ fn inventory_summary_blocking(
         input_ids: c.constructed_inputs(&item.id)?,
         sources: sources
             .iter()
-            .map(InventorySourceResponse::summary)
+            .enumerate()
+            .map(|(index, source)| {
+                InventorySourceResponse::summary(source, counts.source_hosts.get(index).copied())
+            })
             .collect(),
-        host_count,
-        group_count: groups,
+        host_count: counts.hosts,
+        group_count: counts.groups,
         last_sync_at: item.last_sync_at.clone(),
         last_sync_status: item.last_sync_status.clone(),
         last_sync_by: item.last_sync_by.clone(),
     })
-}
-
-fn summary_counts(
-    c: &dyn Backend,
-    cache: &inventory::ConstructedCache,
-    item: &Inventory,
-) -> AppResult<(usize, usize)> {
-    if item.source_kind == "constructed" {
-        if let Some(counts) = super::cache::constructed_counts(c, cache, item)? {
-            return Ok(counts);
-        }
-        let data = super::cache::constructed_data(c, cache, item)?;
-        return Ok((data.hosts.len(), group_count(&data)));
-    }
-    let data = super::service::inventory_data(c, item)?;
-    Ok((data.hosts.len(), group_count(&data)))
 }
 
 pub(crate) async fn inventory_detail(
@@ -2753,22 +2703,19 @@ pub(crate) async fn inventory_detail(
 ) -> AppResult<InventoryDetailResponse> {
     let item = item.clone();
     super::cache::run_blocking_unbounded(state, move |state| {
-        inventory_detail_blocking(state.store(), &state.constructed_cache, &item)
+        inventory_detail_blocking(state.store(), &state.inventory_cache, &item)
     })
     .await
 }
 
 fn inventory_detail_blocking(
     c: &dyn Backend,
-    cache: &inventory::ConstructedCache,
+    cache: &inventory::InventoryCache,
     item: &Inventory,
 ) -> AppResult<InventoryDetailResponse> {
     let sources = c.list_inventory_sources(&item.id)?;
-    let data = if item.source_kind == "constructed" {
-        super::cache::constructed_data(c, cache, item)?
-    } else {
-        std::sync::Arc::new(super::service::inventory_data(c, item)?)
-    };
+    let data = cache.data(c, item)?;
+    let counts = cache.counts(c, item)?;
     Ok(InventoryDetailResponse {
         id: item.id.clone(),
         team_id: item.team_id.clone(),
@@ -2782,7 +2729,10 @@ fn inventory_detail_blocking(
         input_ids: c.constructed_inputs(&item.id)?,
         sources: sources
             .iter()
-            .map(InventorySourceResponse::detail)
+            .enumerate()
+            .map(|(index, source)| {
+                InventorySourceResponse::detail(source, counts.source_hosts.get(index).copied())
+            })
             .collect(),
         host_count: data.hosts.len(),
         group_count: group_count(&data),
