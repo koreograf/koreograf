@@ -579,10 +579,16 @@ impl SqliteBackend {
         })
     }
 
-    fn with_write<T>(&self, f: impl FnOnce(&mut Connection) -> AppResult<T>) -> AppResult<T> {
-        blocking(|| {
-            let mut conn = lock(&self.conn)?;
-            f(&mut conn)
+    fn try_with_write<T>(
+        &self,
+        f: impl FnOnce(&mut Connection) -> AppResult<T>,
+    ) -> AppResult<Option<T>> {
+        blocking(|| match self.conn.try_lock() {
+            Ok(mut conn) => f(&mut conn).map(Some),
+            Err(std::sync::TryLockError::WouldBlock) => Ok(None),
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                Err(ApiError::Internal("database lock is damaged".into()))
+            }
         })
     }
 }
@@ -789,11 +795,13 @@ impl Backend for SqliteBackend {
         };
         let now = db::now();
         if found.expires_at < now {
-            self.with_write(|conn| identity_store::delete_session(conn, &token_hash))?;
+            self.try_with_write(|conn| identity_store::delete_session(conn, &token_hash))?;
             return Ok(None);
         }
         if db::session_touch_due(found.last_seen_at.as_deref(), &now) {
-            self.with_write(|conn| identity_store::touch_session(conn, &found.session_id, &now))?;
+            self.try_with_write(|conn| {
+                identity_store::touch_session(conn, &found.session_id, &now)
+            })?;
         }
         Ok(Some(found.user))
     }
@@ -809,7 +817,9 @@ impl Backend for SqliteBackend {
         }
         let now = db::now();
         if db::token_touch_due(found.last_used_at.as_deref(), &now) {
-            self.with_write(|conn| identity_store::touch_api_token(conn, &found.token_id, &now))?;
+            self.try_with_write(|conn| {
+                identity_store::touch_api_token(conn, &found.token_id, &now)
+            })?;
         }
         Ok(Some(found.user))
     }
