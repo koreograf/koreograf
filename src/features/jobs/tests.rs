@@ -1885,6 +1885,15 @@ fn the_job_list_filters_use_their_indexes_and_cap_the_count() {
     };
     let (items, _) = job_store::list_jobs(&conn, "team", &deep).expect("deep page");
     assert!(items.is_empty());
+    for offset in [job_store::JOB_TOTAL_CAP + 1, 20_000] {
+        let far = crate::db::JobQuery {
+            limit: 25,
+            offset,
+            ..Default::default()
+        };
+        let (items, _) = job_store::list_jobs(&conn, "team", &far).expect("far page");
+        assert!(items.is_empty(), "offset {offset}");
+    }
     let last = crate::db::JobQuery {
         limit: 25,
         offset: job_store::JOB_TOTAL_CAP - 10,

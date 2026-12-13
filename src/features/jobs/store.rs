@@ -560,7 +560,7 @@ pub(crate) fn recent_jobs_sql() -> String {
 pub(crate) fn list_jobs_sql(dialect: Dialect, team_id: &str, query: &JobQuery) -> JobSql {
     let limit = query.limit.clamp(1, 100);
     let offset = query.offset.max(0);
-    let limit = limit.min(JOB_TOTAL_CAP.saturating_sub(offset));
+    let limit = limit.min(JOB_TOTAL_CAP.saturating_sub(offset)).max(0);
     let (where_sql, mut params) = job_filter_sql(dialect, team_id, query);
     params.push(JobParam::Int(limit));
     params.push(JobParam::Int(offset));
