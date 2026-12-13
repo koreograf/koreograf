@@ -3,6 +3,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
+#[cfg(feature = "test-helpers")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -22,6 +24,19 @@ use super::model::{
 
 const PAGE_SIZE: usize = 100;
 
+#[cfg(feature = "test-helpers")]
+static PARSE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(feature = "test-helpers")]
+pub(crate) fn parse_calls() -> usize {
+    PARSE_CALLS.load(Ordering::Relaxed)
+}
+
+#[cfg(feature = "test-helpers")]
+pub(crate) fn reset_parse_calls() {
+    PARSE_CALLS.store(0, Ordering::Relaxed);
+}
+
 /// At most this many `group_vars` and `host_vars` files are read per inventory.
 pub const MAX_VAR_FILES: usize = 200;
 /// At most this many bytes of `group_vars` and `host_vars` text are stored.
@@ -30,6 +45,7 @@ const MAX_VAR_FILE_BYTES: u64 = 256 * 1024;
 
 /// Combine hosts and groups from several inventory texts. The same host keeps
 /// every group. Variables from a later text replace earlier ones.
+#[cfg(test)]
 pub fn merge_inventory(bodies: &[&str]) -> InventoryData {
     let mut data = InventoryData::default();
     for body in bodies {
@@ -102,18 +118,40 @@ pub fn inventory_data(c: &dyn Backend, item: &Inventory) -> AppResult<InventoryD
     if item.source_kind == "constructed" {
         return constructed_data(c, item);
     }
+    Ok(static_inventory(c, item)?.data)
+}
+
+pub(crate) struct StaticInventory {
+    pub data: InventoryData,
+    pub source_hosts: Vec<usize>,
+}
+
+pub(crate) fn static_inventory(c: &dyn Backend, item: &Inventory) -> AppResult<StaticInventory> {
     let sources = c.list_inventory_sources(&item.id)?;
     if sources.is_empty() {
-        let vars = decode_inventory_vars(&item.vars_json);
-        Ok(merge_inventory_with_vars(&[item.body.as_str()], &vars))
-    } else {
-        let bodies: Vec<&str> = sources.iter().map(|source| source.body.as_str()).collect();
-        let vars: Vec<_> = sources
-            .iter()
-            .flat_map(|source| decode_inventory_vars(&source.vars_json))
-            .collect();
-        Ok(merge_inventory_with_vars(&bodies, &vars))
+        let parsed = parse_inventory(&item.body);
+        let source_hosts = vec![parsed.hosts.len()];
+        let mut data = InventoryData::default();
+        merge_data(&mut data, parsed);
+        apply_inventory_vars(&mut data, &decode_inventory_vars(&item.vars_json));
+        return Ok(StaticInventory { data, source_hosts });
     }
+    let mut parsed = Vec::with_capacity(sources.len());
+    let mut source_hosts = Vec::with_capacity(sources.len());
+    for source in &sources {
+        let data = parse_inventory(&source.body);
+        source_hosts.push(data.hosts.len());
+        parsed.push(data);
+    }
+    let mut data = InventoryData::default();
+    for item in parsed {
+        merge_data(&mut data, item);
+    }
+    for source in &sources {
+        let vars = decode_inventory_vars(&source.vars_json);
+        apply_inventory_vars(&mut data, &vars);
+    }
+    Ok(StaticInventory { data, source_hosts })
 }
 
 fn constructed_data(c: &dyn Backend, item: &Inventory) -> AppResult<InventoryData> {
@@ -168,6 +206,7 @@ pub fn constructed_input_data(
 /// Merge inventory texts and apply the adjacent `group_vars` and `host_vars`
 /// files in source order. Directory variables override inline inventory
 /// variables of the same name, and a later source overrides an earlier one.
+#[cfg(test)]
 pub fn merge_inventory_with_vars(bodies: &[&str], var_files: &[InventoryVarFile]) -> InventoryData {
     let mut data = merge_inventory(bodies);
     apply_inventory_vars(&mut data, var_files);
@@ -456,6 +495,8 @@ pub fn parse_hosts(body: &str) -> Vec<InventoryHost> {
 
 /// Read hosts and their groups, including group variables and child groups.
 pub fn parse_inventory(body: &str) -> InventoryData {
+    #[cfg(feature = "test-helpers")]
+    PARSE_CALLS.fetch_add(1, Ordering::Relaxed);
     if is_plugin_file(body) {
         return InventoryData::default();
     }
@@ -706,6 +747,44 @@ pub fn group_hosts<'a>(data: &'a InventoryData, group_name: &str) -> Vec<&'a Inv
         .iter()
         .filter(|host| host.groups.iter().any(|group| names.contains(group)))
         .collect()
+}
+
+pub(crate) fn group_parents(data: &InventoryData) -> BTreeMap<&str, Vec<&str>> {
+    let mut parents: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for group in &data.groups {
+        for child in &group.children {
+            parents
+                .entry(child.as_str())
+                .or_default()
+                .push(group.name.as_str());
+        }
+    }
+    parents
+}
+
+pub(crate) fn group_count(data: &InventoryData) -> usize {
+    let parents = group_parents(data);
+    let mut with_hosts: BTreeSet<&str> = BTreeSet::new();
+    for host in &data.hosts {
+        for group in &host.groups {
+            with_hosts.insert(group.as_str());
+        }
+    }
+    let mut pending: Vec<&str> = with_hosts.iter().copied().collect();
+    while let Some(name) = pending.pop() {
+        if let Some(items) = parents.get(name) {
+            for parent in items {
+                if with_hosts.insert(*parent) {
+                    pending.push(*parent);
+                }
+            }
+        }
+    }
+    data.groups
+        .iter()
+        .filter(|group| group.name != "all" && group.name != "ungrouped")
+        .filter(|group| with_hosts.contains(group.name.as_str()))
+        .count()
 }
 
 /// Effective variables of a host in Ansible precedence order.
