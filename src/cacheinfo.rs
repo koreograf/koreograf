@@ -58,6 +58,7 @@ type Slots<T> = Mutex<HashMap<String, Slot<T>>>;
 struct CacheSlot<T> {
     generation: u64,
     value: Option<CacheMoment<T>>,
+    changed: Arc<tokio::sync::Notify>,
 }
 
 impl<T> Default for CacheSlot<T> {
@@ -65,12 +66,13 @@ impl<T> Default for CacheSlot<T> {
         Self {
             generation: 0,
             value: None,
+            changed: Arc::new(tokio::sync::Notify::new()),
         }
     }
 }
 
 struct CacheMoment<T> {
-    value: T,
+    value: Option<T>,
     at: Instant,
     refreshing: bool,
 }
@@ -128,6 +130,7 @@ async fn clear_slot<T>(slots: &Slots<T>, team_id: &str) {
     let mut guard = slot.lock().await;
     guard.generation = guard.generation.wrapping_add(1);
     guard.value = None;
+    guard.changed.notify_waiters();
 }
 
 async fn load<T, F>(slot: Slot<T>, compute: F, wait: Option<Duration>) -> T
@@ -137,23 +140,33 @@ where
 {
     let mut guard = slot.lock().await;
     if let Some(entry) = guard.value.as_ref() {
-        if entry.at.elapsed() < REPORT_TTL {
-            return entry.value.clone();
+        if let Some(value) = entry.value.as_ref() {
+            if entry.at.elapsed() < REPORT_TTL {
+                return value.clone();
+            }
+            let stale = value.clone();
+            let start = !entry.refreshing;
+            let generation = guard.generation;
+            if let Some(entry) = guard.value.as_mut() {
+                entry.refreshing = true;
+            }
+            drop(guard);
+            if start {
+                drop(start_refresh(slot, generation, compute));
+            }
+            return stale;
         }
-        let stale = entry.value.clone();
-        let start = !entry.refreshing;
-        let generation = guard.generation;
-        if let Some(entry) = guard.value.as_mut() {
-            entry.refreshing = true;
+        let refreshing = entry.refreshing;
+        if refreshing {
+            if wait.is_some() {
+                return T::default();
+            }
+            drop(guard);
+            return wait_for_value(slot).await.unwrap_or_default();
         }
-        drop(guard);
-        if start {
-            drop(start_refresh(slot, generation, compute));
-        }
-        return stale;
     }
     guard.value = Some(CacheMoment {
-        value: T::default(),
+        value: None,
         at: Instant::now(),
         refreshing: true,
     });
@@ -167,6 +180,39 @@ where
             .and_then(Result::ok)
             .unwrap_or_default(),
         None => refresh.await.unwrap_or_default(),
+    }
+}
+
+async fn wait_for_value<T>(slot: Slot<T>) -> Option<T>
+where
+    T: Clone,
+{
+    loop {
+        let changed = {
+            let guard = slot.lock().await;
+            let entry = guard.value.as_ref()?;
+            if let Some(value) = entry.value.as_ref() {
+                return Some(value.clone());
+            }
+            if !entry.refreshing {
+                return None;
+            }
+            guard.changed.clone()
+        };
+        let notified = changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        {
+            let guard = slot.lock().await;
+            let entry = guard.value.as_ref()?;
+            if let Some(value) = entry.value.as_ref() {
+                return Some(value.clone());
+            }
+            if !entry.refreshing {
+                return None;
+            }
+        }
+        notified.await;
     }
 }
 
@@ -184,16 +230,18 @@ where
         match fresh {
             Ok(value) => {
                 guard.value = Some(CacheMoment {
-                    value: value.clone(),
+                    value: Some(value.clone()),
                     at: Instant::now(),
                     refreshing: false,
                 });
+                guard.changed.notify_waiters();
                 value
             }
             Err(_) => {
                 if let Some(entry) = guard.value.as_mut() {
                     entry.refreshing = false;
                 }
+                guard.changed.notify_waiters();
                 T::default()
             }
         }
@@ -460,6 +508,23 @@ mod tests {
         }
         assert_eq!(dir_size(&root), 5);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn two_full_lookups_share_one_slow_walk() {
+        let slot = Arc::new(tokio::sync::Mutex::new(CacheSlot::default()));
+        let first = load(
+            slot.clone(),
+            || {
+                std::thread::sleep(Duration::from_millis(50));
+                7_u64
+            },
+            None,
+        );
+        let second = load(slot.clone(), || 9_u64, None);
+        let (first, second) = tokio::join!(first, second);
+        assert_eq!(first, 7);
+        assert_eq!(second, 7);
     }
 
     #[tokio::test]
