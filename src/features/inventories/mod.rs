@@ -16,10 +16,9 @@ pub(crate) use constructed::{evaluation_calls, reset_evaluation_calls};
 pub(crate) use model::{
     EffectiveVar, InventoryData, InventoryGroup, InventoryHost, ProjectContents,
 };
-pub(crate) use routes::{
-    create_with_sources, inventory_host_page_blocking, inventory_summary_blocking, routes,
-    SourceInput,
-};
+#[cfg(feature = "test-helpers")]
+pub(crate) use routes::inventory_host_page_blocking;
+pub(crate) use routes::{create_with_sources, inventory_summary_blocking, routes, SourceInput};
 pub(crate) use service::{
     check_request_endpoint, decode_inventory_vars, effective_group_vars, effective_vars,
     encode_inventory_vars, group_hosts, host_groups, inventory_data as inventory_data_blocking,
