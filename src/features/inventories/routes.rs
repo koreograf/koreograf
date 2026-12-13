@@ -1750,7 +1750,7 @@ impl InventorySourceResponse {
 pub(super) struct InventoryListResponse(Vec<InventorySummaryResponse>);
 
 #[derive(Serialize)]
-pub(super) struct InventorySummaryResponse {
+pub(crate) struct InventorySummaryResponse {
     id: String,
     team_id: String,
     name: String,
@@ -1960,14 +1960,7 @@ pub async fn list_inventory_hosts(
     let item = visible_inventory(db, &id, &team)?;
     let data = inventory::inventory_data(&state, item.clone()).await?;
     let groups = group_names(&data);
-    let needle = query.search.trim().to_lowercase();
-    let group = query.group.trim().to_lowercase();
-    let shown: Vec<_> = data
-        .hosts
-        .iter()
-        .filter(|host| matches_host(host, &needle, &group))
-        .collect();
-    let page = page_hosts(shown, &query);
+    let page = inventory_host_page(&data, &query);
     Ok(Json(InventoryHostsResponse {
         id: item.id,
         total: page.total,
@@ -2020,6 +2013,17 @@ fn page_children(children: &[String], query: &HostQuery) -> ChildPage {
     }
 }
 
+fn inventory_host_page(data: &InventoryData, query: &HostQuery) -> HostPage {
+    let needle = query.search.trim().to_lowercase();
+    let group = query.group.trim().to_lowercase();
+    let shown: Vec<_> = data
+        .hosts
+        .iter()
+        .filter(|host| matches_host(host, &needle, &group))
+        .collect();
+    page_hosts(shown, query)
+}
+
 fn page_hosts(mut hosts: Vec<&InventoryHost>, query: &HostQuery) -> HostPage {
     sort_hosts(&mut hosts, &query.sort);
     let total = hosts.len();
@@ -2048,6 +2052,24 @@ fn page_hosts(mut hosts: Vec<&InventoryHost>, query: &HostQuery) -> HostPage {
         page_size,
         hosts,
     }
+}
+
+#[cfg(feature = "test-helpers")]
+pub(crate) fn inventory_host_page_blocking(
+    data: &InventoryData,
+    search: &str,
+    group: &str,
+    page: usize,
+    page_size: usize,
+) -> usize {
+    let query = HostQuery {
+        search: search.to_string(),
+        group: group.to_string(),
+        page: Some(page),
+        page_size: Some(page_size),
+        ..HostQuery::default()
+    };
+    inventory_host_page(data, &query).hosts.len()
 }
 
 pub async fn get_inventory_host(
@@ -2664,7 +2686,7 @@ async fn inventory_summary(
     .await
 }
 
-fn inventory_summary_blocking(
+pub(crate) fn inventory_summary_blocking(
     c: &dyn Backend,
     cache: &inventory::InventoryCache,
     item: &Inventory,
