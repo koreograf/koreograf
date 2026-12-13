@@ -649,6 +649,14 @@ pub struct Inventory {
 }
 
 #[derive(Clone, Debug)]
+pub struct InventorySync {
+    pub id: String,
+    pub name: String,
+    pub source_kind: String,
+    pub last_sync_at: String,
+}
+
+#[derive(Clone, Debug)]
 pub struct InventorySource {
     pub id: String,
     pub inventory_id: String,

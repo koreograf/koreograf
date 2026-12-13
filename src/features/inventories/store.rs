@@ -1,6 +1,6 @@
 use rusqlite::{params, Connection};
 
-use crate::db::{Inventory, InventorySource};
+use crate::db::{Inventory, InventorySource, InventorySync};
 use crate::error::{ApiError, AppResult};
 use crate::store::sql::{self, SqlRow};
 
@@ -18,6 +18,9 @@ pub(crate) const INVENTORY_BY_ID: &str =
     "SELECT id, team_id, name, body, created_at, source_kind, source_json, credential_id, admin_saved,
      last_sync_at, last_sync_status, last_sync_by, vars_json
      FROM inventories WHERE id = ?1";
+pub(crate) const COUNT_INVENTORIES: &str = "SELECT COUNT(*) FROM inventories WHERE team_id = ?1";
+pub(crate) const FAILED_INVENTORY_SYNCS: &str = "SELECT id, name, source_kind, last_sync_at
+     FROM inventories WHERE team_id = ?1 AND last_sync_status = 'failed' ORDER BY name";
 pub(crate) const SET_INVENTORY_ADMIN_SAVED: &str =
     "UPDATE inventories SET admin_saved = ?2 WHERE id = ?1";
 pub(crate) const SET_INVENTORY_BODY: &str =
@@ -111,6 +114,20 @@ pub(crate) fn list_inventories(c: &Connection, team_id: &str) -> AppResult<Vec<I
 
 pub(crate) fn inventory(c: &Connection, id: &str) -> AppResult<Option<Inventory>> {
     sql::sqlite_opt(c, INVENTORY_BY_ID, [id], |row| row_inventory(row))
+}
+
+pub(crate) fn count_inventories(c: &Connection, team_id: &str) -> AppResult<i64> {
+    sql::sqlite_opt(c, COUNT_INVENTORIES, [team_id], |row| SqlRow::get(row, 0))
+        .map(|count| count.unwrap_or(0))
+}
+
+pub(crate) fn failed_inventory_syncs(
+    c: &Connection,
+    team_id: &str,
+) -> AppResult<Vec<InventorySync>> {
+    sql::sqlite_all(c, FAILED_INVENTORY_SYNCS, [team_id], |row| {
+        row_inventory_sync(row)
+    })
 }
 
 pub(crate) fn set_inventory_admin_saved(
@@ -389,6 +406,15 @@ pub(crate) fn row_inventory<R: SqlRow>(row: &R) -> AppResult<Inventory> {
         last_sync_status: row.get(10)?,
         last_sync_by: row.get(11)?,
         vars_json: row.get(12)?,
+    })
+}
+
+pub(crate) fn row_inventory_sync<R: SqlRow>(row: &R) -> AppResult<InventorySync> {
+    Ok(InventorySync {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        source_kind: row.get(2)?,
+        last_sync_at: row.get(3)?,
     })
 }
 

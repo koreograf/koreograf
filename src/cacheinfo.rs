@@ -1,23 +1,28 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
 const MAX_WALK_DEPTH: usize = 128;
 const MAX_WALK_ENTRIES: usize = 200_000;
+const REPORT_TTL: Duration = Duration::from_secs(60);
+const FIRST_LOOKUP: Duration = Duration::from_millis(20);
 
 /// The disposable parts of the team cache. OpenTofu state and anything else
 /// under `data/cache/<team>/` stays.
 pub const CLEARABLE: [&str; 3] = ["collections", "roles", "tofu"];
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct CacheEntry {
     pub name: String,
     pub version: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct CacheReport {
     pub collections_bytes: u64,
     pub roles_bytes: u64,
@@ -26,7 +31,225 @@ pub struct CacheReport {
     pub roles: Vec<CacheEntry>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct CacheTotals {
+    pub collections_bytes: u64,
+    pub roles_bytes: u64,
+    pub tofu_bytes: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CacheSummary {
+    pub collections: usize,
+    pub roles: usize,
+    pub tofu_bytes: u64,
+}
+
+#[derive(Default)]
+pub struct CacheProbe {
+    totals: Slots<CacheTotals>,
+    summaries: Slots<CacheSummary>,
+    reports: Slots<CacheReport>,
+}
+
+type Slot<T> = Arc<tokio::sync::Mutex<CacheSlot<T>>>;
+type Slots<T> = Mutex<HashMap<String, Slot<T>>>;
+
+struct CacheSlot<T> {
+    generation: u64,
+    value: Option<CacheMoment<T>>,
+    changed: Arc<tokio::sync::Notify>,
+}
+
+impl<T> Default for CacheSlot<T> {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            value: None,
+            changed: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+}
+
+struct CacheMoment<T> {
+    value: Option<T>,
+    at: Instant,
+    refreshing: bool,
+}
+
+impl CacheProbe {
+    pub async fn totals(&self, data_dir: &Path, team_id: &str) -> CacheTotals {
+        let slot = slot(&self.totals, team_id);
+        let dir = data_dir.to_path_buf();
+        let id = team_id.to_string();
+        load(
+            slot,
+            move || team_cache_totals(&dir, &id),
+            Some(FIRST_LOOKUP),
+        )
+        .await
+    }
+
+    pub async fn summary(&self, data_dir: &Path, team_id: &str) -> CacheSummary {
+        let slot = slot(&self.summaries, team_id);
+        let dir = data_dir.to_path_buf();
+        let id = team_id.to_string();
+        load(
+            slot,
+            move || team_cache_summary(&dir, &id),
+            Some(FIRST_LOOKUP),
+        )
+        .await
+    }
+
+    pub async fn report(&self, data_dir: &Path, team_id: &str) -> CacheReport {
+        let slot = slot(&self.reports, team_id);
+        let dir = data_dir.to_path_buf();
+        let id = team_id.to_string();
+        load(slot, move || team_cache(&dir, &id), None).await
+    }
+
+    pub async fn invalidate(&self, team_id: &str) {
+        clear_slot(&self.totals, team_id).await;
+        clear_slot(&self.summaries, team_id).await;
+        clear_slot(&self.reports, team_id).await;
+    }
+}
+
+fn slot<T>(slots: &Slots<T>, team_id: &str) -> Slot<T> {
+    let Ok(mut map) = slots.lock() else {
+        return Arc::new(tokio::sync::Mutex::new(CacheSlot::default()));
+    };
+    map.entry(team_id.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(CacheSlot::default())))
+        .clone()
+}
+
+async fn clear_slot<T>(slots: &Slots<T>, team_id: &str) {
+    let slot = slot(slots, team_id);
+    let mut guard = slot.lock().await;
+    guard.generation = guard.generation.wrapping_add(1);
+    guard.value = None;
+    guard.changed.notify_waiters();
+}
+
+async fn load<T, F>(slot: Slot<T>, compute: F, wait: Option<Duration>) -> T
+where
+    T: Clone + Default + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let mut guard = slot.lock().await;
+    if let Some(entry) = guard.value.as_ref() {
+        if let Some(value) = entry.value.as_ref() {
+            if entry.at.elapsed() < REPORT_TTL {
+                return value.clone();
+            }
+            let stale = value.clone();
+            let start = !entry.refreshing;
+            let generation = guard.generation;
+            if let Some(entry) = guard.value.as_mut() {
+                entry.refreshing = true;
+            }
+            drop(guard);
+            if start {
+                drop(start_refresh(slot, generation, compute));
+            }
+            return stale;
+        }
+        let refreshing = entry.refreshing;
+        if refreshing {
+            if wait.is_some() {
+                return T::default();
+            }
+            drop(guard);
+            return wait_for_value(slot).await.unwrap_or_default();
+        }
+    }
+    guard.value = Some(CacheMoment {
+        value: None,
+        at: Instant::now(),
+        refreshing: true,
+    });
+    let generation = guard.generation;
+    drop(guard);
+    let refresh = start_refresh(slot, generation, compute);
+    match wait {
+        Some(limit) => tokio::time::timeout(limit, refresh)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default(),
+        None => refresh.await.unwrap_or_default(),
+    }
+}
+
+async fn wait_for_value<T>(slot: Slot<T>) -> Option<T>
+where
+    T: Clone,
+{
+    loop {
+        let changed = {
+            let guard = slot.lock().await;
+            let entry = guard.value.as_ref()?;
+            if let Some(value) = entry.value.as_ref() {
+                return Some(value.clone());
+            }
+            if !entry.refreshing {
+                return None;
+            }
+            guard.changed.clone()
+        };
+        let notified = changed.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        {
+            let guard = slot.lock().await;
+            let entry = guard.value.as_ref()?;
+            if let Some(value) = entry.value.as_ref() {
+                return Some(value.clone());
+            }
+            if !entry.refreshing {
+                return None;
+            }
+        }
+        notified.await;
+    }
+}
+
+fn start_refresh<T, F>(slot: Slot<T>, generation: u64, compute: F) -> tokio::task::JoinHandle<T>
+where
+    T: Clone + Default + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tokio::spawn(async move {
+        let fresh = tokio::task::spawn_blocking(compute).await;
+        let mut guard = slot.lock().await;
+        if guard.generation != generation {
+            return T::default();
+        }
+        match fresh {
+            Ok(value) => {
+                guard.value = Some(CacheMoment {
+                    value: Some(value.clone()),
+                    at: Instant::now(),
+                    refreshing: false,
+                });
+                guard.changed.notify_waiters();
+                value
+            }
+            Err(_) => {
+                if let Some(entry) = guard.value.as_mut() {
+                    entry.refreshing = false;
+                }
+                guard.changed.notify_waiters();
+                T::default()
+            }
+        }
+    })
+}
+
 pub fn team_cache(data_dir: &Path, team_id: &str) -> CacheReport {
+    note_walk(team_id);
     let root = data_dir.join("cache").join(team_id);
     let collections_root = root.join("collections");
     CacheReport {
@@ -35,6 +258,59 @@ pub fn team_cache(data_dir: &Path, team_id: &str) -> CacheReport {
         tofu_bytes: dir_size(&root.join("tofu")),
         collections: list_collections(&collections_root),
         roles: list_roles(&root.join("roles")),
+    }
+}
+
+pub fn team_cache_totals(data_dir: &Path, team_id: &str) -> CacheTotals {
+    note_walk(team_id);
+    let root = data_dir.join("cache").join(team_id);
+    CacheTotals {
+        collections_bytes: dir_size(&root.join("collections")),
+        roles_bytes: dir_size(&root.join("roles")),
+        tofu_bytes: dir_size(&root.join("tofu")),
+    }
+}
+
+pub fn team_cache_summary(data_dir: &Path, team_id: &str) -> CacheSummary {
+    note_walk(team_id);
+    let root = data_dir.join("cache").join(team_id);
+    CacheSummary {
+        collections: list_collections(&root.join("collections")).len(),
+        roles: list_roles(&root.join("roles")).len(),
+        tofu_bytes: dir_size(&root.join("tofu")),
+    }
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+static WALKS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
+
+fn note_walk(_team_id: &str) {
+    #[cfg(any(test, feature = "test-helpers"))]
+    if let Ok(mut walks) = WALKS.lock() {
+        let counts = walks.get_or_insert_with(HashMap::new);
+        *counts.entry(_team_id.to_string()).or_insert(0) += 1;
+    }
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) fn walk_count(team_id: &str) -> usize {
+    WALKS
+        .lock()
+        .ok()
+        .and_then(|walks| {
+            walks
+                .as_ref()
+                .and_then(|counts| counts.get(team_id).copied())
+        })
+        .unwrap_or(0)
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) fn reset_walks(team_id: &str) {
+    if let Ok(mut walks) = WALKS.lock() {
+        if let Some(counts) = walks.as_mut() {
+            counts.remove(team_id);
+        }
     }
 }
 
@@ -209,8 +485,10 @@ mod tests {
         reason = "test modules use fixed fixture paths"
     )]
     use std::fs;
+    use std::sync::Arc;
+    use std::time::Duration;
 
-    use super::dir_size;
+    use super::{dir_size, load, CacheSlot};
 
     #[test]
     fn a_deep_branch_does_not_hide_a_shallow_file() {
@@ -230,5 +508,44 @@ mod tests {
         }
         assert_eq!(dir_size(&root), 5);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn two_full_lookups_share_one_slow_walk() {
+        let slot = Arc::new(tokio::sync::Mutex::new(CacheSlot::default()));
+        let first = load(
+            slot.clone(),
+            || {
+                std::thread::sleep(Duration::from_millis(50));
+                7_u64
+            },
+            None,
+        );
+        let second = load(slot.clone(), || 9_u64, None);
+        let (first, second) = tokio::join!(first, second);
+        assert_eq!(first, 7);
+        assert_eq!(second, 7);
+    }
+
+    #[tokio::test]
+    async fn an_invalidated_refresh_does_not_write_back() {
+        let slot = Arc::new(tokio::sync::Mutex::new(CacheSlot::default()));
+        let value = load(
+            slot.clone(),
+            || {
+                std::thread::sleep(Duration::from_millis(50));
+                7_u64
+            },
+            Some(Duration::ZERO),
+        )
+        .await;
+        assert_eq!(value, 0);
+        {
+            let mut guard = slot.lock().await;
+            guard.generation = guard.generation.wrapping_add(1);
+            guard.value = None;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(slot.lock().await.value.is_none());
     }
 }
