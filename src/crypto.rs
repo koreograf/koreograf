@@ -10,6 +10,7 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 
 use crate::error::{ApiError, AppResult};
+use crate::hex;
 
 const PBKDF2_ITERS: u32 = 600_000;
 

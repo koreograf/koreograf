@@ -21,6 +21,7 @@ use crate::db::{self, Job, JobEvent};
 use crate::error::{ApiError, AppResult};
 use crate::features::identity as auth;
 use crate::features::identity::{AuthUser, Role};
+use crate::hex;
 use crate::runner;
 use crate::Shared;
 

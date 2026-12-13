@@ -20,6 +20,7 @@ mod entrypoint;
 mod error;
 mod features;
 mod health;
+mod hex;
 mod hooks;
 mod http;
 mod i18n;
