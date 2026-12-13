@@ -1861,15 +1861,37 @@ fn the_job_list_filters_use_their_indexes_and_cap_the_count() {
 
     fill_jobs(&mut conn, 20_000, 40_000);
     conn.execute("ANALYZE", []).expect("analyze");
+    use crate::features::jobs::store as job_store;
     let (_, total) =
-        crate::features::jobs::store::list_jobs(&conn, "team", &crate::db::JobQuery::default())
-            .expect("job page");
-    assert_eq!(total, crate::features::jobs::store::JOB_TOTAL_CAP);
+        job_store::list_jobs(&conn, "team", &crate::db::JobQuery::default()).expect("job page");
+    assert_eq!(total, job_store::JOB_TOTAL_CAP + 1);
+    assert_eq!(
+        job_store::job_total(total),
+        (job_store::JOB_TOTAL_CAP, true)
+    );
+    assert_eq!(job_store::job_total(9_999), (9_999, false));
+    assert_eq!(
+        job_store::job_total(job_store::JOB_TOTAL_CAP),
+        (job_store::JOB_TOTAL_CAP, false)
+    );
     let (items, total) =
-        crate::features::jobs::store::list_jobs(&conn, "team", &query("q", "Deploy web 4"))
-            .expect("search page");
+        job_store::list_jobs(&conn, "team", &query("q", "Deploy web 4")).expect("search page");
     assert_eq!(items.len(), 25);
     assert!(total > 25);
+    let deep = crate::db::JobQuery {
+        limit: 25,
+        offset: job_store::JOB_TOTAL_CAP,
+        ..Default::default()
+    };
+    let (items, _) = job_store::list_jobs(&conn, "team", &deep).expect("deep page");
+    assert!(items.is_empty());
+    let last = crate::db::JobQuery {
+        limit: 25,
+        offset: job_store::JOB_TOTAL_CAP - 10,
+        ..Default::default()
+    };
+    let (items, _) = job_store::list_jobs(&conn, "team", &last).expect("last page");
+    assert_eq!(items.len(), 10);
     let plan = query_plan(&conn, &search.sql, &search.sqlite_params());
     assert!(plan.contains("idx_jobs_team_search"), "{plan}");
 

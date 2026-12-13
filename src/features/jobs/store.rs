@@ -538,8 +538,12 @@ fn job_filter_sql(dialect: Dialect, team_id: &str, query: &JobQuery) -> (String,
     filter.into_parts()
 }
 
-pub(crate) fn capped_total(count: i64) -> i64 {
-    count.min(JOB_TOTAL_CAP)
+pub(crate) fn bounded_total(count: i64) -> i64 {
+    count.min(JOB_TOTAL_CAP + 1)
+}
+
+pub(crate) fn job_total(bounded: i64) -> (i64, bool) {
+    (bounded.min(JOB_TOTAL_CAP), bounded > JOB_TOTAL_CAP)
 }
 
 pub(crate) fn job_by_id_sql() -> String {
@@ -555,7 +559,8 @@ pub(crate) fn recent_jobs_sql() -> String {
 
 pub(crate) fn list_jobs_sql(dialect: Dialect, team_id: &str, query: &JobQuery) -> JobSql {
     let limit = query.limit.clamp(1, 100);
-    let offset = query.offset.max(0).min(JOB_TOTAL_CAP - limit);
+    let offset = query.offset.max(0);
+    let limit = limit.min(JOB_TOTAL_CAP.saturating_sub(offset));
     let (where_sql, mut params) = job_filter_sql(dialect, team_id, query);
     params.push(JobParam::Int(limit));
     params.push(JobParam::Int(offset));
@@ -614,12 +619,17 @@ pub(crate) fn jobs_by_ids_sql(ids: &[String]) -> JobSql {
 
 pub(crate) fn search_page(ids: &[String], query: &JobQuery) -> (Vec<String>, i64) {
     let limit = query.limit.clamp(1, 100);
-    let offset = query.offset.max(0).min(JOB_TOTAL_CAP - limit);
-    let total = i64::try_from(ids.len()).map_or(JOB_TOTAL_CAP, capped_total);
+    let offset = query.offset.max(0);
+    let total = i64::try_from(ids.len()).map_or(JOB_TOTAL_CAP + 1, bounded_total);
+    if offset >= JOB_TOTAL_CAP {
+        return (Vec::new(), total);
+    }
+    let take = limit.min(JOB_TOTAL_CAP - offset);
+    let start = usize::try_from(offset).unwrap_or(usize::MAX);
     let page = ids
         .iter()
-        .skip(offset as usize)
-        .take(limit as usize)
+        .skip(start)
+        .take(usize::try_from(take).unwrap_or(0))
         .cloned()
         .collect();
     (page, total)
@@ -686,7 +696,7 @@ pub(crate) fn list_jobs(
     let total: i64 = c.query_row(&count.sql, count.sqlite_params().as_slice(), |row| {
         row.get(0)
     })?;
-    Ok((items, capped_total(total)))
+    Ok((items, bounded_total(total)))
 }
 
 fn search_jobs(c: &Connection, team_id: &str, query: &JobQuery) -> AppResult<(Vec<Job>, i64)> {

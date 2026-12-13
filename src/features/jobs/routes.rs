@@ -265,14 +265,15 @@ pub async fn list_jobs(
     };
     let db = state.store();
     let redact = team_role(db, &user, &team, Role::Viewer)? == Role::Viewer;
-    let (jobs, total) = db.list_jobs(&team, &filter)?;
+    let (jobs, bounded) = db.list_jobs(&team, &filter)?;
+    let (total, total_capped) = super::store::job_total(bounded);
     Ok(Json(JobListResponse {
         items: jobs
             .iter()
             .map(|job| JobResponse::new(job, None).redacting_extra_vars(redact))
             .collect(),
         total,
-        total_capped: total >= super::store::JOB_TOTAL_CAP,
+        total_capped,
     }))
 }
 

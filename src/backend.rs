@@ -4561,7 +4561,7 @@ impl Backend for PostgresBackend {
                 .query_one(&store::sql::postgres(&count.sql), &count_params)
                 .await?
                 .get(0);
-            Ok((items, jobs::store::capped_total(total)))
+            Ok((items, jobs::store::bounded_total(total)))
         })
     }
 
