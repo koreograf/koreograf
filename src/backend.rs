@@ -1950,6 +1950,37 @@ fn pool_error(err: deadpool_postgres::PoolError) -> ApiError {
     }
 }
 
+async fn postgres_search_jobs(
+    client: &PgClient,
+    team_id: &str,
+    query: &JobQuery,
+) -> AppResult<(Vec<Job>, i64)> {
+    let dialect = store::sql::Dialect::Postgres;
+    let ids_sql = jobs::store::search_job_ids_sql(dialect, team_id, query);
+    let ids_params = ids_sql.postgres_params();
+    let rows = client
+        .query(&store::sql::postgres(&ids_sql.sql), &ids_params)
+        .await?;
+    let ids = rows
+        .iter()
+        .map(|row| row.try_get::<_, String>(0))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (page_ids, total) = jobs::store::search_page(&ids, query);
+    if page_ids.is_empty() {
+        return Ok((Vec::new(), total));
+    }
+    let page = jobs::store::jobs_by_ids_sql(&page_ids);
+    let page_params = page.postgres_params();
+    let rows = client
+        .query(&store::sql::postgres(&page.sql), &page_params)
+        .await?;
+    let items = rows
+        .iter()
+        .map(jobs::store::row_job)
+        .collect::<AppResult<Vec<_>>>()?;
+    Ok((items, total))
+}
+
 fn postgres_config(config: &PostgresConfig) -> tokio_postgres::Config {
     let mut pg = tokio_postgres::Config::new();
     pg.host(&config.host)
@@ -4510,51 +4541,27 @@ impl Backend for PostgresBackend {
     }
 
     fn list_jobs(&self, team_id: &str, query: &JobQuery) -> AppResult<(Vec<Job>, i64)> {
-        let limit = query.limit.clamp(1, 100);
-        let offset = query.offset.max(0);
         self.with_client(|client| async move {
+            if !query.q.is_empty() {
+                return postgres_search_jobs(&client, team_id, query).await;
+            }
+            let dialect = store::sql::Dialect::Postgres;
+            let page = jobs::store::list_jobs_sql(dialect, team_id, query);
+            let page_params = page.postgres_params();
             let rows = client
-                .query(
-                    &store::sql::postgres(&jobs::store::list_jobs_sql(
-                        store::sql::Dialect::Postgres,
-                    )),
-                    &[
-                        &team_id,
-                        &query.q,
-                        &query.status,
-                        &query.tool,
-                        &query.trigger,
-                        &query.template_id,
-                        &query.since,
-                        &query.until,
-                        &limit,
-                        &offset,
-                    ],
-                )
+                .query(&store::sql::postgres(&page.sql), &page_params)
                 .await?;
             let items = rows
                 .iter()
                 .map(jobs::store::row_job)
                 .collect::<AppResult<Vec<_>>>()?;
-            let total = client
-                .query_one(
-                    &store::sql::postgres(&jobs::store::count_jobs_sql(
-                        store::sql::Dialect::Postgres,
-                    )),
-                    &[
-                        &team_id,
-                        &query.q,
-                        &query.status,
-                        &query.tool,
-                        &query.trigger,
-                        &query.template_id,
-                        &query.since,
-                        &query.until,
-                    ],
-                )
+            let count = jobs::store::count_jobs_sql(dialect, team_id, query);
+            let count_params = count.postgres_params();
+            let total: i64 = client
+                .query_one(&store::sql::postgres(&count.sql), &count_params)
                 .await?
                 .get(0);
-            Ok((items, total))
+            Ok((items, jobs::store::capped_total(total)))
         })
     }
 

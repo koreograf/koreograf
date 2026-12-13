@@ -1773,6 +1773,110 @@ fn the_dashboard_and_glance_queries_use_their_indexes() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+fn fill_jobs(conn: &mut rusqlite::Connection, from: i64, to: i64) {
+    let tx = conn.transaction().expect("transaction");
+    {
+        let mut statement = tx
+            .prepare(
+                "INSERT INTO jobs (id, team_id, template_id, name, tool, status, extra_vars,
+                    launched_by, trigger, started_at, finished_at, created_at)
+                 VALUES (?1, 'team', ?2, ?3, ?4, ?5, '{}', 'admin', ?6, ?7, ?7, ?8)",
+            )
+            .expect("insert job");
+        for index in from..to {
+            let status =
+                ["successful", "failed", "running", "pending", "canceled"][index as usize % 5];
+            let stamp = crate::db::plus_secs(-index);
+            let finished = (status != "running" && status != "pending").then(|| stamp.clone());
+            statement
+                .execute(rusqlite::params![
+                    format!("job-{index:06}"),
+                    format!("tpl-{}", index % 50),
+                    format!("Deploy web {}", index % 500),
+                    ["ansible", "shell", "tofu", "terraform"][index as usize % 4],
+                    status,
+                    ["manual", "schedule", "webhook"][index as usize % 3],
+                    finished,
+                    stamp
+                ])
+                .expect("job");
+        }
+    }
+    tx.commit().expect("commit");
+}
+
+fn job_sql(query: &crate::db::JobQuery) -> crate::features::jobs::store::JobSql {
+    crate::features::jobs::store::list_jobs_sql(crate::store::sql::Dialect::Sqlite, "team", query)
+}
+
+#[test]
+fn the_job_list_filters_use_their_indexes_and_cap_the_count() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("koreograf-job-list-plan-{nanos}"));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let mut conn = crate::db::open(&dir.join("koreograf.db")).expect("database");
+    fill_jobs(&mut conn, 0, 20_000);
+    conn.execute("ANALYZE", []).expect("analyze");
+
+    let query = |field: &str, value: &str| {
+        let mut query = crate::db::JobQuery::default();
+        match field {
+            "q" => query.q = value.into(),
+            "status" => query.status = value.into(),
+            "tool" => query.tool = value.into(),
+            "trigger" => query.trigger = value.into(),
+            _ => query.template_id = value.into(),
+        }
+        query
+    };
+    for (field, value, index) in [
+        ("q", "web 4", "idx_jobs_team_search"),
+        ("q", "zzz", "idx_jobs_team_search"),
+        ("status", "failed", "idx_jobs_team_status"),
+        ("tool", "shell", "idx_jobs_team_tool"),
+        ("trigger", "schedule", "idx_jobs_team_trigger"),
+        ("template_id", "tpl-7", "idx_jobs_team_template"),
+    ] {
+        let spec = job_sql(&query(field, value));
+        let plan = query_plan(&conn, &spec.sql, &spec.sqlite_params());
+        assert!(plan.contains(index), "{field}: {plan}");
+        assert!(!plan.contains("SCAN jobs"), "{field}: {plan}");
+    }
+
+    let search = crate::features::jobs::store::search_job_ids_sql(
+        crate::store::sql::Dialect::Sqlite,
+        "team",
+        &query("q", "zzz"),
+    );
+    let plan = query_plan(&conn, &search.sql, &search.sqlite_params());
+    assert!(plan.contains("idx_jobs_team_search"), "{plan}");
+    assert!(!plan.contains("SCAN jobs"), "{plan}");
+    let (items, total) = crate::features::jobs::store::list_jobs(&conn, "team", &query("q", "zzz"))
+        .expect("empty search");
+    assert!(items.is_empty());
+    assert_eq!(total, 0);
+
+    fill_jobs(&mut conn, 20_000, 40_000);
+    conn.execute("ANALYZE", []).expect("analyze");
+    let (_, total) =
+        crate::features::jobs::store::list_jobs(&conn, "team", &crate::db::JobQuery::default())
+            .expect("job page");
+    assert_eq!(total, crate::features::jobs::store::JOB_TOTAL_CAP);
+    let (items, total) =
+        crate::features::jobs::store::list_jobs(&conn, "team", &query("q", "Deploy web 4"))
+            .expect("search page");
+    assert_eq!(items.len(), 25);
+    assert!(total > 25);
+    let plan = query_plan(&conn, &search.sql, &search.sqlite_params());
+    assert!(plan.contains("idx_jobs_team_search"), "{plan}");
+
+    drop(conn);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn the_workflow_idle_limit_follows_the_job_timeout() {
     let interval = Duration::from_millis(400);

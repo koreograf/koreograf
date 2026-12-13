@@ -233,6 +233,7 @@ impl JobResponse {
 pub(super) struct JobListResponse {
     items: Vec<JobResponse>,
     total: i64,
+    total_capped: bool,
 }
 
 #[derive(Serialize)]
@@ -271,6 +272,7 @@ pub async fn list_jobs(
             .map(|job| JobResponse::new(job, None).redacting_extra_vars(redact))
             .collect(),
         total,
+        total_capped: total >= super::store::JOB_TOTAL_CAP,
     }))
 }
 

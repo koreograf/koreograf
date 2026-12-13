@@ -1,5 +1,3 @@
-use std::sync::LazyLock;
-
 use rusqlite::{params, Connection};
 
 use crate::db::{self, Job, JobEvent, JobQuery};
@@ -392,31 +390,156 @@ pub(crate) struct GlanceHosts {
 
 pub(crate) const PENDING: &str = "pending";
 
-const JOB_FILTER: &str = "team_id = ?1
-  AND (?2 = ''
-    OR {CONTAINS}(lower(name), lower(?2)) > 0
-    OR {CONTAINS}(lower(tool), lower(?2)) > 0
-    OR {CONTAINS}(lower(status), lower(?2)) > 0
-    OR {CONTAINS}(lower(trigger), lower(?2)) > 0)
-  AND (?3 = '' OR status = ?3)
-  AND (?4 = '' OR tool = ?4)
-  AND (?5 = '' OR trigger = ?5)
-  AND (?6 = '' OR template_id = ?6)
-  AND (
-    (?7 = '' AND ?8 = '')
-    OR ((created_at >= ?7 OR ?7 = '') AND (created_at <= ?8 OR ?8 = ''))
-    OR (started_at IS NOT NULL AND (started_at >= ?7 OR ?7 = '') AND (started_at <= ?8 OR ?8 = ''))
-    OR (finished_at IS NOT NULL AND (finished_at >= ?7 OR ?7 = '') AND (finished_at <= ?8 OR ?8 = ''))
-  )";
+pub(crate) const JOB_TOTAL_CAP: i64 = 10_000;
 
-fn job_filter(dialect: Dialect) -> &'static str {
-    static SQLITE: LazyLock<String> = LazyLock::new(|| JOB_FILTER.replace("{CONTAINS}", "instr"));
-    static POSTGRES: LazyLock<String> =
-        LazyLock::new(|| JOB_FILTER.replace("{CONTAINS}", "strpos"));
-    match dialect {
-        Dialect::Sqlite => &SQLITE,
-        Dialect::Postgres => &POSTGRES,
+const SEARCH_SEPARATOR: char = '\u{1}';
+
+pub(crate) enum JobParam {
+    Text(String),
+    Int(i64),
+}
+
+pub(crate) struct JobSql {
+    pub(crate) sql: String,
+    pub(crate) params: Vec<JobParam>,
+}
+
+impl JobSql {
+    pub(crate) fn sqlite_params(&self) -> Vec<&dyn rusqlite::ToSql> {
+        self.params
+            .iter()
+            .map(|param| match param {
+                JobParam::Text(value) => value as &dyn rusqlite::ToSql,
+                JobParam::Int(value) => value as &dyn rusqlite::ToSql,
+            })
+            .collect()
     }
+
+    pub(crate) fn postgres_params(&self) -> Vec<&(dyn tokio_postgres::types::ToSql + Sync)> {
+        self.params
+            .iter()
+            .map(|param| match param {
+                JobParam::Text(value) => value as &(dyn tokio_postgres::types::ToSql + Sync),
+                JobParam::Int(value) => value as &(dyn tokio_postgres::types::ToSql + Sync),
+            })
+            .collect()
+    }
+}
+
+struct JobFilter {
+    clauses: Vec<String>,
+    params: Vec<JobParam>,
+}
+
+impl JobFilter {
+    fn new() -> Self {
+        Self {
+            clauses: Vec::new(),
+            params: Vec::new(),
+        }
+    }
+
+    fn text(&mut self, value: &str) -> String {
+        self.params.push(JobParam::Text(value.to_string()));
+        format!("?{}", self.params.len())
+    }
+
+    fn clause(&mut self, clause: String) {
+        self.clauses.push(clause);
+    }
+
+    fn into_parts(self) -> (String, Vec<JobParam>) {
+        (
+            format!("WHERE {}", self.clauses.join("\n  AND ")),
+            self.params,
+        )
+    }
+}
+
+fn search_expr(dialect: Dialect) -> String {
+    let separator = match dialect {
+        Dialect::Sqlite => "char(1)",
+        Dialect::Postgres => "chr(1)",
+    };
+    let fields = ["name", "tool", "status", "trigger"];
+    fields
+        .iter()
+        .map(|field| format!("lower({field})"))
+        .collect::<Vec<_>>()
+        .join(&format!("||{separator}||"))
+}
+
+fn contains_clause(dialect: Dialect, filter: &mut JobFilter, q: &str) -> String {
+    let function = match dialect {
+        Dialect::Sqlite => "instr",
+        Dialect::Postgres => "strpos",
+    };
+    let value = filter.text(q);
+    if !q.contains(SEARCH_SEPARATOR) {
+        return format!("{function}({}, lower({value})) > 0", search_expr(dialect));
+    }
+    let fields = ["name", "tool", "status", "trigger"];
+    let terms = fields
+        .iter()
+        .map(|field| format!("{function}(lower({field}), lower({value})) > 0"))
+        .collect::<Vec<_>>();
+    format!("({})", terms.join(" OR "))
+}
+
+fn date_branch(column: &str, since: Option<&str>, until: Option<&str>) -> String {
+    let mut parts = Vec::new();
+    if column != "created_at" {
+        parts.push(format!("{column} IS NOT NULL"));
+    }
+    if let Some(value) = since {
+        parts.push(format!("{column} >= {value}"));
+    }
+    if let Some(value) = until {
+        parts.push(format!("{column} <= {value}"));
+    }
+    format!("({})", parts.join(" AND "))
+}
+
+fn date_clause(filter: &mut JobFilter, since: &str, until: &str) -> String {
+    let since = (!since.is_empty()).then(|| filter.text(since));
+    let until = (!until.is_empty()).then(|| filter.text(until));
+    let branches = ["created_at", "started_at", "finished_at"]
+        .iter()
+        .map(|column| date_branch(column, since.as_deref(), until.as_deref()))
+        .collect::<Vec<_>>();
+    format!("({})", branches.join(" OR "))
+}
+
+fn job_filter_sql(dialect: Dialect, team_id: &str, query: &JobQuery) -> (String, Vec<JobParam>) {
+    let mut filter = JobFilter::new();
+    let team = filter.text(team_id);
+    filter.clause(format!("team_id = {team}"));
+    if !query.q.is_empty() {
+        let clause = contains_clause(dialect, &mut filter, &query.q);
+        filter.clause(clause);
+    }
+    let equals = [
+        ("status", query.status.as_str()),
+        ("tool", query.tool.as_str()),
+        ("trigger", query.trigger.as_str()),
+        ("template_id", query.template_id.as_str()),
+    ];
+    for (column, value) in equals {
+        if value.is_empty() {
+            continue;
+        }
+        let param = filter.text(value);
+        filter.clause(format!("{column} = {param}"));
+    }
+    if !query.since.is_empty() || !query.until.is_empty() {
+        let clause = date_clause(&mut filter, &query.since, &query.until);
+        filter.clause(clause);
+    }
+    filter.into_parts()
+}
+
+pub(crate) fn capped_total(count: i64) -> i64 {
+    count.min(JOB_TOTAL_CAP)
 }
 
 pub(crate) fn job_by_id_sql() -> String {
@@ -430,16 +553,76 @@ pub(crate) fn recent_jobs_sql() -> String {
     )
 }
 
-pub(crate) fn list_jobs_sql(dialect: Dialect) -> String {
-    format!(
-        "SELECT {JOB_COLUMNS} FROM jobs WHERE {}
-         ORDER BY created_at DESC, id DESC LIMIT ?9 OFFSET ?10",
-        job_filter(dialect)
-    )
+pub(crate) fn list_jobs_sql(dialect: Dialect, team_id: &str, query: &JobQuery) -> JobSql {
+    let limit = query.limit.clamp(1, 100);
+    let offset = query.offset.max(0).min(JOB_TOTAL_CAP - limit);
+    let (where_sql, mut params) = job_filter_sql(dialect, team_id, query);
+    params.push(JobParam::Int(limit));
+    params.push(JobParam::Int(offset));
+    let limit_param = params.len() - 1;
+    let offset_param = params.len();
+    JobSql {
+        sql: format!(
+            "SELECT {JOB_COLUMNS} FROM jobs {where_sql}
+             ORDER BY created_at DESC, id DESC LIMIT ?{limit_param} OFFSET ?{offset_param}"
+        ),
+        params,
+    }
 }
 
-pub(crate) fn count_jobs_sql(dialect: Dialect) -> String {
-    format!("SELECT COUNT(*) FROM jobs WHERE {}", job_filter(dialect))
+pub(crate) fn count_jobs_sql(dialect: Dialect, team_id: &str, query: &JobQuery) -> JobSql {
+    let (where_sql, mut params) = job_filter_sql(dialect, team_id, query);
+    params.push(JobParam::Int(JOB_TOTAL_CAP + 1));
+    let cap_param = params.len();
+    JobSql {
+        sql: format!(
+            "SELECT COUNT(*) FROM (SELECT 1 FROM jobs {where_sql}
+             ORDER BY created_at DESC, id DESC LIMIT ?{cap_param}) AS capped"
+        ),
+        params,
+    }
+}
+
+pub(crate) fn search_job_ids_sql(dialect: Dialect, team_id: &str, query: &JobQuery) -> JobSql {
+    let (where_sql, mut params) = job_filter_sql(dialect, team_id, query);
+    params.push(JobParam::Int(JOB_TOTAL_CAP + 1));
+    let cap_param = params.len();
+    JobSql {
+        sql: format!(
+            "SELECT id FROM jobs {where_sql}
+             ORDER BY created_at DESC, id DESC LIMIT ?{cap_param}"
+        ),
+        params,
+    }
+}
+
+pub(crate) fn jobs_by_ids_sql(ids: &[String]) -> JobSql {
+    let mut filter = JobFilter::new();
+    let placeholders = ids
+        .iter()
+        .map(|id| filter.text(id))
+        .collect::<Vec<_>>()
+        .join(", ");
+    JobSql {
+        sql: format!(
+            "SELECT {JOB_COLUMNS} FROM jobs WHERE id IN ({placeholders})
+             ORDER BY created_at DESC, id DESC"
+        ),
+        params: filter.params,
+    }
+}
+
+pub(crate) fn search_page(ids: &[String], query: &JobQuery) -> (Vec<String>, i64) {
+    let limit = query.limit.clamp(1, 100);
+    let offset = query.offset.max(0).min(JOB_TOTAL_CAP - limit);
+    let total = i64::try_from(ids.len()).map_or(JOB_TOTAL_CAP, capped_total);
+    let page = ids
+        .iter()
+        .skip(offset as usize)
+        .take(limit as usize)
+        .cloned()
+        .collect();
+    (page, total)
 }
 
 pub(crate) fn events_bytes_sql(dialect: Dialect) -> &'static str {
@@ -489,38 +672,39 @@ pub(crate) fn list_jobs(
     team_id: &str,
     query: &JobQuery,
 ) -> AppResult<(Vec<Job>, i64)> {
-    let limit = query.limit.clamp(1, 100);
-    let offset = query.offset.max(0);
+    if !query.q.is_empty() {
+        return search_jobs(c, team_id, query);
+    }
+    let page = list_jobs_sql(Dialect::Sqlite, team_id, query);
     let items = sql::sqlite_all(
         c,
-        &list_jobs_sql(Dialect::Sqlite),
-        params![
-            team_id,
-            &query.q,
-            &query.status,
-            &query.tool,
-            &query.trigger,
-            &query.template_id,
-            &query.since,
-            &query.until,
-            limit,
-            offset
-        ],
+        &page.sql,
+        page.sqlite_params().as_slice(),
         sqlite_row_job,
     )?;
-    let total = c.query_row(
-        &count_jobs_sql(Dialect::Sqlite),
-        params![
-            team_id,
-            &query.q,
-            &query.status,
-            &query.tool,
-            &query.trigger,
-            &query.template_id,
-            &query.since,
-            &query.until
-        ],
-        |row| row.get(0),
+    let count = count_jobs_sql(Dialect::Sqlite, team_id, query);
+    let total: i64 = c.query_row(&count.sql, count.sqlite_params().as_slice(), |row| {
+        row.get(0)
+    })?;
+    Ok((items, capped_total(total)))
+}
+
+fn search_jobs(c: &Connection, team_id: &str, query: &JobQuery) -> AppResult<(Vec<Job>, i64)> {
+    let ids_sql = search_job_ids_sql(Dialect::Sqlite, team_id, query);
+    let ids: Vec<String> =
+        sql::sqlite_all(c, &ids_sql.sql, ids_sql.sqlite_params().as_slice(), |row| {
+            SqlRow::get(row, 0)
+        })?;
+    let (page_ids, total) = search_page(&ids, query);
+    if page_ids.is_empty() {
+        return Ok((Vec::new(), total));
+    }
+    let page = jobs_by_ids_sql(&page_ids);
+    let items = sql::sqlite_all(
+        c,
+        &page.sql,
+        page.sqlite_params().as_slice(),
+        sqlite_row_job,
     )?;
     Ok((items, total))
 }
