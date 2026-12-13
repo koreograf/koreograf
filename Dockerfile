@@ -12,6 +12,7 @@ RUN apk add --no-cache build-base cmake perl pkgconf
 SHELL ["/bin/ash", "-o", "pipefail", "-c"]
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
+COPY benches ./benches
 ARG TARGETARCH
 ARG LTO=thin
 ARG CODEGEN_UNITS=1
