@@ -609,7 +609,18 @@ pub async fn assert_same_runner(app: &axum::Router, cookie: &str, team: &str, ov
     let (status, runner, _) = call(app, "GET", "/api/runner", Some(cookie), Some(team), None).await;
     assert_eq!(status, StatusCode::OK, "{runner}");
     assert_eq!(runner["runner_mode"], overview["runner_mode"]);
-    assert_eq!(runner["runtime"], overview["runtime"]);
+    let mut runtime = Value::Null;
+    for _ in 0..50 {
+        let (status, current, _) =
+            call(app, "GET", "/api/overview", Some(cookie), Some(team), None).await;
+        assert_eq!(status, StatusCode::OK, "{current}");
+        runtime = current["runtime"].clone();
+        if runtime == runner["runtime"] {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(runner["runtime"], runtime);
     assert!(runner["local_tools"].is_object(), "{runner}");
     assert!(runner["container_image"].is_boolean(), "{runner}");
     assert_eq!(runner.as_object().map(|item| item.len()), Some(8));

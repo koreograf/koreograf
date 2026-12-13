@@ -1,23 +1,28 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
 const MAX_WALK_DEPTH: usize = 128;
 const MAX_WALK_ENTRIES: usize = 200_000;
+const REPORT_TTL: Duration = Duration::from_secs(60);
+const FIRST_LOOKUP: Duration = Duration::from_millis(20);
 
 /// The disposable parts of the team cache. OpenTofu state and anything else
 /// under `data/cache/<team>/` stays.
 pub const CLEARABLE: [&str; 3] = ["collections", "roles", "tofu"];
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct CacheEntry {
     pub name: String,
     pub version: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 pub struct CacheReport {
     pub collections_bytes: u64,
     pub roles_bytes: u64,
@@ -26,7 +31,143 @@ pub struct CacheReport {
     pub roles: Vec<CacheEntry>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct CacheTotals {
+    pub collections_bytes: u64,
+    pub roles_bytes: u64,
+    pub tofu_bytes: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CacheSummary {
+    pub collections: usize,
+    pub roles: usize,
+    pub tofu_bytes: u64,
+}
+
+#[derive(Default)]
+pub struct CacheProbe {
+    totals: Slots<CacheTotals>,
+    summaries: Slots<CacheSummary>,
+    reports: Slots<CacheReport>,
+}
+
+type Slot<T> = Arc<tokio::sync::Mutex<Option<CacheMoment<T>>>>;
+type Slots<T> = Mutex<HashMap<String, Slot<T>>>;
+
+struct CacheMoment<T> {
+    value: T,
+    at: Instant,
+    refreshing: bool,
+}
+
+impl CacheProbe {
+    pub async fn totals(&self, data_dir: &Path, team_id: &str) -> CacheTotals {
+        let slot = slot(&self.totals, team_id);
+        let dir = data_dir.to_path_buf();
+        let id = team_id.to_string();
+        load(slot, move || team_cache_totals(&dir, &id)).await
+    }
+
+    pub async fn summary(&self, data_dir: &Path, team_id: &str) -> CacheSummary {
+        let slot = slot(&self.summaries, team_id);
+        let dir = data_dir.to_path_buf();
+        let id = team_id.to_string();
+        load(slot, move || team_cache_summary(&dir, &id)).await
+    }
+
+    pub async fn report(&self, data_dir: &Path, team_id: &str) -> CacheReport {
+        let slot = slot(&self.reports, team_id);
+        let dir = data_dir.to_path_buf();
+        let id = team_id.to_string();
+        load(slot, move || team_cache(&dir, &id)).await
+    }
+
+    pub async fn invalidate(&self, team_id: &str) {
+        clear_slot(&self.totals, team_id).await;
+        clear_slot(&self.summaries, team_id).await;
+        clear_slot(&self.reports, team_id).await;
+    }
+}
+
+fn slot<T>(slots: &Slots<T>, team_id: &str) -> Slot<T> {
+    let Ok(mut map) = slots.lock() else {
+        return Arc::new(tokio::sync::Mutex::new(None));
+    };
+    map.entry(team_id.to_string())
+        .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(None)))
+        .clone()
+}
+
+async fn clear_slot<T>(slots: &Slots<T>, team_id: &str) {
+    let slot = slot(slots, team_id);
+    *slot.lock().await = None;
+}
+
+async fn load<T, F>(slot: Slot<T>, compute: F) -> T
+where
+    T: Clone + Default + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let mut guard = slot.lock().await;
+    let Some(entry) = guard.as_ref() else {
+        *guard = Some(CacheMoment {
+            value: T::default(),
+            at: Instant::now(),
+            refreshing: true,
+        });
+        drop(guard);
+        let refresh = start_refresh(slot, compute);
+        return tokio::time::timeout(FIRST_LOOKUP, refresh)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+    };
+    if entry.at.elapsed() < REPORT_TTL {
+        return entry.value.clone();
+    }
+    let stale = entry.value.clone();
+    let start = !entry.refreshing;
+    if let Some(entry) = guard.as_mut() {
+        entry.refreshing = true;
+    }
+    drop(guard);
+    if start {
+        drop(start_refresh(slot, compute));
+    }
+    stale
+}
+
+fn start_refresh<T, F>(slot: Slot<T>, compute: F) -> tokio::task::JoinHandle<T>
+where
+    T: Clone + Default + Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tokio::spawn(async move {
+        let fresh = tokio::task::spawn_blocking(compute).await;
+        let mut guard = slot.lock().await;
+        match fresh {
+            Ok(value) => {
+                *guard = Some(CacheMoment {
+                    value: value.clone(),
+                    at: Instant::now(),
+                    refreshing: false,
+                });
+                value
+            }
+            Err(_) => {
+                if let Some(entry) = guard.as_mut() {
+                    entry.refreshing = false;
+                }
+                T::default()
+            }
+        }
+    })
+}
+
 pub fn team_cache(data_dir: &Path, team_id: &str) -> CacheReport {
+    note_walk(team_id);
     let root = data_dir.join("cache").join(team_id);
     let collections_root = root.join("collections");
     CacheReport {
@@ -35,6 +176,59 @@ pub fn team_cache(data_dir: &Path, team_id: &str) -> CacheReport {
         tofu_bytes: dir_size(&root.join("tofu")),
         collections: list_collections(&collections_root),
         roles: list_roles(&root.join("roles")),
+    }
+}
+
+pub fn team_cache_totals(data_dir: &Path, team_id: &str) -> CacheTotals {
+    note_walk(team_id);
+    let root = data_dir.join("cache").join(team_id);
+    CacheTotals {
+        collections_bytes: dir_size(&root.join("collections")),
+        roles_bytes: dir_size(&root.join("roles")),
+        tofu_bytes: dir_size(&root.join("tofu")),
+    }
+}
+
+pub fn team_cache_summary(data_dir: &Path, team_id: &str) -> CacheSummary {
+    note_walk(team_id);
+    let root = data_dir.join("cache").join(team_id);
+    CacheSummary {
+        collections: list_collections(&root.join("collections")).len(),
+        roles: list_roles(&root.join("roles")).len(),
+        tofu_bytes: dir_size(&root.join("tofu")),
+    }
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+static WALKS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
+
+fn note_walk(_team_id: &str) {
+    #[cfg(any(test, feature = "test-helpers"))]
+    if let Ok(mut walks) = WALKS.lock() {
+        let counts = walks.get_or_insert_with(HashMap::new);
+        *counts.entry(_team_id.to_string()).or_insert(0) += 1;
+    }
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) fn walk_count(team_id: &str) -> usize {
+    WALKS
+        .lock()
+        .ok()
+        .and_then(|walks| {
+            walks
+                .as_ref()
+                .and_then(|counts| counts.get(team_id).copied())
+        })
+        .unwrap_or(0)
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) fn reset_walks(team_id: &str) {
+    if let Ok(mut walks) = WALKS.lock() {
+        if let Some(counts) = walks.as_mut() {
+            counts.remove(team_id);
+        }
     }
 }
 

@@ -13,9 +13,9 @@ use tokio_postgres::{Client, Row};
 use crate::config::{DatabaseConfig, PostgresConfig, SslMode};
 use crate::db::{
     self, ApiToken, ApiTokenTimes, Credential, CredentialUsage, Delivery, Environment, Hook,
-    Inventory, InventorySource, Job, JobEvent, JobQuery, Member, NewDelivery, Organization,
-    Project, Schedule, ServiceAccount, Session, Team, Template, TemplateGroup, TemplateGroupDraft,
-    User, UserMembership, Workflow, WorkflowJob, WorkflowNodeRow,
+    Inventory, InventorySource, InventorySync, Job, JobEvent, JobQuery, Member, NewDelivery,
+    Organization, Project, Schedule, ServiceAccount, Session, Team, Template, TemplateGroup,
+    TemplateGroupDraft, User, UserMembership, Workflow, WorkflowJob, WorkflowNodeRow,
 };
 use crate::error::{ApiError, AppResult};
 use crate::features::activity::{self as activity, Activity, ActivityQuery};
@@ -295,6 +295,8 @@ pub(crate) trait Backend: Send + Sync {
         -> AppResult<()>;
     fn set_project_sync_failed(&self, id: &str, by: &str) -> AppResult<()>;
     fn list_inventories(&self, team_id: &str) -> AppResult<Vec<Inventory>>;
+    fn count_inventories(&self, team_id: &str) -> AppResult<i64>;
+    fn failed_inventory_syncs(&self, team_id: &str) -> AppResult<Vec<InventorySync>>;
     fn inventory(&self, id: &str) -> AppResult<Option<Inventory>>;
     fn insert_inventory(
         &self,
@@ -1278,6 +1280,14 @@ impl Backend for SqliteBackend {
 
     fn list_inventories(&self, team_id: &str) -> AppResult<Vec<Inventory>> {
         self.with_read(|conn| inventories::store::list_inventories(conn, team_id))
+    }
+
+    fn count_inventories(&self, team_id: &str) -> AppResult<i64> {
+        self.with_read(|conn| inventories::store::count_inventories(conn, team_id))
+    }
+
+    fn failed_inventory_syncs(&self, team_id: &str) -> AppResult<Vec<InventorySync>> {
+        self.with_read(|conn| inventories::store::failed_inventory_syncs(conn, team_id))
     }
 
     fn inventory(&self, id: &str) -> AppResult<Option<Inventory>> {
@@ -3595,6 +3605,32 @@ impl Backend for PostgresBackend {
                 )
                 .await?;
             rows.iter().map(inventories::store::row_inventory).collect()
+        })
+    }
+
+    fn count_inventories(&self, team_id: &str) -> AppResult<i64> {
+        self.with_client(|client| async move {
+            let row = client
+                .query_one(
+                    &store::sql::postgres(inventories::store::COUNT_INVENTORIES),
+                    &[&team_id],
+                )
+                .await?;
+            Ok(row.get(0))
+        })
+    }
+
+    fn failed_inventory_syncs(&self, team_id: &str) -> AppResult<Vec<InventorySync>> {
+        self.with_client(|client| async move {
+            let rows = client
+                .query(
+                    &store::sql::postgres(inventories::store::FAILED_INVENTORY_SYNCS),
+                    &[&team_id],
+                )
+                .await?;
+            rows.iter()
+                .map(inventories::store::row_inventory_sync)
+                .collect()
         })
     }
 

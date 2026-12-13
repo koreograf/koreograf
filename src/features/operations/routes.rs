@@ -622,10 +622,8 @@ pub async fn overview(
 ) -> AppResult<Json<OverviewResponse>> {
     let team = team_header(&headers)?;
     gate(&state, &user, &team, Role::Viewer)?;
-    // The preflight awaits. Take it before the database lock so the
-    // connection guard, which is not Send, is never held across that point.
     let effective = super::service::load(&state)?;
-    let runtime = runner::detect_runtime().await;
+    let runtime = state.runtime_binary();
     let preflight = if user.is_admin {
         state.preflight_report()
     } else {
@@ -639,7 +637,7 @@ pub async fn overview(
     // the webhook test button. The overview tiles no longer render them.
     let workflow = state.store().first_workflow(&team)?;
     let hook = state.store().first_hook(&team)?;
-    let cache = cacheinfo::team_cache(&state.cfg.data_dir, &team);
+    let cache = state.cache_probe.totals(&state.cfg.data_dir, &team).await;
     let import = if user.is_admin {
         state.store().import_report()?
     } else {
@@ -768,11 +766,12 @@ fn overview_glance(state: &Shared, team: &str) -> AppResult<(OverviewGlance, Ove
     let hosts = state.store().glance_hosts(team, &cutoff, 8)?;
     let schedules = state.store().list_team_schedules(team)?;
     let projects = state.store().list_projects(team)?;
-    let inventories = state.store().list_inventories(team)?;
+    let inventory_count = state.store().count_inventories(team)?;
+    let inventories = state.store().failed_inventory_syncs(team)?;
     let templates = state.store().list_templates(team)?;
     let counts = OverviewCounts {
         projects: rows(i64::try_from(projects.len()).unwrap_or(i64::MAX)),
-        inventories: rows(i64::try_from(inventories.len()).unwrap_or(i64::MAX)),
+        inventories: rows(inventory_count),
         templates: rows(i64::try_from(templates.len()).unwrap_or(i64::MAX)),
     };
     let workflows = state
@@ -884,7 +883,10 @@ fn glance_hosts(hosts: GlanceHosts) -> GlanceHostSummary {
     }
 }
 
-fn glance_syncs(projects: Vec<db::Project>, inventories: Vec<db::Inventory>) -> GlanceSyncSummary {
+fn glance_syncs(
+    projects: Vec<db::Project>,
+    inventories: Vec<db::InventorySync>,
+) -> GlanceSyncSummary {
     let projects = projects
         .into_iter()
         .filter(|item| item.last_sync_status == "failed")
@@ -897,7 +899,6 @@ fn glance_syncs(projects: Vec<db::Project>, inventories: Vec<db::Inventory>) -> 
         .collect();
     let inventories = inventories
         .into_iter()
-        .filter(|item| item.last_sync_status == "failed")
         .map(|item| GlanceSync {
             id: item.id,
             name: item.name,
@@ -1024,7 +1025,7 @@ pub async fn dashboard(
     let activity = state
         .store()
         .dashboard_activity(&team, &from, &to, &stamps)?;
-    let cache = cacheinfo::team_cache(&state.cfg.data_dir, &team);
+    let cache = state.cache_probe.summary(&state.cfg.data_dir, &team).await;
     let (buckets, totals, by_template) = summarize_activity(activity, bucket_count);
     let series = dashboard_series(&buckets, first, today, hourly);
     Ok(Json(DashboardResponse {
@@ -1036,8 +1037,8 @@ pub async fn dashboard(
         totals,
         by_template,
         cache: DashboardCacheResponse {
-            collections: cache.collections.len(),
-            roles: cache.roles.len(),
+            collections: cache.collections,
+            roles: cache.roles,
             tofu_bytes: cache.tofu_bytes,
         },
     }))
@@ -1177,7 +1178,7 @@ pub async fn cache(
 ) -> AppResult<Json<CacheResponse>> {
     let team = team_header(&headers)?;
     gate(&state, &user, &team, Role::Viewer)?;
-    let report = cacheinfo::team_cache(&state.cfg.data_dir, &team);
+    let report = state.cache_probe.report(&state.cfg.data_dir, &team).await;
     Ok(Json(CacheResponse {
         collections_bytes: report.collections_bytes,
         roles_bytes: report.roles_bytes,
@@ -1214,6 +1215,7 @@ pub async fn clear_cache(
         cacheinfo::clear_team_cache(&state.cfg.data_dir, &team)
             .map_err(|err| ApiError::Internal(format!("clear the cache: {err}")))?;
     }
+    state.cache_probe.invalidate(&team).await;
     activity::note(
         &state,
         &team,

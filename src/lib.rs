@@ -43,7 +43,7 @@ mod tofu_events;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
@@ -70,6 +70,16 @@ pub fn cancel_workflow_for_test(state: &Shared, id: &str) -> Result<(), ApiError
 #[cfg(feature = "test-helpers")]
 pub fn settle_workflow_for_test(state: &Shared, id: &str, status: &str) -> Result<(), ApiError> {
     crate::features::jobs::settle(state, id, status)
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn cache_walks_for_test(team: &str) -> usize {
+    cacheinfo::walk_count(team)
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn reset_cache_walks_for_test(team: &str) {
+    cacheinfo::reset_walks(team);
 }
 
 #[doc(hidden)]
@@ -105,9 +115,47 @@ pub struct AppState {
     /// place to the oldest waiting job across teams.
     pub(crate) job_queue: features::jobs::queue::JobQueue,
     pub(crate) preflight: Mutex<Option<preflight::Report>>,
+    pub(crate) runtime: RuntimeProbe,
+    pub(crate) cache_probe: cacheinfo::CacheProbe,
     pub(crate) catalogs: i18n::Catalogs,
     pub(crate) workflow_poll: Mutex<Option<(Duration, u64)>>,
     pub(crate) constructed_cache: features::inventories::ConstructedCache,
+}
+
+const RUNTIME_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Default)]
+pub(crate) struct RuntimeProbe {
+    slot: Mutex<RuntimeMoment>,
+}
+
+#[derive(Default)]
+struct RuntimeMoment {
+    binary: Option<String>,
+    checked: Option<Instant>,
+    probing: bool,
+}
+
+impl RuntimeProbe {
+    fn current(&self) -> (Option<String>, bool) {
+        let Ok(mut slot) = self.slot.lock() else {
+            return (None, false);
+        };
+        let fresh = slot.checked.is_some_and(|at| at.elapsed() < RUNTIME_TTL);
+        if fresh || slot.probing {
+            return (slot.binary.clone(), false);
+        }
+        slot.probing = true;
+        (slot.binary.clone(), true)
+    }
+
+    fn record(&self, binary: Option<String>) {
+        if let Ok(mut slot) = self.slot.lock() {
+            slot.binary = binary;
+            slot.checked = Some(Instant::now());
+            slot.probing = false;
+        }
+    }
 }
 
 pub type Shared = Arc<AppState>;
@@ -319,9 +367,27 @@ impl AppState {
     }
 
     pub(crate) fn set_preflight_report(&self, report: preflight::Report) {
+        let runtime = if report.runtime.responding {
+            report.runtime.binary.clone()
+        } else {
+            None
+        };
+        self.runtime.record(runtime);
         if let Ok(mut slot) = self.preflight.lock() {
             *slot = Some(report);
         }
+    }
+
+    pub(crate) fn runtime_binary(self: &Shared) -> Option<String> {
+        let (binary, probe) = self.runtime.current();
+        if probe {
+            let state = self.clone();
+            tokio::spawn(async move {
+                let detected = runner::detect_runtime().await;
+                state.runtime.record(detected);
+            });
+        }
+        binary
     }
 
     pub(crate) fn encrypt(&self, plain: &str) -> Result<String, ApiError> {
@@ -452,6 +518,8 @@ pub fn boot_with(mut cfg: Config, database: DatabaseConfig) -> anyhow::Result<Sh
         canceled: Mutex::new(HashSet::new()),
         job_queue,
         preflight: Mutex::new(None),
+        runtime: RuntimeProbe::default(),
+        cache_probe: cacheinfo::CacheProbe::default(),
         catalogs,
         workflow_poll: Mutex::new(None),
         constructed_cache: features::inventories::ConstructedCache::default(),
