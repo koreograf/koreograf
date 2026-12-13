@@ -33,15 +33,15 @@ pub(crate) fn count_activity_sql() -> String {
     format!("SELECT COUNT(*) FROM activity WHERE {}", activity_filter())
 }
 
-pub(crate) const COUNT_ACTIVITY: &str = "SELECT COUNT(*) FROM activity WHERE team_id = ?1";
+pub(crate) const DELETE_TEAM_ACTIVITY: &str = "DELETE FROM activity WHERE team_id = ?1";
 
 /// Keeps the newest `keep` rows of one team and drops the rest. The bound is a
 /// row count per team; there is no time-based retention.
 pub(crate) const PRUNE_ACTIVITY: &str = "DELETE FROM activity
      WHERE team_id = ?1
-       AND id NOT IN (
-         SELECT id FROM activity WHERE team_id = ?1
-         ORDER BY created_at DESC, id DESC LIMIT ?2
+       AND (created_at, id) < (
+         SELECT created_at, id FROM activity WHERE team_id = ?1
+         ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET ?2
        )";
 
 pub(crate) fn insert_activity(c: &Connection, item: &Activity) -> AppResult<()> {
@@ -101,11 +101,11 @@ pub(crate) fn list_activity(
 
 pub(crate) fn prune_activity(c: &Connection, team_id: &str, keep: i64) -> AppResult<()> {
     let keep = keep.max(0);
-    let count: i64 = c.query_row(COUNT_ACTIVITY, [team_id], |row| row.get(0))?;
-    if count <= keep {
+    if keep == 0 {
+        c.execute(DELETE_TEAM_ACTIVITY, [team_id])?;
         return Ok(());
     }
-    c.execute(PRUNE_ACTIVITY, params![team_id, keep])?;
+    c.execute(PRUNE_ACTIVITY, params![team_id, keep - 1])?;
     Ok(())
 }
 
