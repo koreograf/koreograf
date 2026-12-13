@@ -12,6 +12,8 @@ use axum::Router;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
+use rusqlite::{Connection, StatementStatus};
+
 use crate::config::Config;
 use crate::db;
 use crate::features::activity::service;
@@ -19,6 +21,7 @@ use crate::features::jobs;
 use crate::features::schedules::service::start as start_schedule;
 use crate::Shared;
 
+use super::store;
 use super::{Activity, ActivityQuery};
 
 fn config(dir: &Path) -> Config {
@@ -280,6 +283,136 @@ async fn activity_is_newest_first_and_prunes_to_the_bound() {
     assert_eq!(ids, ["entry-5", "entry-4", "entry-3"]);
     assert_eq!(service::RETENTION, 10_000);
     let _ = std::fs::remove_dir_all(dir);
+}
+
+fn sample_activity(id: &str, created_at: &str) -> Activity {
+    Activity {
+        id: id.to_string(),
+        team_id: "team".into(),
+        actor: "admin".into(),
+        action: "create".into(),
+        object_type: "project".into(),
+        object_id: format!("project-{id}"),
+        object_name: format!("Project {id}"),
+        result: "success".into(),
+        created_at: created_at.to_string(),
+    }
+}
+
+fn prune_plan(conn: &Connection, offset: i64) -> Vec<String> {
+    let sql = format!("EXPLAIN QUERY PLAN {}", store::PRUNE_ACTIVITY);
+    let mut statement = conn.prepare(&sql).expect("plan statement");
+    let steps = statement
+        .query_map(rusqlite::params!["team", offset], |row| row.get(3))
+        .expect("plan rows");
+    steps.map(|step| step.expect("plan step")).collect()
+}
+
+#[test]
+fn prune_uses_the_team_index_instead_of_a_scan() {
+    let conn = Connection::open_in_memory().expect("memory database");
+    db::ensure_schema(&conn).expect("schema");
+    let retained: i64 = 10_000;
+    let transaction = conn.unchecked_transaction().expect("transaction");
+    for index in 0..retained {
+        let created_at = format!(
+            "2026-01-01T{:02}:{:02}:{:02}Z",
+            index / 3600,
+            index / 60 % 60,
+            index % 60
+        );
+        store::insert_activity(
+            &transaction,
+            &sample_activity(&format!("entry-{index:05}"), &created_at),
+        )
+        .expect("insert");
+    }
+    transaction.commit().expect("commit");
+
+    let mut statement = conn
+        .prepare(store::PRUNE_ACTIVITY)
+        .expect("prune statement");
+    let removed = statement
+        .execute(rusqlite::params!["team", retained - 1])
+        .expect("prune at the bound");
+    assert_eq!(removed, 0, "the bound itself drops nothing");
+    assert_eq!(
+        statement.get_status(StatementStatus::FullscanStep),
+        0,
+        "the prune scanned the table"
+    );
+    let plan = prune_plan(&conn, retained - 1);
+    assert!(
+        plan.iter()
+            .any(|step| step.contains("idx_activity_team_created")),
+        "{plan:?}"
+    );
+    assert!(
+        !plan.iter().any(|step| step.contains("SCAN activity")),
+        "{plan:?}"
+    );
+
+    store::insert_activity(
+        &conn,
+        &sample_activity("entry-newest", "2027-01-01T00:00:00Z"),
+    )
+    .expect("insert");
+    let removed = statement
+        .execute(rusqlite::params!["team", retained - 1])
+        .expect("prune over the bound");
+    assert_eq!(removed, 1);
+    let count: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM activity WHERE team_id = 'team'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(count, retained);
+    let oldest: String = conn
+        .query_row(
+            "SELECT id FROM activity WHERE team_id = 'team'
+             ORDER BY created_at ASC, id ASC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("oldest");
+    assert_eq!(oldest, "entry-00001");
+    let newest: String = conn
+        .query_row(
+            "SELECT id FROM activity WHERE team_id = 'team'
+             ORDER BY created_at DESC, id DESC LIMIT 1",
+            [],
+            |row| row.get(0),
+        )
+        .expect("newest");
+    assert_eq!(newest, "entry-newest");
+}
+
+#[test]
+fn prune_orders_entries_with_the_same_time_by_id() {
+    let conn = Connection::open_in_memory().expect("memory database");
+    db::ensure_schema(&conn).expect("schema");
+    for index in 0..12 {
+        let created_at = format!("2026-01-01T00:00:0{}Z", index / 3);
+        store::insert_activity(
+            &conn,
+            &sample_activity(&format!("entry-{index:02}"), &created_at),
+        )
+        .expect("insert");
+    }
+    store::prune_activity(&conn, "team", 5).expect("prune");
+    let ids = conn
+        .prepare("SELECT id FROM activity WHERE team_id = 'team' ORDER BY created_at DESC, id DESC")
+        .expect("list statement")
+        .query_map([], |row| row.get::<_, String>(0))
+        .expect("list rows")
+        .map(|id| id.expect("id"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        ["entry-11", "entry-10", "entry-09", "entry-08", "entry-07"]
+    );
 }
 
 #[tokio::test]
