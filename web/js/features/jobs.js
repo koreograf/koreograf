@@ -140,7 +140,8 @@ async function pageJobs() {
     const offset = (view.page - 1) * view.size;
     const from = total ? Math.min(offset + 1, total) : 0;
     const to = Math.min(offset + current.length, total);
-    jobTotal.textContent = total ? t("jobs_range", { from, to, total }) : filters ? t("no_jobs_match") : t("nothing_here");
+    const totalText = data.total_capped ? `${total}+` : String(total);
+    jobTotal.textContent = total ? t("jobs_range", { from, to, total: totalText }) : filters ? t("no_jobs_match") : t("nothing_here");
     const totalPages = Math.max(1, Math.ceil(total / view.size));
     jobPager.innerHTML = totalPages > 1
       ? `<button class="btn" type="button" data-job-page="${view.page - 1}"${view.page <= 1 ? " disabled" : ""}>${h("previous_page")}</button>

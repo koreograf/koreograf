@@ -338,6 +338,7 @@ async fn jobs_return_the_documented_shape() {
         json!({
             "items": [job_shape(&finished, &team, &template_id, "Shape Job", "manual", &parameters)],
             "total": 1,
+            "total_capped": false,
         })
     );
 
