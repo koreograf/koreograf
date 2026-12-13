@@ -559,7 +559,6 @@ impl SqliteBackend {
         })
     }
 
-    #[cfg(test)]
     pub(crate) fn in_memory() -> AppResult<Self> {
         let conn = Connection::open_in_memory()?;
         db::ensure_schema(&conn)?;

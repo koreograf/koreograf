@@ -1,4 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(feature = "test-helpers")]
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use yaml_serde::value::{Tag, TaggedValue};
 use yaml_serde::{Mapping, Value};
@@ -21,6 +23,27 @@ const MAX_EXPRESSION_CHARS: usize = 512;
 const MAX_LIMIT_CHARS: usize = 1024;
 const MAX_EVALUATIONS: usize = 1_000_000;
 const PLUGIN: &str = "ansible.builtin.constructed";
+
+#[cfg(feature = "test-helpers")]
+static EVALUATIONS: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(feature = "test-helpers")]
+pub(crate) fn evaluation_calls() -> usize {
+    EVALUATIONS.load(Ordering::Relaxed)
+}
+
+#[cfg(feature = "test-helpers")]
+pub(crate) fn reset_evaluation_calls() {
+    EVALUATIONS.store(0, Ordering::Relaxed);
+}
+
+#[cfg(feature = "test-helpers")]
+fn note_evaluation() {
+    EVALUATIONS.fetch_add(1, Ordering::Relaxed);
+}
+
+#[cfg(not(feature = "test-helpers"))]
+fn note_evaluation() {}
 
 #[derive(Clone, Debug, Default)]
 pub struct ConstructedConfig {
@@ -1043,6 +1066,7 @@ fn parse_truth(text: &str) -> ExprValue {
 }
 
 fn evaluate_value(expression: &str, vars: &BTreeMap<String, String>) -> Result<String, String> {
+    note_evaluation();
     if expression.contains("{{") {
         return template_text(expression, vars);
     }

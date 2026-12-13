@@ -8,6 +8,8 @@
 
 mod ansible_events;
 mod backend;
+#[doc(hidden)]
+pub mod bench;
 mod cacheinfo;
 mod config;
 mod crypto;
@@ -90,6 +92,16 @@ pub fn inventory_parse_count() -> usize {
 #[cfg(feature = "test-helpers")]
 pub fn reset_inventory_parse_count() {
     features::inventories::reset_parse_calls();
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn constructed_evaluation_count() -> usize {
+    features::inventories::evaluation_calls()
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn reset_constructed_evaluation_count() {
+    features::inventories::reset_evaluation_calls();
 }
 
 #[cfg(feature = "test-helpers")]

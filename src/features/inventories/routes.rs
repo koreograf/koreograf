@@ -1750,7 +1750,7 @@ impl InventorySourceResponse {
 pub(super) struct InventoryListResponse(Vec<InventorySummaryResponse>);
 
 #[derive(Serialize)]
-pub(super) struct InventorySummaryResponse {
+pub(crate) struct InventorySummaryResponse {
     id: String,
     team_id: String,
     name: String,
@@ -2048,6 +2048,28 @@ fn page_hosts(mut hosts: Vec<&InventoryHost>, query: &HostQuery) -> HostPage {
         page_size,
         hosts,
     }
+}
+
+pub(crate) fn inventory_host_page_blocking(
+    data: &InventoryData,
+    search: &str,
+    group: &str,
+    page: usize,
+    page_size: usize,
+) -> usize {
+    let needle = search.trim().to_lowercase();
+    let group = group.trim().to_lowercase();
+    let shown: Vec<_> = data
+        .hosts
+        .iter()
+        .filter(|host| matches_host(host, &needle, &group))
+        .collect();
+    let query = HostQuery {
+        page: Some(page),
+        page_size: Some(page_size),
+        ..HostQuery::default()
+    };
+    page_hosts(shown, &query).hosts.len()
 }
 
 pub async fn get_inventory_host(
@@ -2664,7 +2686,7 @@ async fn inventory_summary(
     .await
 }
 
-fn inventory_summary_blocking(
+pub(crate) fn inventory_summary_blocking(
     c: &dyn Backend,
     cache: &inventory::InventoryCache,
     item: &Inventory,
