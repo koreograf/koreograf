@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -625,6 +626,53 @@ fn job_end_event(status: String, finished_at: Option<String>) -> Event {
         .data(serde_json::to_string(&data).unwrap_or_default())
 }
 
+struct JobStream {
+    state: Shared,
+    id: String,
+    last: i64,
+    waits: u32,
+    queue: VecDeque<Event>,
+    done: bool,
+}
+
+async fn job_stream_next(mut stream: JobStream) -> Option<(Result<Event, Infallible>, JobStream)> {
+    loop {
+        if let Some(event) = stream.queue.pop_front() {
+            return Some((Ok(event), stream));
+        }
+        if stream.done {
+            return None;
+        }
+        let snapshot = job_events_snapshot(&stream.state, &stream.id, stream.last);
+        let count = snapshot.events.len();
+        for event in &snapshot.events {
+            stream.last = event.id;
+            if let Some(item) = job_stream_event(event) {
+                stream.queue.push_back(item);
+            }
+        }
+        let terminal = matches!(
+            snapshot.status.as_str(),
+            "successful" | "failed" | "canceled"
+        );
+        if terminal && count < 200 {
+            stream
+                .queue
+                .push_back(job_end_event(snapshot.status, snapshot.finished_at));
+            stream.done = true;
+        } else if count == 200 {
+            continue;
+        } else {
+            stream.waits += 1;
+            if stream.waits >= 8_000 {
+                stream.done = true;
+            } else {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+            }
+        }
+    }
+}
+
 pub async fn job_events(
     State(state): State<Shared>,
     user: AuthUser,
@@ -636,33 +684,16 @@ pub async fn job_events(
         let job = db.job(&id)?.ok_or(ApiError::NotFound)?;
         crate::features::identity::authorize(db, &user, &job.team_id, Role::Viewer)?;
     }
-    let after = query.after.unwrap_or(0);
-    let stream = async_stream::stream! {
-        let mut last = after;
-        let mut waits = 0u32;
-        loop {
-            let snapshot = job_events_snapshot(&state, &id, last);
-            let count = snapshot.events.len();
-            for event in &snapshot.events {
-                last = event.id;
-                if let Some(item) = job_stream_event(event) {
-                    yield Ok(item);
-                }
-            }
-            let terminal = matches!(snapshot.status.as_str(), "successful" | "failed" | "canceled");
-            if terminal && count < 200 {
-                yield Ok(job_end_event(snapshot.status, snapshot.finished_at));
-                break;
-            }
-            if count == 200 {
-                continue;
-            }
-            waits += 1;
-            if waits >= 8_000 {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(400)).await;
-        }
-    };
+    let stream = futures::stream::unfold(
+        JobStream {
+            state,
+            id,
+            last: query.after.unwrap_or(0),
+            waits: 0,
+            queue: VecDeque::new(),
+            done: false,
+        },
+        job_stream_next,
+    );
     Ok(Sse::new(stream).keep_alive(KeepAlive::default()))
 }
