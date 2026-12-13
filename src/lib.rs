@@ -8,6 +8,7 @@
 
 mod ansible_events;
 mod backend;
+#[cfg(feature = "test-helpers")]
 #[doc(hidden)]
 pub mod bench;
 mod cacheinfo;

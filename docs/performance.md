@@ -6,14 +6,15 @@ fail a build.
 
 ## Run the benches
 
-Run all benches with:
+The bench target needs the `test-helpers` feature. Run all benches with:
 
 ```bash
-cargo bench
+cargo bench --features test-helpers
 ```
 
-The bench target is `benches/hot_paths.rs`. It uses `criterion`. The target
-makes synthetic data in memory or in a temporary directory. It covers:
+The bench target is `benches/hot_paths.rs`. It uses `criterion` without its
+plot and parallel features. The target makes synthetic data in memory or in a
+temporary directory. It covers:
 
 - constructed inventory evaluation
 - static inventory parse and the inventory list and host pages
