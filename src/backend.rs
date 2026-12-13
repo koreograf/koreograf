@@ -578,6 +578,13 @@ impl SqliteBackend {
             f(conn)
         })
     }
+
+    fn with_write<T>(&self, f: impl FnOnce(&mut Connection) -> AppResult<T>) -> AppResult<T> {
+        blocking(|| {
+            let mut conn = lock(&self.conn)?;
+            f(&mut conn)
+        })
+    }
 }
 
 fn blocking<T>(f: impl FnOnce() -> T) -> T {
@@ -702,22 +709,26 @@ impl Backend for SqliteBackend {
     }
 
     fn export_sqlite(&self, dest: &Path) -> AppResult<()> {
-        let live = lock(&self.conn)?;
-        let mut snapshot = Connection::open(dest)?;
-        crate::features::operations::copy_database(&live, &mut snapshot)
+        blocking(|| {
+            let live = lock(&self.conn)?;
+            let mut snapshot = Connection::open(dest)?;
+            crate::features::operations::copy_database(&live, &mut snapshot)
+        })
     }
 
     fn restore_sqlite(&self, source: &Path) -> AppResult<()> {
-        let mut live = lock(&self.conn)?;
-        let paused = match &self.readers {
-            Some(pool) => Some(pool.pause()?),
-            None => None,
-        };
-        let source = Connection::open(source)?;
-        crate::features::operations::copy_database(&source, &mut live)?;
-        let result = db::ensure_schema(&live);
-        drop(paused);
-        result
+        blocking(|| {
+            let mut live = lock(&self.conn)?;
+            let paused = match &self.readers {
+                Some(pool) => Some(pool.pause()?),
+                None => None,
+            };
+            let source = Connection::open(source)?;
+            crate::features::operations::copy_database(&source, &mut live)?;
+            let result = db::ensure_schema(&live);
+            drop(paused);
+            result
+        })
     }
 
     fn busy(&self) -> AppResult<bool> {
@@ -744,8 +755,10 @@ impl Backend for SqliteBackend {
     }
 
     fn set_setting(&self, key: &str, value: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        crate::features::operations::store::set_setting(&conn, key, value)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            crate::features::operations::store::set_setting(&conn, key, value)
+        })
     }
 
     fn count_teams(&self) -> AppResult<i64> {
@@ -757,8 +770,10 @@ impl Backend for SqliteBackend {
     }
 
     fn set_seed_state(&self, key: &str, value: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        crate::features::operations::store::set_seed_state(&conn, key, value)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            crate::features::operations::store::set_seed_state(&conn, key, value)
+        })
     }
 
     fn user_by_username(&self, username: &str) -> AppResult<Option<User>> {
@@ -766,13 +781,37 @@ impl Backend for SqliteBackend {
     }
 
     fn user_by_session(&self, token: &str) -> AppResult<Option<User>> {
-        let conn = lock(&self.conn)?;
-        identity_store::user_by_session(&conn, &crate::crypto::hash_session_token(token))
+        let token_hash = crate::crypto::hash_session_token(token);
+        let Some(found) =
+            self.with_read(|conn| identity_store::session_lookup(conn, &token_hash))?
+        else {
+            return Ok(None);
+        };
+        let now = db::now();
+        if found.expires_at < now {
+            self.with_write(|conn| identity_store::delete_session(conn, &token_hash))?;
+            return Ok(None);
+        }
+        if db::session_touch_due(found.last_seen_at.as_deref(), &now) {
+            self.with_write(|conn| identity_store::touch_session(conn, &found.session_id, &now))?;
+        }
+        Ok(Some(found.user))
     }
 
     fn user_by_api_token(&self, token_hash: &str) -> AppResult<Option<User>> {
-        let conn = lock(&self.conn)?;
-        identity_store::user_by_api_token(&conn, token_hash)
+        let Some(found) =
+            self.with_read(|conn| identity_store::api_token_lookup(conn, token_hash))?
+        else {
+            return Ok(None);
+        };
+        if db::has_expired(found.expires_at.as_deref()) {
+            return Err(ApiError::TokenExpired);
+        }
+        let now = db::now();
+        if db::token_touch_due(found.last_used_at.as_deref(), &now) {
+            self.with_write(|conn| identity_store::touch_api_token(conn, &found.token_id, &now))?;
+        }
+        Ok(Some(found.user))
     }
 
     fn api_token_read_only(&self, token_hash: &str) -> AppResult<bool> {
@@ -786,24 +825,30 @@ impl Backend for SqliteBackend {
         user_agent: Option<&str>,
         source: Option<&str>,
     ) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::create_session(
-            &conn,
-            &crate::crypto::hash_session_token(token),
-            user_id,
-            user_agent,
-            source,
-        )
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::create_session(
+                &conn,
+                &crate::crypto::hash_session_token(token),
+                user_id,
+                user_agent,
+                source,
+            )
+        })
     }
 
     fn delete_session(&self, token: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::delete_session(&conn, &crate::crypto::hash_session_token(token))
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::delete_session(&conn, &crate::crypto::hash_session_token(token))
+        })
     }
 
     fn purge_sessions(&self) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::purge_sessions(&conn)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::purge_sessions(&conn)
+        })
     }
 
     fn session_id(&self, token: &str) -> AppResult<Option<String>> {
@@ -817,8 +862,10 @@ impl Backend for SqliteBackend {
     }
 
     fn revoke_session(&self, id: &str, user_id: &str) -> AppResult<bool> {
-        let conn = lock(&self.conn)?;
-        identity_store::revoke_session(&conn, id, user_id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::revoke_session(&conn, id, user_id)
+        })
     }
 
     fn insert_user(
@@ -830,16 +877,18 @@ impl Backend for SqliteBackend {
         auth_source: &str,
         is_admin: bool,
     ) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::insert_user(
-            &conn,
-            id,
-            username,
-            display_name,
-            password_hash,
-            auth_source,
-            is_admin,
-        )
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::insert_user(
+                &conn,
+                id,
+                username,
+                display_name,
+                password_hash,
+                auth_source,
+                is_admin,
+            )
+        })
     }
 
     fn user_by_id(&self, id: &str) -> AppResult<Option<User>> {
@@ -857,8 +906,10 @@ impl Backend for SqliteBackend {
         display_name: &str,
         created_by: &str,
     ) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::insert_service_account(&conn, id, username, display_name, created_by)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::insert_service_account(&conn, id, username, display_name, created_by)
+        })
     }
 
     fn service_account_by_id(&self, id: &str) -> AppResult<Option<ServiceAccount>> {
@@ -876,8 +927,10 @@ impl Backend for SqliteBackend {
         email: Option<&str>,
         password_hash: Option<&str>,
     ) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::update_profile(&conn, id, display_name, email, password_hash)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::update_profile(&conn, id, display_name, email, password_hash)
+        })
     }
 
     fn set_password_hash(
@@ -886,13 +939,17 @@ impl Backend for SqliteBackend {
         expected_hash: &str,
         password_hash: &str,
     ) -> AppResult<bool> {
-        let conn = lock(&self.conn)?;
-        identity_store::set_password_hash(&conn, id, expected_hash, password_hash)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::set_password_hash(&conn, id, expected_hash, password_hash)
+        })
     }
 
     fn set_user_email(&self, id: &str, email: Option<&str>) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::set_user_email(&conn, id, email)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::set_user_email(&conn, id, email)
+        })
     }
 
     fn update_user(
@@ -903,8 +960,10 @@ impl Backend for SqliteBackend {
         disabled: bool,
         password_hash: Option<&str>,
     ) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::update_user(&conn, id, display_name, is_admin, disabled, password_hash)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::update_user(&conn, id, display_name, is_admin, disabled, password_hash)
+        })
     }
 
     fn update_user_guarded(
@@ -915,35 +974,45 @@ impl Backend for SqliteBackend {
         disabled: bool,
         password_hash: Option<&str>,
     ) -> AppResult<bool> {
-        let conn = lock(&self.conn)?;
-        identity_store::update_user_guarded(
-            &conn,
-            id,
-            display_name,
-            is_admin,
-            disabled,
-            password_hash,
-        )
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::update_user_guarded(
+                &conn,
+                id,
+                display_name,
+                is_admin,
+                disabled,
+                password_hash,
+            )
+        })
     }
 
     fn delete_user_sessions(&self, user_id: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::delete_user_sessions(&conn, user_id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::delete_user_sessions(&conn, user_id)
+        })
     }
 
     fn delete_other_user_sessions(&self, user_id: &str, keep_session_id: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::delete_other_user_sessions(&conn, user_id, keep_session_id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::delete_other_user_sessions(&conn, user_id, keep_session_id)
+        })
     }
 
     fn delete_user(&self, id: &str) -> AppResult<bool> {
-        let conn = lock(&self.conn)?;
-        identity_store::delete_user(&conn, id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::delete_user(&conn, id)
+        })
     }
 
     fn delete_user_guarded(&self, id: &str) -> AppResult<bool> {
-        let conn = lock(&self.conn)?;
-        identity_store::delete_user_guarded(&conn, id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::delete_user_guarded(&conn, id)
+        })
     }
 
     fn create_api_token(
@@ -955,8 +1024,10 @@ impl Backend for SqliteBackend {
         token_hash: &str,
         times: &ApiTokenTimes,
     ) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::create_api_token(&conn, id, user_id, name, prefix, token_hash, times)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::create_api_token(&conn, id, user_id, name, prefix, token_hash, times)
+        })
     }
 
     fn list_api_tokens(&self, user_id: &str) -> AppResult<Vec<ApiToken>> {
@@ -964,8 +1035,10 @@ impl Backend for SqliteBackend {
     }
 
     fn delete_api_token(&self, id: &str, user_id: &str) -> AppResult<bool> {
-        let conn = lock(&self.conn)?;
-        identity_store::delete_api_token(&conn, id, user_id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::delete_api_token(&conn, id, user_id)
+        })
     }
 
     fn list_teams_for_user(&self, user_id: &str, admin: bool) -> AppResult<Vec<(Team, String)>> {
@@ -977,8 +1050,10 @@ impl Backend for SqliteBackend {
     }
 
     fn replace_settings(&self, rows: &[(String, String)]) -> AppResult<()> {
-        let mut conn = lock(&self.conn)?;
-        crate::features::operations::store::replace(&mut conn, rows)
+        blocking(|| {
+            let mut conn = lock(&self.conn)?;
+            crate::features::operations::store::replace(&mut conn, rows)
+        })
     }
 
     fn environment(&self, id: &str) -> AppResult<Option<Environment>> {
@@ -1005,8 +1080,10 @@ impl Backend for SqliteBackend {
         description: &str,
         ldap_group: Option<&str>,
     ) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::insert_team(&conn, id, organization_id, name, description, ldap_group)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::insert_team(&conn, id, organization_id, name, description, ldap_group)
+        })
     }
 
     fn update_team(
@@ -1016,23 +1093,31 @@ impl Backend for SqliteBackend {
         description: &str,
         ldap_group: Option<&str>,
     ) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::update_team(&conn, id, name, description, ldap_group)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::update_team(&conn, id, name, description, ldap_group)
+        })
     }
 
     fn set_team_organization(&self, team_id: &str, organization_id: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::set_team_organization(&conn, team_id, organization_id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::set_team_organization(&conn, team_id, organization_id)
+        })
     }
 
     fn insert_organization(&self, id: &str, name: &str, description: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::insert_organization(&conn, id, name, description)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::insert_organization(&conn, id, name, description)
+        })
     }
 
     fn update_organization(&self, id: &str, name: &str, description: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::update_organization(&conn, id, name, description)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::update_organization(&conn, id, name, description)
+        })
     }
 
     fn organization(&self, id: &str) -> AppResult<Option<Organization>> {
@@ -1062,13 +1147,17 @@ impl Backend for SqliteBackend {
         role: &str,
         source: &str,
     ) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::upsert_membership(&conn, team_id, user_id, role, source)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::upsert_membership(&conn, team_id, user_id, role, source)
+        })
     }
 
     fn grant_manual_membership(&self, team_id: &str, user_id: &str, role: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::grant_manual_membership(&conn, team_id, user_id, role)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::grant_manual_membership(&conn, team_id, user_id, role)
+        })
     }
 
     fn list_members(&self, team_id: &str) -> AppResult<Vec<Member>> {
@@ -1076,13 +1165,17 @@ impl Backend for SqliteBackend {
     }
 
     fn delete_membership(&self, team_id: &str, user_id: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::delete_membership(&conn, team_id, user_id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::delete_membership(&conn, team_id, user_id)
+        })
     }
 
     fn delete_ldap_membership(&self, team_id: &str, user_id: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        identity_store::delete_ldap_membership(&conn, team_id, user_id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            identity_store::delete_ldap_membership(&conn, team_id, user_id)
+        })
     }
 
     fn list_projects(&self, team_id: &str) -> AppResult<Vec<Project>> {
@@ -1098,13 +1191,17 @@ impl Backend for SqliteBackend {
     }
 
     fn insert_project(&self, project: &Project) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        projects::store::insert_project(&conn, project)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            projects::store::insert_project(&conn, project)
+        })
     }
 
     fn delete_project(&self, id: &str, team_id: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        projects::store::delete_project(&conn, id, team_id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            projects::store::delete_project(&conn, id, team_id)
+        })
     }
 
     fn set_project_details(
@@ -1115,28 +1212,38 @@ impl Backend for SqliteBackend {
         source: &str,
         revision: &str,
     ) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        projects::store::set_project_details(&conn, id, name, source_type, source, revision)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            projects::store::set_project_details(&conn, id, name, source_type, source, revision)
+        })
     }
 
     fn set_project_organization(&self, id: &str, organization_id: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        projects::store::set_project_organization(&conn, id, organization_id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            projects::store::set_project_organization(&conn, id, organization_id)
+        })
     }
 
     fn replace_project_teams(&self, project_id: &str, team_ids: &[String]) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        projects::store::replace_project_teams(&conn, project_id, team_ids)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            projects::store::replace_project_teams(&conn, project_id, team_ids)
+        })
     }
 
     fn set_project_credential(&self, id: &str, credential_id: Option<&str>) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        projects::store::set_project_credential(&conn, id, credential_id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            projects::store::set_project_credential(&conn, id, credential_id)
+        })
     }
 
     fn set_project_admin_saved(&self, id: &str, admin_saved: bool) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        projects::store::set_project_admin_saved(&conn, id, admin_saved)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            projects::store::set_project_admin_saved(&conn, id, admin_saved)
+        })
     }
 
     fn set_project_sync_success(
@@ -1146,13 +1253,17 @@ impl Backend for SqliteBackend {
         commit: &str,
         by: &str,
     ) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        projects::store::set_project_sync_success(&conn, id, at, commit, by)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            projects::store::set_project_sync_success(&conn, id, at, commit, by)
+        })
     }
 
     fn set_project_sync_failed(&self, id: &str, by: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        projects::store::set_project_sync_failed(&conn, id, by)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            projects::store::set_project_sync_failed(&conn, id, by)
+        })
     }
 
     fn list_inventories(&self, team_id: &str) -> AppResult<Vec<Inventory>> {
@@ -1169,32 +1280,40 @@ impl Backend for SqliteBackend {
         sources: &[InventorySource],
         refresh: bool,
     ) -> AppResult<()> {
-        let mut conn = lock(&self.conn)?;
-        let tx = conn.transaction()?;
-        inventories::store::insert_inventory(&tx, item)?;
-        for source in sources {
-            inventories::store::insert_inventory_source(&tx, source)?;
-        }
-        if refresh {
-            inventories::store::refresh_inventory_summary(&tx, &item.id)?;
-        }
-        tx.commit()?;
-        Ok(())
+        blocking(|| {
+            let mut conn = lock(&self.conn)?;
+            let tx = conn.transaction()?;
+            inventories::store::insert_inventory(&tx, item)?;
+            for source in sources {
+                inventories::store::insert_inventory_source(&tx, source)?;
+            }
+            if refresh {
+                inventories::store::refresh_inventory_summary(&tx, &item.id)?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     fn update_inventory(&self, id: &str, team_id: &str, name: &str, body: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        inventories::store::update_inventory(&conn, id, team_id, name, body)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            inventories::store::update_inventory(&conn, id, team_id, name, body)
+        })
     }
 
     fn set_inventory_admin_saved(&self, id: &str, admin_saved: bool) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        inventories::store::set_inventory_admin_saved(&conn, id, admin_saved)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            inventories::store::set_inventory_admin_saved(&conn, id, admin_saved)
+        })
     }
 
     fn set_inventory_body(&self, id: &str, team_id: &str, body: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        inventories::store::set_inventory_body(&conn, id, team_id, body)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            inventories::store::set_inventory_body(&conn, id, team_id, body)
+        })
     }
 
     fn list_inventory_sources(&self, inventory_id: &str) -> AppResult<Vec<InventorySource>> {
@@ -1211,18 +1330,22 @@ impl Backend for SqliteBackend {
         source: &InventorySource,
         admin_saved: bool,
     ) -> AppResult<()> {
-        let mut conn = lock(&self.conn)?;
-        let tx = conn.transaction()?;
-        inventories::store::insert_inventory_source(&tx, source)?;
-        inventories::store::refresh_inventory_summary(&tx, inventory_id)?;
-        inventories::store::set_inventory_admin_saved(&tx, inventory_id, admin_saved)?;
-        tx.commit()?;
-        Ok(())
+        blocking(|| {
+            let mut conn = lock(&self.conn)?;
+            let tx = conn.transaction()?;
+            inventories::store::insert_inventory_source(&tx, source)?;
+            inventories::store::refresh_inventory_summary(&tx, inventory_id)?;
+            inventories::store::set_inventory_admin_saved(&tx, inventory_id, admin_saved)?;
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     fn set_inventory_source_body(&self, id: &str, body: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        inventories::store::set_inventory_source_body(&conn, id, body)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            inventories::store::set_inventory_source_body(&conn, id, body)
+        })
     }
 
     fn update_inventory_source(
@@ -1230,21 +1353,23 @@ impl Backend for SqliteBackend {
         source: &InventorySource,
         admin_saved: bool,
     ) -> AppResult<()> {
-        let mut conn = lock(&self.conn)?;
-        let tx = conn.transaction()?;
-        inventories::store::update_inventory_source(
-            &tx,
-            &source.id,
-            &source.name,
-            &source.source_json,
-            source.credential_id.as_deref(),
-            &source.body,
-            &source.vars_json,
-        )?;
-        inventories::store::refresh_inventory_summary(&tx, &source.inventory_id)?;
-        inventories::store::set_inventory_admin_saved(&tx, &source.inventory_id, admin_saved)?;
-        tx.commit()?;
-        Ok(())
+        blocking(|| {
+            let mut conn = lock(&self.conn)?;
+            let tx = conn.transaction()?;
+            inventories::store::update_inventory_source(
+                &tx,
+                &source.id,
+                &source.name,
+                &source.source_json,
+                source.credential_id.as_deref(),
+                &source.body,
+                &source.vars_json,
+            )?;
+            inventories::store::refresh_inventory_summary(&tx, &source.inventory_id)?;
+            inventories::store::set_inventory_admin_saved(&tx, &source.inventory_id, admin_saved)?;
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     fn delete_inventory_source(
@@ -1253,18 +1378,22 @@ impl Backend for SqliteBackend {
         inventory_id: &str,
         admin_saved: bool,
     ) -> AppResult<()> {
-        let mut conn = lock(&self.conn)?;
-        let tx = conn.transaction()?;
-        inventories::store::delete_inventory_source(&tx, id, inventory_id)?;
-        inventories::store::refresh_inventory_summary(&tx, inventory_id)?;
-        inventories::store::set_inventory_admin_saved(&tx, inventory_id, admin_saved)?;
-        tx.commit()?;
-        Ok(())
+        blocking(|| {
+            let mut conn = lock(&self.conn)?;
+            let tx = conn.transaction()?;
+            inventories::store::delete_inventory_source(&tx, id, inventory_id)?;
+            inventories::store::refresh_inventory_summary(&tx, inventory_id)?;
+            inventories::store::set_inventory_admin_saved(&tx, inventory_id, admin_saved)?;
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     fn refresh_inventory_summary(&self, inventory_id: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        inventories::store::refresh_inventory_summary(&conn, inventory_id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            inventories::store::refresh_inventory_summary(&conn, inventory_id)
+        })
     }
 
     fn constructed_inputs(&self, inventory_id: &str) -> AppResult<Vec<String>> {
@@ -1272,8 +1401,10 @@ impl Backend for SqliteBackend {
     }
 
     fn set_constructed_inputs(&self, inventory_id: &str, input_ids: &[String]) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        inventories::store::set_constructed_inputs(&conn, inventory_id, input_ids)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            inventories::store::set_constructed_inputs(&conn, inventory_id, input_ids)
+        })
     }
 
     fn constructed_using_inventory(
@@ -1294,27 +1425,33 @@ impl Backend for SqliteBackend {
         at: &str,
         by: &str,
     ) -> AppResult<()> {
-        let mut conn = lock(&self.conn)?;
-        let tx = conn.transaction()?;
-        for (source_id, body, vars_json) in bodies {
-            inventories::store::set_inventory_source_body(&tx, source_id, body)?;
-            inventories::store::set_inventory_source_vars(&tx, source_id, vars_json)?;
-        }
-        inventories::store::refresh_inventory_summary(&tx, inventory_id)?;
-        inventories::store::set_inventory_admin_saved(&tx, inventory_id, admin_saved)?;
-        inventories::store::set_inventory_sync_success(&tx, inventory_id, at, by)?;
-        tx.commit()?;
-        Ok(())
+        blocking(|| {
+            let mut conn = lock(&self.conn)?;
+            let tx = conn.transaction()?;
+            for (source_id, body, vars_json) in bodies {
+                inventories::store::set_inventory_source_body(&tx, source_id, body)?;
+                inventories::store::set_inventory_source_vars(&tx, source_id, vars_json)?;
+            }
+            inventories::store::refresh_inventory_summary(&tx, inventory_id)?;
+            inventories::store::set_inventory_admin_saved(&tx, inventory_id, admin_saved)?;
+            inventories::store::set_inventory_sync_success(&tx, inventory_id, at, by)?;
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     fn set_inventory_sync_failed(&self, inventory_id: &str, by: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        inventories::store::set_inventory_sync_failed(&conn, inventory_id, by)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            inventories::store::set_inventory_sync_failed(&conn, inventory_id, by)
+        })
     }
 
     fn delete_inventory(&self, id: &str, team_id: &str) -> AppResult<()> {
-        let mut conn = lock(&self.conn)?;
-        inventories::store::delete_inventory(&mut conn, id, team_id)
+        blocking(|| {
+            let mut conn = lock(&self.conn)?;
+            inventories::store::delete_inventory(&mut conn, id, team_id)
+        })
     }
 
     fn templates_using_inventory(
@@ -1368,18 +1505,24 @@ impl Backend for SqliteBackend {
     }
 
     fn insert_credential(&self, item: &Credential) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        credentials::store::insert_credential(&conn, item)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            credentials::store::insert_credential(&conn, item)
+        })
     }
 
     fn update_credential(&self, item: &Credential) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        credentials::store::update_credential(&conn, item)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            credentials::store::update_credential(&conn, item)
+        })
     }
 
     fn delete_credential(&self, id: &str, team_id: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        credentials::store::delete_credential(&conn, id, team_id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            credentials::store::delete_credential(&conn, id, team_id)
+        })
     }
 
     fn credential_usages(
@@ -1398,18 +1541,24 @@ impl Backend for SqliteBackend {
     }
 
     fn insert_environment(&self, item: &Environment) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        store::environments::insert_environment(&conn, item)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            store::environments::insert_environment(&conn, item)
+        })
     }
 
     fn update_environment(&self, item: &Environment) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        store::environments::update_environment(&conn, item)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            store::environments::update_environment(&conn, item)
+        })
     }
 
     fn delete_environment(&self, id: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        store::environments::delete_environment(&conn, id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            store::environments::delete_environment(&conn, id)
+        })
     }
 
     fn list_templates(&self, team_id: &str) -> AppResult<Vec<Template>> {
@@ -1421,26 +1570,32 @@ impl Backend for SqliteBackend {
     }
 
     fn insert_template(&self, item: &Template, credential_ids: &[String]) -> AppResult<()> {
-        let mut conn = lock(&self.conn)?;
-        let tx = conn.transaction()?;
-        projects::store::insert_template(&tx, item)?;
-        projects::store::save_template_credentials(&tx, &item.id, credential_ids)?;
-        tx.commit()?;
-        Ok(())
+        blocking(|| {
+            let mut conn = lock(&self.conn)?;
+            let tx = conn.transaction()?;
+            projects::store::insert_template(&tx, item)?;
+            projects::store::save_template_credentials(&tx, &item.id, credential_ids)?;
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     fn update_template(&self, item: &Template, credential_ids: &[String]) -> AppResult<()> {
-        let mut conn = lock(&self.conn)?;
-        let tx = conn.transaction()?;
-        projects::store::update_template(&tx, item)?;
-        projects::store::save_template_credentials(&tx, &item.id, credential_ids)?;
-        tx.commit()?;
-        Ok(())
+        blocking(|| {
+            let mut conn = lock(&self.conn)?;
+            let tx = conn.transaction()?;
+            projects::store::update_template(&tx, item)?;
+            projects::store::save_template_credentials(&tx, &item.id, credential_ids)?;
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     fn delete_template(&self, id: &str, team_id: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        projects::store::delete_template(&conn, id, team_id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            projects::store::delete_template(&conn, id, team_id)
+        })
     }
 
     fn template_credential_ids(&self, template_id: &str) -> AppResult<Vec<String>> {
@@ -1460,18 +1615,24 @@ impl Backend for SqliteBackend {
     }
 
     fn insert_template_group(&self, item: &TemplateGroup) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        projects::store::insert_template_group(&conn, item)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            projects::store::insert_template_group(&conn, item)
+        })
     }
 
     fn update_template_group(&self, item: &TemplateGroup) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        projects::store::update_template_group(&conn, item)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            projects::store::update_template_group(&conn, item)
+        })
     }
 
     fn delete_template_group(&self, id: &str, team_id: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        projects::store::delete_template_group(&conn, id, team_id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            projects::store::delete_template_group(&conn, id, team_id)
+        })
     }
 
     fn replace_template_groups(
@@ -1479,11 +1640,13 @@ impl Backend for SqliteBackend {
         team_id: &str,
         items: &[TemplateGroupDraft],
     ) -> AppResult<Vec<TemplateGroup>> {
-        let mut conn = lock(&self.conn)?;
-        let tx = conn.transaction()?;
-        let groups = projects::store::replace_template_groups(&tx, team_id, items)?;
-        tx.commit()?;
-        Ok(groups)
+        blocking(|| {
+            let mut conn = lock(&self.conn)?;
+            let tx = conn.transaction()?;
+            let groups = projects::store::replace_template_groups(&tx, team_id, items)?;
+            tx.commit()?;
+            Ok(groups)
+        })
     }
 
     fn list_hooks(&self, team_id: &str) -> AppResult<Vec<Hook>> {
@@ -1495,18 +1658,24 @@ impl Backend for SqliteBackend {
     }
 
     fn insert_hook(&self, item: &Hook) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        store::hooks::insert_hook(&conn, item)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            store::hooks::insert_hook(&conn, item)
+        })
     }
 
     fn update_hook(&self, item: &Hook) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        store::hooks::update_hook(&conn, item)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            store::hooks::update_hook(&conn, item)
+        })
     }
 
     fn delete_hook(&self, id: &str, team_id: &str) -> AppResult<()> {
-        let mut conn = lock(&self.conn)?;
-        store::hooks::delete_hook(&mut conn, id, team_id)
+        blocking(|| {
+            let mut conn = lock(&self.conn)?;
+            store::hooks::delete_hook(&mut conn, id, team_id)
+        })
     }
 
     fn list_deliveries(&self, team_id: &str, limit: i64) -> AppResult<Vec<Delivery>> {
@@ -1514,18 +1683,24 @@ impl Backend for SqliteBackend {
     }
 
     fn insert_delivery(&self, item: &NewDelivery<'_>) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        store::deliveries::insert_delivery(&conn, *item)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            store::deliveries::insert_delivery(&conn, *item)
+        })
     }
 
     fn prune_hook_deliveries(&self, cutoff: &str, keep: i64, limit: i64) -> AppResult<usize> {
-        let mut conn = lock(&self.conn)?;
-        store::deliveries::prune_hook_deliveries(&mut conn, cutoff, keep, limit)
+        blocking(|| {
+            let mut conn = lock(&self.conn)?;
+            store::deliveries::prune_hook_deliveries(&mut conn, cutoff, keep, limit)
+        })
     }
 
     fn insert_activity(&self, item: &Activity) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        activity::store::insert_activity(&conn, item)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            activity::store::insert_activity(&conn, item)
+        })
     }
 
     fn list_activity(
@@ -1537,8 +1712,10 @@ impl Backend for SqliteBackend {
     }
 
     fn prune_activity(&self, team_id: &str, keep: i64) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        activity::store::prune_activity(&conn, team_id, keep)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            activity::store::prune_activity(&conn, team_id, keep)
+        })
     }
 
     fn job(&self, id: &str) -> AppResult<Option<Job>> {
@@ -1568,33 +1745,45 @@ impl Backend for SqliteBackend {
     }
 
     fn insert_job(&self, item: &Job) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        jobs::store::insert_job(&conn, item)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            jobs::store::insert_job(&conn, item)
+        })
     }
 
     fn mark_running(&self, id: &str) -> AppResult<bool> {
-        let conn = lock(&self.conn)?;
-        jobs::store::mark_running(&conn, id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            jobs::store::mark_running(&conn, id)
+        })
     }
 
     fn set_failed_hosts(&self, id: &str, failed_hosts: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        jobs::store::set_failed_hosts(&conn, id, failed_hosts)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            jobs::store::set_failed_hosts(&conn, id, failed_hosts)
+        })
     }
 
     fn set_job_parameters(&self, id: &str, parameters: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        jobs::store::set_job_parameters(&conn, id, parameters)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            jobs::store::set_job_parameters(&conn, id, parameters)
+        })
     }
 
     fn finish_job(&self, id: &str, status: &str) -> AppResult<bool> {
-        let conn = lock(&self.conn)?;
-        jobs::store::finish_job(&conn, id, status)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            jobs::store::finish_job(&conn, id, status)
+        })
     }
 
     fn prune_job_logs(&self, cutoff: &str, limit: i64) -> AppResult<jobs::store::PrunedJobLogs> {
-        let mut conn = lock(&self.conn)?;
-        jobs::store::prune_job_logs(&mut conn, cutoff, limit)
+        blocking(|| {
+            let mut conn = lock(&self.conn)?;
+            jobs::store::prune_job_logs(&mut conn, cutoff, limit)
+        })
     }
 
     fn prune_workflow_runs(
@@ -1602,23 +1791,31 @@ impl Backend for SqliteBackend {
         cutoff: &str,
         limit: i64,
     ) -> AppResult<workflows::store::PrunedWorkflowRuns> {
-        let mut conn = lock(&self.conn)?;
-        workflows::store::prune_workflow_runs(&mut conn, cutoff, limit)
+        blocking(|| {
+            let mut conn = lock(&self.conn)?;
+            workflows::store::prune_workflow_runs(&mut conn, cutoff, limit)
+        })
     }
 
     fn reconcile_interrupted(&self, line: &str) -> AppResult<jobs::store::Interrupted> {
-        let mut conn = lock(&self.conn)?;
-        jobs::store::reconcile_interrupted(&mut conn, line)
+        blocking(|| {
+            let mut conn = lock(&self.conn)?;
+            jobs::store::reconcile_interrupted(&mut conn, line)
+        })
     }
 
     fn insert_event(&self, job_id: &str, stream: &str, line: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        jobs::store::insert_event(&conn, job_id, stream, line)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            jobs::store::insert_event(&conn, job_id, stream, line)
+        })
     }
 
     fn insert_events(&self, job_id: &str, events: &[jobs::store::NewEvent<'_>]) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        jobs::store::insert_events(&conn, job_id, events)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            jobs::store::insert_events(&conn, job_id, events)
+        })
     }
 
     fn events_after(&self, job_id: &str, after: i64, limit: i64) -> AppResult<Vec<JobEvent>> {
@@ -1662,8 +1859,10 @@ impl Backend for SqliteBackend {
         runs: &[db::HostRun],
         at: &str,
     ) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        jobs::store::insert_host_results(&conn, job_id, team_id, inventory_id, runs, at)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            jobs::store::insert_host_results(&conn, job_id, team_id, inventory_id, runs, at)
+        })
     }
 
     fn host_history(
@@ -1704,18 +1903,24 @@ impl Backend for SqliteBackend {
     }
 
     fn insert_workflow_job(&self, item: &WorkflowJob) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        workflows::store::insert_workflow_job(&conn, item)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            workflows::store::insert_workflow_job(&conn, item)
+        })
     }
 
     fn set_workflow_status(&self, id: &str, status: &str, finish: bool) -> AppResult<bool> {
-        let conn = lock(&self.conn)?;
-        workflows::store::set_workflow_status(&conn, id, status, finish)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            workflows::store::set_workflow_status(&conn, id, status, finish)
+        })
     }
 
     fn insert_workflow_node(&self, workflow_job_id: &str, node_id: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        workflows::store::insert_workflow_node(&conn, workflow_job_id, node_id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            workflows::store::insert_workflow_node(&conn, workflow_job_id, node_id)
+        })
     }
 
     fn set_workflow_node(
@@ -1725,8 +1930,10 @@ impl Backend for SqliteBackend {
         phase: &str,
         job_id: Option<&str>,
     ) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        workflows::store::set_workflow_node(&conn, workflow_job_id, node_id, phase, job_id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            workflows::store::set_workflow_node(&conn, workflow_job_id, node_id, phase, job_id)
+        })
     }
 
     fn workflow_nodes(&self, workflow_job_id: &str) -> AppResult<Vec<WorkflowNodeRow>> {
@@ -1777,18 +1984,24 @@ impl Backend for SqliteBackend {
     }
 
     fn insert_workflow(&self, item: &Workflow) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        workflows::store::insert_workflow(&conn, item)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            workflows::store::insert_workflow(&conn, item)
+        })
     }
 
     fn update_workflow(&self, item: &Workflow, expected_version: Option<i64>) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        workflows::store::update_workflow(&conn, item, expected_version)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            workflows::store::update_workflow(&conn, item, expected_version)
+        })
     }
 
     fn delete_workflow(&self, id: &str, team_id: &str) -> AppResult<()> {
-        let mut conn = lock(&self.conn)?;
-        workflows::store::delete_workflow(&mut conn, id, team_id)
+        blocking(|| {
+            let mut conn = lock(&self.conn)?;
+            workflows::store::delete_workflow(&mut conn, id, team_id)
+        })
     }
 
     fn workflow_team(&self, id: &str) -> AppResult<Option<String>> {
@@ -1808,18 +2021,24 @@ impl Backend for SqliteBackend {
     }
 
     fn insert_schedule(&self, item: &Schedule) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        schedules::store::insert_schedule(&conn, item)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            schedules::store::insert_schedule(&conn, item)
+        })
     }
 
     fn update_schedule(&self, item: &Schedule) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        schedules::store::update_schedule(&conn, item)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            schedules::store::update_schedule(&conn, item)
+        })
     }
 
     fn delete_schedule(&self, id: &str, team_id: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        schedules::store::delete_schedule(&conn, id, team_id)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            schedules::store::delete_schedule(&conn, id, team_id)
+        })
     }
 
     fn set_schedule_enabled(
@@ -1830,25 +2049,31 @@ impl Backend for SqliteBackend {
         next_run_at: Option<&str>,
         occurrence_count: i64,
     ) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        schedules::store::set_schedule_enabled(
-            &conn,
-            id,
-            team_id,
-            enabled,
-            next_run_at,
-            occurrence_count,
-        )
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            schedules::store::set_schedule_enabled(
+                &conn,
+                id,
+                team_id,
+                enabled,
+                next_run_at,
+                occurrence_count,
+            )
+        })
     }
 
     fn claim_missed(&self, id: &str, team_id: &str) -> AppResult<Option<String>> {
-        let mut conn = lock(&self.conn)?;
-        schedules::store::claim_missed(&mut conn, id, team_id)
+        blocking(|| {
+            let mut conn = lock(&self.conn)?;
+            schedules::store::claim_missed(&mut conn, id, team_id)
+        })
     }
 
     fn restore_missed(&self, id: &str, team_id: &str, missed_at: &str) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        schedules::store::restore_missed(&conn, id, team_id, missed_at)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            schedules::store::restore_missed(&conn, id, team_id, missed_at)
+        })
     }
 
     fn due_schedules(&self, now: &str) -> AppResult<Vec<Schedule>> {
@@ -1861,18 +2086,24 @@ impl Backend for SqliteBackend {
         next_run_at: Option<&str>,
         occurrence_count: i64,
     ) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        schedules::store::advance_schedule(&conn, id, next_run_at, occurrence_count)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            schedules::store::advance_schedule(&conn, id, next_run_at, occurrence_count)
+        })
     }
 
     fn note_miss(&self, id: &str, missed_at: Option<&str>) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        schedules::store::note_miss(&conn, id, missed_at)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            schedules::store::note_miss(&conn, id, missed_at)
+        })
     }
 
     fn set_launch_block(&self, id: &str, reason: Option<&str>) -> AppResult<()> {
-        let conn = lock(&self.conn)?;
-        schedules::store::set_launch_block(&conn, id, reason)
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            schedules::store::set_launch_block(&conn, id, reason)
+        })
     }
 }
 
@@ -2288,18 +2519,22 @@ impl Backend for PostgresBackend {
         };
         let token_id: String = row.try_get(9)?;
         let expires_at: Option<String> = row.try_get(10)?;
+        let last_used_at: Option<String> = row.try_get(11)?;
         if db::has_expired(expires_at.as_deref()) {
             return Err(ApiError::TokenExpired);
         }
-        self.with_client(|client| async move {
-            client
-                .execute(
-                    &store::sql::postgres(identity_store::TOUCH_API_TOKEN),
-                    &[&token_id, &db::now()],
-                )
-                .await
-                .map_err(ApiError::from)
-        })?;
+        let now = db::now();
+        if db::token_touch_due(last_used_at.as_deref(), &now) {
+            self.with_client(|client| async move {
+                client
+                    .execute(
+                        &store::sql::postgres(identity_store::TOUCH_API_TOKEN),
+                        &[&token_id, &now],
+                    )
+                    .await
+                    .map_err(ApiError::from)
+            })?;
+        }
         Ok(Some(identity_store::row_user(&row)?))
     }
 
@@ -4732,12 +4967,23 @@ impl Backend for PostgresBackend {
                     &[&cutoff, &limit],
                 )
                 .await?;
-            let job_ids: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
-            let delete = store::sql::postgres(jobs::store::DELETE_JOB_EVENTS);
+            let candidates: Vec<String> = rows.iter().map(|row| row.get(0)).collect();
+            let delete = store::sql::postgres(jobs::store::DELETE_JOB_EVENTS_LIMIT);
+            let mut job_ids = Vec::new();
             let mut events = 0usize;
-            for id in &job_ids {
-                let affected = tx.execute(&delete, &[id]).await?;
+            let mut budget = jobs::store::PRUNE_MAX_ROWS;
+            for id in candidates {
+                if budget == 0 {
+                    break;
+                }
+                let wanted = budget;
+                let affected = tx.execute(&delete, &[&id, &wanted]).await?;
+                let removed = i64::try_from(affected).unwrap_or(i64::MAX);
                 events = events.saturating_add(usize::try_from(affected).unwrap_or(usize::MAX));
+                budget = budget.saturating_sub(removed);
+                if removed < wanted {
+                    job_ids.push(id);
+                }
             }
             tx.commit().await?;
             Ok(jobs::store::PrunedJobLogs { job_ids, events })

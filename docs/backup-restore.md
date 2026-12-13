@@ -8,7 +8,7 @@ The same backup works on both engines. A backup is always one SQLite file plus t
 
 SQLite runs with WAL and one writer connection behind a mutex. Reads take one of eight read-only connections from a pool instead of the writer. Every connection gets the same busy timeout, foreign keys, and journal mode. The readers also set `query_only`. A slow query does not hold the writer, and a write cannot make a plain read wait.
 
-The pool hands out one connection per read and returns it when the query ends. The query runs under `block_in_place`. A multi-threaded Tokio runtime then replaces the worker while it blocks, and the other requests keep running. Writes still take the single writer connection and keep their transaction scope. A restore drains the pool before it replaces the database. No reader then sees a half-written file.
+The pool hands out one connection per read and returns it when the query ends. The query runs under `block_in_place`. A multi-threaded Tokio runtime then replaces the worker while it blocks, and the other requests keep running. Writes take the single writer connection inside `block_in_place` too, so a waiting write does not stop a worker. A retention transaction deletes at most 20,000 event rows and releases the writer between batches. A restore drains the pool before it replaces the database. No reader then sees a half-written file.
 
 An administrator opens **Backup** in the sidebar. In the German UI the link is **Sicherung**.
 

@@ -40,7 +40,10 @@ pub(crate) const FINISHED_JOBS_WITH_EVENTS_BEFORE: &str = "SELECT id FROM jobs
      ORDER BY id
      LIMIT ?2";
 
-pub(crate) const DELETE_JOB_EVENTS: &str = "DELETE FROM job_events WHERE job_id = ?1";
+pub(crate) const DELETE_JOB_EVENTS_LIMIT: &str = "DELETE FROM job_events
+     WHERE id IN (SELECT id FROM job_events WHERE job_id = ?1 ORDER BY id LIMIT ?2)";
+
+pub(crate) const PRUNE_MAX_ROWS: i64 = 20_000;
 
 /// The line a startup reconciliation leaves on every job it marks failed.
 pub(crate) const RESTARTED_BEFORE_FINISH: &str = "The server restarted before this job finished.";
@@ -684,26 +687,37 @@ pub(crate) fn finish_job(c: &Connection, id: &str, status: &str) -> AppResult<bo
 
 /// Deletes the events of up to `limit` finished jobs older than `cutoff`.
 ///
-/// One transaction covers the batch and each job's events go in a single
-/// statement. A caller repeats the call until it returns no jobs, so the
-/// database lock is released between batches. The jobs row stays, so history,
-/// metrics and host results keep working. The work directories are removed by
-/// the caller.
+/// One transaction covers the batch, but it deletes at most `PRUNE_MAX_ROWS`
+/// event rows. Each job's events go through a bounded statement. A caller
+/// repeats the call while it returns rows, so the database lock is released
+/// between batches. The jobs row stays, so history, metrics and host results
+/// keep working. The work directories are removed by the caller.
 pub(crate) fn prune_job_logs(
     c: &mut Connection,
     cutoff: &str,
     limit: i64,
 ) -> AppResult<PrunedJobLogs> {
     let tx = c.transaction()?;
-    let job_ids: Vec<String> = sql::sqlite_all(
+    let candidates: Vec<String> = sql::sqlite_all(
         &tx,
         FINISHED_JOBS_WITH_EVENTS_BEFORE,
         params![cutoff, limit],
         |row| SqlRow::get(row, 0),
     )?;
+    let mut job_ids = Vec::new();
     let mut events = 0usize;
-    for id in &job_ids {
-        events = events.saturating_add(tx.execute(DELETE_JOB_EVENTS, [id])?);
+    let mut budget = PRUNE_MAX_ROWS;
+    for id in candidates {
+        if budget == 0 {
+            break;
+        }
+        let wanted = budget;
+        let removed = tx.execute(DELETE_JOB_EVENTS_LIMIT, params![id, wanted])?;
+        events = events.saturating_add(removed);
+        budget = budget.saturating_sub(i64::try_from(removed).unwrap_or(i64::MAX));
+        if i64::try_from(removed).unwrap_or(i64::MAX) < wanted {
+            job_ids.push(id);
+        }
     }
     tx.commit()?;
     Ok(PrunedJobLogs { job_ids, events })

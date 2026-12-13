@@ -1633,6 +1633,72 @@ fn the_prune_visits_only_finished_jobs_with_events_in_batches() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+#[test]
+fn the_prune_transaction_stays_within_the_row_bound() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("koreograf-prune-bound-{nanos}"));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let mut conn = crate::db::open(&dir.join("koreograf.db")).expect("database");
+    let cutoff = crate::db::minus_days(5).expect("cutoff");
+    let old = crate::db::minus_days(10).expect("old");
+    let tx = conn.transaction().expect("transaction");
+    tx.execute(
+        "INSERT INTO jobs (
+            id, team_id, name, tool, status, extra_vars, launched_by, trigger,
+            started_at, finished_at, created_at
+         ) VALUES ('bounded', 'team', 'Prune', 'shell', 'successful', '{}', 'admin',
+            'manual', ?1, ?1, ?1)",
+        rusqlite::params![old],
+    )
+    .expect("job");
+    {
+        let mut statement = tx
+            .prepare(
+                "INSERT INTO job_events (job_id, ts, stream, line)
+                 VALUES ('bounded', ?1, 'stdout', ?2)",
+            )
+            .expect("statement");
+        for index in 0..=crate::features::jobs::store::PRUNE_MAX_ROWS {
+            statement
+                .execute(rusqlite::params![old, format!("line-{index}")])
+                .expect("event");
+        }
+    }
+    tx.commit().expect("commit");
+
+    let first =
+        crate::features::jobs::store::prune_job_logs(&mut conn, &cutoff, 10).expect("first batch");
+    assert_eq!(
+        first.events,
+        usize::try_from(crate::features::jobs::store::PRUNE_MAX_ROWS).expect("bound")
+    );
+    assert!(first.job_ids.is_empty());
+
+    let second =
+        crate::features::jobs::store::prune_job_logs(&mut conn, &cutoff, 10).expect("second batch");
+    assert_eq!(second.events, 1);
+    assert_eq!(second.job_ids, vec!["bounded".to_string()]);
+
+    let third =
+        crate::features::jobs::store::prune_job_logs(&mut conn, &cutoff, 10).expect("third batch");
+    assert_eq!(third.events, 0);
+    assert!(third.job_ids.is_empty());
+    let left: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM job_events WHERE job_id = 'bounded'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("count");
+    assert_eq!(left, 0);
+
+    drop(conn);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 fn query_plan(conn: &rusqlite::Connection, sql: &str, params: &[&dyn rusqlite::ToSql]) -> String {
     let mut statement = conn
         .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))

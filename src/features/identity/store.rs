@@ -87,7 +87,8 @@ pub(crate) const LIST_API_TOKENS: &str =
 pub(crate) const DELETE_API_TOKEN: &str = "DELETE FROM api_tokens WHERE id = ?1 AND user_id = ?2";
 pub(crate) const USER_BY_API_TOKEN: &str =
     "SELECT u.id, u.username, u.display_name, u.password_hash,
-        u.auth_source, u.is_admin, u.disabled, u.created_at, u.email, t.id, t.expires_at
+        u.auth_source, u.is_admin, u.disabled, u.created_at, u.email, t.id, t.expires_at,
+        t.last_used_at
  FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?1";
 pub(crate) const API_TOKEN_READ_ONLY: &str = "SELECT t.scope, t.expires_at, u.disabled
  FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?1";
@@ -379,7 +380,14 @@ pub(crate) fn list_sessions(c: &Connection, user_id: &str) -> AppResult<Vec<db::
     })
 }
 
-pub(crate) fn user_by_session(c: &Connection, token: &str) -> AppResult<Option<User>> {
+pub(crate) struct SessionLookup {
+    pub(crate) user: User,
+    pub(crate) expires_at: String,
+    pub(crate) session_id: String,
+    pub(crate) last_seen_at: Option<String>,
+}
+
+pub(crate) fn session_lookup(c: &Connection, token: &str) -> AppResult<Option<SessionLookup>> {
     let found = sql::sqlite_opt(c, USER_BY_SESSION, [token], |row| {
         Ok((
             row_user(row)?,
@@ -388,18 +396,19 @@ pub(crate) fn user_by_session(c: &Connection, token: &str) -> AppResult<Option<U
             SqlRow::get::<Option<String>>(row, 11)?,
         ))
     })?;
-    let Some((user, expires, session_id, last_seen_at)) = found else {
-        return Ok(None);
-    };
-    let now = db::now();
-    if expires < now {
-        delete_session(c, token)?;
-        return Ok(None);
-    }
-    if db::session_touch_due(last_seen_at.as_deref(), &now) {
-        c.execute(TOUCH_SESSION, params![session_id, now])?;
-    }
-    Ok(Some(user))
+    Ok(found.map(
+        |(user, expires_at, session_id, last_seen_at)| SessionLookup {
+            user,
+            expires_at,
+            session_id,
+            last_seen_at,
+        },
+    ))
+}
+
+pub(crate) fn touch_session(c: &Connection, id: &str, now: &str) -> AppResult<()> {
+    c.execute(TOUCH_SESSION, params![id, now])?;
+    Ok(())
 }
 
 pub(crate) fn create_api_token(
@@ -450,22 +459,38 @@ pub(crate) fn api_token_read_only(c: &Connection, token_hash: &str) -> AppResult
     ))
 }
 
-pub(crate) fn user_by_api_token(c: &Connection, token_hash: &str) -> AppResult<Option<User>> {
+pub(crate) struct ApiTokenLookup {
+    pub(crate) user: User,
+    pub(crate) token_id: String,
+    pub(crate) expires_at: Option<String>,
+    pub(crate) last_used_at: Option<String>,
+}
+
+pub(crate) fn api_token_lookup(
+    c: &Connection,
+    token_hash: &str,
+) -> AppResult<Option<ApiTokenLookup>> {
     let found = sql::sqlite_opt(c, USER_BY_API_TOKEN, [token_hash], |row| {
         Ok((
             row_user(row)?,
             SqlRow::get::<String>(row, 9)?,
             SqlRow::get::<Option<String>>(row, 10)?,
+            SqlRow::get::<Option<String>>(row, 11)?,
         ))
     })?;
-    let Some((user, token_id, expires_at)) = found else {
-        return Ok(None);
-    };
-    if db::has_expired(expires_at.as_deref()) {
-        return Err(ApiError::TokenExpired);
-    }
-    c.execute(TOUCH_API_TOKEN, params![token_id, db::now()])?;
-    Ok(Some(user))
+    Ok(found.map(
+        |(user, token_id, expires_at, last_used_at)| ApiTokenLookup {
+            user,
+            token_id,
+            expires_at,
+            last_used_at,
+        },
+    ))
+}
+
+pub(crate) fn touch_api_token(c: &Connection, id: &str, now: &str) -> AppResult<()> {
+    c.execute(TOUCH_API_TOKEN, params![id, now])?;
+    Ok(())
 }
 
 pub(crate) fn row_user<R: SqlRow>(row: &R) -> AppResult<User> {
