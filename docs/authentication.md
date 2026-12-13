@@ -96,7 +96,7 @@ The job timeout is 30 to 86400 seconds. The runner mode is `auto`, `docker`, or 
 
 ## API tokens
 
-A signed-in user creates and revokes personal API tokens under **My account** (German: **Mein Konto**). `GET /api/me/tokens` lists the caller's tokens with the name, prefix, `scope`, `created_at`, `last_used_at`, `expires_at`, and the derived `expired`. `POST /api/me/tokens` takes a `name`, an optional `scope` (`read` or `write`, default `write`), and an optional `expires_in_days` from 1 to 3650. The default is 90 days. `0` or `null` creates a token without expiry. Existing tokens without a value stay valid.
+A signed-in user creates and revokes personal API tokens under **My account** (German: **Mein Konto**). `GET /api/me/tokens` lists the caller's tokens with the name, prefix, `scope`, `created_at`, `last_used_at`, `expires_at`, and the derived `expired`. A request with a token moves `last_used_at` at most once per minute. `POST /api/me/tokens` takes a `name`, an optional `scope` (`read` or `write`, default `write`), and an optional `expires_in_days` from 1 to 3650. The default is 90 days. `0` or `null` creates a token without expiry. Existing tokens without a value stay valid.
 
 A scope other than `read` or `write` is 400 `token_scope_is_read_or_write`. The response returns the secret once. `DELETE /api/me/tokens/{id}` revokes one token owned by the caller, including an expired one. Another user's id is 404. An expired token answers 401 `token_expired` without updating `last_used_at`. An administrator cannot read or mint another user's tokens.
 

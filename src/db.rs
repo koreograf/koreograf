@@ -554,6 +554,10 @@ pub(crate) fn session_touch_due(last_seen_at: Option<&str>, now: &str) -> bool {
     now.duration_since(last).as_secs() >= SESSION_TOUCH_SECS
 }
 
+pub(crate) fn token_touch_due(last_used_at: Option<&str>, now: &str) -> bool {
+    session_touch_due(last_used_at, now)
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct UserMembership {
     pub team_id: String,

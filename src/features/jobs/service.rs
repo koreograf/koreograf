@@ -1168,7 +1168,8 @@ fn capture_credential_list(
 }
 
 /// Jobs per database batch. The lock is released between batches so a long
-/// history does not stall another request.
+/// history does not stall another request. Each transaction deletes at most
+/// `store::PRUNE_MAX_ROWS` event rows.
 const PRUNE_BATCH: i64 = 500;
 
 /// Removes the event stream and work directory of finished jobs past
@@ -1189,15 +1190,11 @@ pub(crate) fn prune_finished_job_logs(state: &crate::AppState) -> AppResult<()> 
     let mut events = 0usize;
     loop {
         let batch = state.store().prune_job_logs(&cutoff, PRUNE_BATCH)?;
-        if batch.job_ids.is_empty() {
+        if batch.events == 0 {
             break;
         }
         jobs = jobs.saturating_add(batch.job_ids.len());
         events = events.saturating_add(batch.events);
-        if batch.job_ids.len() < usize::try_from(PRUNE_BATCH).unwrap_or(usize::MAX) {
-            break;
-        }
-        // Leave a gap for another request before taking the lock again.
         std::thread::yield_now();
     }
     let directories = prune_job_work_dirs(state, &cutoff)?;
