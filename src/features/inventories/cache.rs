@@ -14,6 +14,7 @@ use super::service::{self, constructed_input_data};
 
 pub(crate) const INVENTORY_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CACHE_ENTRIES: usize = 64;
+const MAX_STATIC_CACHE_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct InventoryKey {
@@ -42,6 +43,22 @@ fn hash_text(text: &str) -> u64 {
 
 /// A revision of the stored input inventory. The hash covers every field the
 /// evaluation reads, so a body, source, or variable change is a cache miss.
+pub(crate) fn inventory_version(c: &dyn Backend, input: &Inventory) -> AppResult<String> {
+    let mut hasher = DefaultHasher::new();
+    input.last_sync_at.hash(&mut hasher);
+    let sources = c.list_inventory_sources(&input.id)?;
+    if sources.is_empty() {
+        input.body.hash(&mut hasher);
+        input.vars_json.hash(&mut hasher);
+    }
+    for source in sources {
+        source.body.hash(&mut hasher);
+        source.vars_json.hash(&mut hasher);
+        source.kind.hash(&mut hasher);
+    }
+    Ok(format!("{}:{:x}", input.last_sync_at, hasher.finish()))
+}
+
 pub(crate) fn input_versions(c: &dyn Backend, input_ids: &[String]) -> AppResult<Vec<String>> {
     let mut versions = Vec::with_capacity(input_ids.len());
     for input_id in input_ids {
@@ -49,16 +66,7 @@ pub(crate) fn input_versions(c: &dyn Backend, input_ids: &[String]) -> AppResult
             versions.push(format!("{input_id}:missing"));
             continue;
         };
-        let mut hasher = DefaultHasher::new();
-        input.body.hash(&mut hasher);
-        input.vars_json.hash(&mut hasher);
-        input.last_sync_at.hash(&mut hasher);
-        for source in c.list_inventory_sources(input_id)? {
-            source.body.hash(&mut hasher);
-            source.vars_json.hash(&mut hasher);
-            source.kind.hash(&mut hasher);
-        }
-        versions.push(format!("{}:{:x}", input.last_sync_at, hasher.finish()));
+        versions.push(inventory_version(c, &input)?);
     }
     Ok(versions)
 }
@@ -196,6 +204,209 @@ pub(crate) fn constructed_counts(
     cache.counts(&key)
 }
 
+pub(crate) fn static_key(c: &dyn Backend, item: &Inventory) -> AppResult<InventoryKey> {
+    let input_ids = [item.id.clone()];
+    let version = inventory_version(c, item)?;
+    Ok(key(&input_ids, &[version], ""))
+}
+
+pub(crate) struct StaticEntry {
+    data: Arc<InventoryData>,
+    source_hosts: Vec<usize>,
+    hosts: usize,
+    groups: usize,
+}
+
+impl StaticEntry {
+    pub(crate) fn source_hosts(&self) -> &[usize] {
+        &self.source_hosts
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct StaticCache {
+    entries: Mutex<HashMap<InventoryKey, (Arc<StaticEntry>, usize)>>,
+    gates: Mutex<HashMap<InventoryKey, Arc<Mutex<()>>>>,
+}
+
+impl StaticCache {
+    fn entry(&self, key: &InventoryKey) -> AppResult<Option<Arc<StaticEntry>>> {
+        self.entries
+            .lock()
+            .map(|entries| entries.get(key).map(|(entry, _)| entry.clone()))
+            .map_err(|_| ApiError::Internal("inventory cache lock is damaged".into()))
+    }
+
+    fn insert_entry(&self, key: InventoryKey, entry: Arc<StaticEntry>) -> AppResult<()> {
+        let weight = data_bytes(&entry.data);
+        let mut entries = self
+            .entries
+            .lock()
+            .map_err(|_| ApiError::Internal("inventory cache lock is damaged".into()))?;
+        let used: usize = entries.values().map(|(_, weight)| *weight).sum();
+        if entries.len() >= MAX_CACHE_ENTRIES
+            || used.saturating_add(weight) > MAX_STATIC_CACHE_BYTES
+        {
+            entries.clear();
+        }
+        if weight <= MAX_STATIC_CACHE_BYTES {
+            entries.insert(key, (entry, weight));
+        }
+        Ok(())
+    }
+
+    fn key_lock(&self, key: &InventoryKey) -> AppResult<Arc<Mutex<()>>> {
+        let mut entries = self
+            .gates
+            .lock()
+            .map_err(|_| ApiError::Internal("inventory cache lock is damaged".into()))?;
+        if let Some(lock) = entries.get(key) {
+            return Ok(lock.clone());
+        }
+        entries.retain(|_, lock| Arc::strong_count(lock) > 1);
+        if entries.len() >= MAX_CACHE_ENTRIES {
+            entries.clear();
+        }
+        let lock = Arc::new(Mutex::new(()));
+        entries.insert(key.clone(), lock.clone());
+        Ok(lock)
+    }
+
+    #[cfg(feature = "test-helpers")]
+    pub(crate) fn clear(&self) {
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.clear();
+        }
+        if let Ok(mut entries) = self.gates.lock() {
+            entries.clear();
+        }
+    }
+}
+
+fn data_bytes(data: &InventoryData) -> usize {
+    let hosts: usize = data
+        .hosts
+        .iter()
+        .map(|host| {
+            host.name.len()
+                + host.groups.iter().map(String::len).sum::<usize>()
+                + host
+                    .vars
+                    .iter()
+                    .map(|(key, value)| key.len() + value.len())
+                    .sum::<usize>()
+                + host.unsafe_vars.iter().map(String::len).sum::<usize>()
+                + host.masked.iter().map(String::len).sum::<usize>()
+        })
+        .sum();
+    let groups: usize = data
+        .groups
+        .iter()
+        .map(|group| {
+            group.name.len()
+                + group.children.iter().map(String::len).sum::<usize>()
+                + group
+                    .vars
+                    .iter()
+                    .map(|(key, value)| key.len() + value.len())
+                    .sum::<usize>()
+                + group.unsafe_vars.iter().map(String::len).sum::<usize>()
+                + group.masked.iter().map(String::len).sum::<usize>()
+        })
+        .sum();
+    hosts + groups
+}
+
+pub(crate) fn static_entry(
+    c: &dyn Backend,
+    cache: &StaticCache,
+    item: &Inventory,
+) -> AppResult<Arc<StaticEntry>> {
+    let key = static_key(c, item)?;
+    if let Some(entry) = cache.entry(&key)? {
+        return Ok(entry);
+    }
+    let gate = cache.key_lock(&key)?;
+    let _guard = gate
+        .lock()
+        .map_err(|_| ApiError::Internal("inventory cache lock is damaged".into()))?;
+    if let Some(entry) = cache.entry(&key)? {
+        return Ok(entry);
+    }
+    let parsed = service::static_inventory(c, item)?;
+    let data = Arc::new(parsed.data);
+    let entry = Arc::new(StaticEntry {
+        hosts: data.hosts.len(),
+        groups: service::group_count(&data),
+        source_hosts: parsed.source_hosts,
+        data,
+    });
+    cache.insert_entry(key, entry.clone())?;
+    Ok(entry)
+}
+
+pub(crate) fn static_data(
+    c: &dyn Backend,
+    cache: &StaticCache,
+    item: &Inventory,
+) -> AppResult<Arc<InventoryData>> {
+    Ok(static_entry(c, cache, item)?.data.clone())
+}
+
+#[derive(Default)]
+pub(crate) struct InventoryCache {
+    constructed: ConstructedCache,
+    statics: StaticCache,
+}
+
+pub(crate) struct InventoryCounts {
+    pub hosts: usize,
+    pub groups: usize,
+    pub source_hosts: Vec<usize>,
+}
+
+impl InventoryCache {
+    pub(crate) fn constructed(&self) -> &ConstructedCache {
+        &self.constructed
+    }
+
+    #[cfg(feature = "test-helpers")]
+    pub(crate) fn clear_static(&self) {
+        self.statics.clear();
+    }
+
+    pub(crate) fn data(&self, c: &dyn Backend, item: &Inventory) -> AppResult<Arc<InventoryData>> {
+        if item.source_kind == "constructed" {
+            constructed_data(c, &self.constructed, item)
+        } else {
+            static_data(c, &self.statics, item)
+        }
+    }
+
+    pub(crate) fn counts(&self, c: &dyn Backend, item: &Inventory) -> AppResult<InventoryCounts> {
+        if item.source_kind == "constructed" {
+            let (hosts, groups) = match constructed_counts(c, &self.constructed, item)? {
+                Some(counts) => counts,
+                None => {
+                    let data = constructed_data(c, &self.constructed, item)?;
+                    (data.hosts.len(), service::group_count(&data))
+                }
+            };
+            return Ok(InventoryCounts {
+                hosts,
+                groups,
+                source_hosts: Vec::new(),
+            });
+        }
+        let entry = static_entry(c, &self.statics, item)?;
+        Ok(InventoryCounts {
+            hosts: entry.hosts,
+            groups: entry.groups,
+            source_hosts: entry.source_hosts().to_vec(),
+        })
+    }
+}
+
 pub(crate) fn constructed_preview(
     c: &dyn Backend,
     cache: &ConstructedCache,
@@ -271,12 +482,7 @@ pub(crate) async fn inventory_data(
     item: Inventory,
 ) -> AppResult<Arc<InventoryData>> {
     run_blocking(state, move |state| {
-        if item.source_kind == "constructed" {
-            let cache = &state.constructed_cache;
-            constructed_data(state.store(), cache, &item)
-        } else {
-            service::inventory_data(state.store(), &item).map(Arc::new)
-        }
+        state.inventory_cache.data(state.store(), &item)
     })
     .await
 }
