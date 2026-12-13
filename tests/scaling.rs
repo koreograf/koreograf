@@ -9,6 +9,7 @@
     reason = "the scaling tests use fixed fixture sizes and long arrange blocks"
 )]
 
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use koreograf::bench::{
@@ -16,6 +17,12 @@ use koreograf::bench::{
     InventoryListFixture, InventoryParseFixture, JobListFixture, LogFixture,
 };
 use tempfile::TempDir;
+
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|poison| poison.into_inner())
+}
 
 const RUNS: usize = 5;
 const MAX_RATIO: f64 = 3.0;
@@ -74,6 +81,7 @@ fn assert_prepared_linear<T, U>(
 
 #[test]
 fn constructed_apply_grows_linearly() {
+    let _serial = serial();
     let small = ConstructedFixture::new(5_000, 5, 2_500);
     let large = ConstructedFixture::new(10_000, 5, 5_000);
     assert_linear(
@@ -88,6 +96,7 @@ fn constructed_apply_grows_linearly() {
 
 #[test]
 fn inventory_parse_grows_linearly() {
+    let _serial = serial();
     let small = InventoryParseFixture::new(8_000, 10);
     let large = InventoryParseFixture::new(16_000, 10);
     assert_linear(
@@ -102,6 +111,7 @@ fn inventory_parse_grows_linearly() {
 
 #[test]
 fn inventory_pages_grow_linearly() {
+    let _serial = serial();
     let small = HostPageFixture::new(2_000, 50);
     let large = HostPageFixture::new(4_000, 50);
     assert_linear(
@@ -126,6 +136,7 @@ fn inventory_pages_grow_linearly() {
 
 #[test]
 fn job_list_grows_linearly() {
+    let _serial = serial();
     let small = JobListFixture::new(5_000).expect("job list fixture");
     let large = JobListFixture::new(10_000).expect("job list fixture");
     assert_linear(
@@ -140,6 +151,7 @@ fn job_list_grows_linearly() {
 
 #[test]
 fn job_output_grows_linearly() {
+    let _serial = serial();
     let small = EventFixture::new(20_000).expect("event fixture");
     let large = EventFixture::new(40_000).expect("event fixture");
     assert_linear(
@@ -154,6 +166,7 @@ fn job_output_grows_linearly() {
 
 #[test]
 fn activity_prune_grows_linearly() {
+    let _serial = serial();
     assert_prepared_linear(
         || ActivityFixture::new(5_000).expect("activity fixture"),
         |fixture| fixture.prune(100).expect("activity prune"),
@@ -164,6 +177,7 @@ fn activity_prune_grows_linearly() {
 
 #[test]
 fn job_log_prune_grows_linearly() {
+    let _serial = serial();
     assert_prepared_linear(
         || LogFixture::new(2_000, 5).expect("log fixture"),
         |fixture| {
@@ -178,6 +192,7 @@ fn job_log_prune_grows_linearly() {
 
 #[test]
 fn cache_size_walk_grows_linearly() {
+    let _serial = serial();
     let small_dir = TempDir::new().expect("cache temp dir");
     build_cache(small_dir.path(), 1, 2_000).expect("cache files");
     let large_dir = TempDir::new().expect("cache temp dir");
@@ -194,6 +209,7 @@ fn cache_size_walk_grows_linearly() {
 
 #[test]
 fn constructed_evaluations_match_the_host_rule_product() {
+    let _serial = serial();
     let fixture = ConstructedFixture::new(10, 10, 5);
     koreograf::reset_constructed_evaluation_count();
     fixture.apply().expect("constructed apply");
@@ -206,6 +222,7 @@ fn constructed_evaluations_match_the_host_rule_product() {
 
 #[test]
 fn inventory_list_parses_each_inventory_once() {
+    let _serial = serial();
     let fixture = InventoryListFixture::new(30, 20).expect("inventory list fixture");
     koreograf::reset_inventory_parse_count();
     let _ = fixture.summary();
@@ -214,6 +231,7 @@ fn inventory_list_parses_each_inventory_once() {
 
 #[test]
 fn job_list_returns_a_bounded_page_and_the_team_total() {
+    let _serial = serial();
     let fixture = JobListFixture::new(100).expect("job list fixture");
     let (shown, total) = fixture.list().expect("job list");
     assert_eq!(shown, 50);
@@ -222,12 +240,14 @@ fn job_list_returns_a_bounded_page_and_the_team_total() {
 
 #[test]
 fn job_event_page_visits_a_bounded_number_of_rows() {
+    let _serial = serial();
     let fixture = EventFixture::new(50_000).expect("event fixture");
     assert_eq!(fixture.page().expect("event page"), 2_001);
 }
 
 #[test]
 fn activity_insert_and_prune_count_the_rows_they_touch() {
+    let _serial = serial();
     let mut fixture = ActivityFixture::new(10).expect("activity fixture");
     for _ in 0..5 {
         fixture.insert_one().expect("activity insert");
@@ -239,6 +259,7 @@ fn activity_insert_and_prune_count_the_rows_they_touch() {
 
 #[test]
 fn job_log_prune_reports_every_inserted_row() {
+    let _serial = serial();
     let fixture = LogFixture::new(20, 10).expect("log fixture");
     let (jobs, events) = fixture.prune(20).expect("log prune");
     assert_eq!(jobs, 20);
@@ -247,6 +268,7 @@ fn job_log_prune_reports_every_inserted_row() {
 
 #[test]
 fn cache_totals_walk_the_cache_once_per_call() {
+    let _serial = serial();
     let dir = TempDir::new().expect("cache temp dir");
     build_cache(dir.path(), 1, 20).expect("cache files");
     koreograf::reset_cache_walks_for_test("team-0");
