@@ -751,6 +751,59 @@ async fn host_ansible_detail_is_bounded_censored_and_past_the_cap() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn job_events_stream_reaches_the_end_event() {
+    let harness = TestApp::boot("events-end", Options::default());
+    let app = harness.app.clone();
+    let (cookie, team) = sign_in(&app).await;
+    let parameters = json!({"tool": "shell", "extra_vars": {}});
+    seed_finished_job(
+        &harness,
+        "sse-job",
+        &team,
+        None,
+        "shell",
+        "successful",
+        &parameters,
+        &json!([]),
+    )
+    .await;
+    harness
+        .execute_sql(
+            "INSERT INTO job_events (job_id, ts, stream, line)
+             VALUES ('sse-job', '2026-01-01T00:00:01Z', 'stdout', 'sse-line')",
+        )
+        .await;
+
+    let (status, stream, _) = call(
+        &app,
+        "GET",
+        "/api/v1/jobs/sse-job/events?after=0",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{stream}");
+    let stream = stream.as_str().expect("event stream");
+    let names = stream
+        .lines()
+        .filter_map(|line| line.strip_prefix("event: "))
+        .collect::<Vec<_>>();
+    assert_eq!(names.first(), Some(&"log"), "{stream}");
+    assert_eq!(names.last(), Some(&"end"), "{stream}");
+    let data = stream
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .map(|line| serde_json::from_str::<Value>(line).expect("event data"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        data.last(),
+        Some(&json!({"status": "successful", "finished_at": "2026-01-01T00:01:00Z"})),
+        "{stream}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn structured_ansible_events_stay_out_of_the_raw_log() {
     let harness = TestApp::boot("structured", Options::default());
     let app = harness.app.clone();

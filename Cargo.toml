@@ -14,7 +14,6 @@ test-helpers = []
 
 [dependencies]
 anyhow = "1"
-async-stream = "0.3"
 aws-lc-rs = { version = "1.18.2", default-features = false, features = ["aws-lc-sys"] }
 axum = "0.8"
 base64 = "0.23"
