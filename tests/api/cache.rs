@@ -331,3 +331,47 @@ async fn a_pending_job_blocks_the_clear_until_it_finishes() {
     assert_eq!(activity(&app, &cookie, &team).await["total"], 1);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_cache_request_waits_for_the_full_report() {
+    let harness = TestApp::boot("cache-first", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+    let (cookie, team) = harness.sign_in().await;
+    let root = dir.join("cache").join(&team);
+    let files = root.join("collections/ansible_collections/acme/tools/files");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(
+        root.join("collections/ansible_collections/acme/tools/MANIFEST.json"),
+        br#"{"collection_info":{"version":"1.2.3"}}"#,
+    )
+    .unwrap();
+    for index in 0..25_000 {
+        std::fs::write(files.join(format!("file-{index}")), b"x").unwrap();
+    }
+
+    let (status, report, _) = call(
+        &app,
+        "GET",
+        "/api/v1/cache",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert!(
+        report["collections_bytes"].as_u64().unwrap() >= 25_000,
+        "{report}"
+    );
+    assert!(
+        report["collections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["name"] == "acme.tools"),
+        "{report}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
