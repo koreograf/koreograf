@@ -13,9 +13,10 @@ use tokio_postgres::{Client, Row};
 use crate::config::{DatabaseConfig, PostgresConfig, SslMode};
 use crate::db::{
     self, ApiToken, ApiTokenTimes, Credential, CredentialUsage, Delivery, Environment, Hook,
-    Inventory, InventorySource, InventorySync, Job, JobEvent, JobQuery, Member, NewDelivery,
-    Organization, Project, Schedule, ServiceAccount, Session, Team, Template, TemplateGroup,
-    TemplateGroupDraft, User, UserMembership, Workflow, WorkflowJob, WorkflowNodeRow,
+    Inventory, InventorySource, InventorySync, Job, JobEvent, JobQuery, MailDelivery, Member,
+    NewDelivery, NewMailDelivery, Organization, Project, Schedule, ServiceAccount, Session, Team,
+    Template, TemplateGroup, TemplateGroupDraft, User, UserMembership, Workflow, WorkflowJob,
+    WorkflowNodeRow,
 };
 use crate::error::{ApiError, AppResult};
 use crate::features::activity::{self as activity, Activity, ActivityQuery};
@@ -399,6 +400,9 @@ pub(crate) trait Backend: Send + Sync {
     fn list_deliveries(&self, team_id: &str, limit: i64) -> AppResult<Vec<Delivery>>;
     fn insert_delivery(&self, item: &NewDelivery<'_>) -> AppResult<()>;
     fn prune_hook_deliveries(&self, cutoff: &str, keep: i64, limit: i64) -> AppResult<usize>;
+    fn list_mail_deliveries(&self, team_id: &str, limit: i64) -> AppResult<Vec<MailDelivery>>;
+    fn insert_mail_delivery(&self, item: &NewMailDelivery<'_>) -> AppResult<()>;
+    fn prune_mail_deliveries(&self, cutoff: &str, keep: i64, limit: i64) -> AppResult<usize>;
     fn insert_activity(&self, item: &Activity) -> AppResult<()>;
     fn list_activity(
         &self,
@@ -1713,6 +1717,26 @@ impl Backend for SqliteBackend {
         blocking(|| {
             let mut conn = lock(&self.conn)?;
             store::deliveries::prune_hook_deliveries(&mut conn, cutoff, keep, limit)
+        })
+    }
+
+    fn list_mail_deliveries(&self, team_id: &str, limit: i64) -> AppResult<Vec<MailDelivery>> {
+        self.with_read(|conn| {
+            crate::features::mail::store::list_mail_deliveries(conn, team_id, limit)
+        })
+    }
+
+    fn insert_mail_delivery(&self, item: &NewMailDelivery<'_>) -> AppResult<()> {
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            crate::features::mail::store::insert_mail_delivery(&conn, item)
+        })
+    }
+
+    fn prune_mail_deliveries(&self, cutoff: &str, keep: i64, limit: i64) -> AppResult<usize> {
+        blocking(|| {
+            let mut conn = lock(&self.conn)?;
+            crate::features::mail::store::prune_mail_deliveries(&mut conn, cutoff, keep, limit)
         })
     }
 
@@ -4329,6 +4353,8 @@ impl Backend for PostgresBackend {
                         &item.prompt_fields,
                         &item.group_id,
                         &(item.fact_cache as i32),
+                        &item.notify_recipients,
+                        &item.notify_events,
                     ],
                 )
                 .await?;
@@ -4369,6 +4395,8 @@ impl Backend for PostgresBackend {
                         &item.prompt_fields,
                         &item.group_id,
                         &(item.fact_cache as i32),
+                        &item.notify_recipients,
+                        &item.notify_events,
                     ],
                 )
                 .await?;
@@ -4712,6 +4740,71 @@ impl Backend for PostgresBackend {
                 let over_limit = tx
                     .execute(
                         &store::sql::postgres(store::deliveries::PRUNE_OVER_LIMIT_DELIVERIES),
+                        &[&keep, &remaining],
+                    )
+                    .await?;
+                removed = removed.saturating_add(usize::try_from(over_limit).unwrap_or(usize::MAX));
+            }
+            tx.commit().await?;
+            Ok(removed)
+        })
+    }
+
+    fn list_mail_deliveries(&self, team_id: &str, limit: i64) -> AppResult<Vec<MailDelivery>> {
+        self.with_client(|client| async move {
+            let rows = client
+                .query(
+                    &store::sql::postgres(crate::features::mail::store::LIST_MAIL_DELIVERIES),
+                    &[&team_id, &limit],
+                )
+                .await?;
+            rows.iter()
+                .map(crate::features::mail::store::row_mail_delivery)
+                .collect()
+        })
+    }
+
+    fn insert_mail_delivery(&self, item: &NewMailDelivery<'_>) -> AppResult<()> {
+        self.with_client(|client| async move {
+            client
+                .execute(
+                    &store::sql::postgres(crate::features::mail::store::INSERT_MAIL_DELIVERY),
+                    &[
+                        &item.id,
+                        &item.team_id,
+                        &item.kind,
+                        &item.target_id,
+                        &item.template_name,
+                        &item.recipients,
+                        &item.status,
+                        &item.error,
+                        &db::now(),
+                    ],
+                )
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn prune_mail_deliveries(&self, cutoff: &str, keep: i64, limit: i64) -> AppResult<usize> {
+        self.with_client(|mut client| async move {
+            let tx = client.transaction().await?;
+            let expired = tx
+                .execute(
+                    &store::sql::postgres(
+                        crate::features::mail::store::PRUNE_EXPIRED_MAIL_DELIVERIES,
+                    ),
+                    &[&cutoff, &limit],
+                )
+                .await?;
+            let mut removed = usize::try_from(expired).unwrap_or(usize::MAX);
+            let remaining = limit.saturating_sub(i64::try_from(removed).unwrap_or(limit));
+            if remaining > 0 {
+                let over_limit = tx
+                    .execute(
+                        &store::sql::postgres(
+                            crate::features::mail::store::PRUNE_OVER_LIMIT_MAIL_DELIVERIES,
+                        ),
                         &[&keep, &remaining],
                     )
                     .await?;
@@ -5098,6 +5191,7 @@ impl Backend for PostgresBackend {
                     &[],
                 )
                 .await?;
+            let mut workflow_run_ids = Vec::with_capacity(runs.len());
             for row in &runs {
                 let id: String = row.get(0);
                 tx.execute(
@@ -5110,11 +5204,14 @@ impl Backend for PostgresBackend {
                     &[&id],
                 )
                 .await?;
+                workflow_run_ids.push(id);
             }
+            let workflow_jobs = i64::try_from(workflow_run_ids.len()).unwrap_or(i64::MAX);
             tx.commit().await?;
             Ok(jobs::store::Interrupted {
                 job_ids,
-                workflow_jobs: i64::try_from(runs.len()).unwrap_or(i64::MAX),
+                workflow_run_ids,
+                workflow_jobs,
             })
         })
     }
@@ -5633,6 +5730,8 @@ impl Backend for PostgresBackend {
                         &item.created_at,
                         &(item.admin_saved as i32),
                         &item.version,
+                        &item.notify_recipients,
+                        &item.notify_events,
                     ],
                 )
                 .await?;
@@ -5653,6 +5752,8 @@ impl Backend for PostgresBackend {
                         &item.graph,
                         &(item.admin_saved as i32),
                         &expected_version,
+                        &item.notify_recipients,
+                        &item.notify_events,
                     ],
                 )
                 .await?;

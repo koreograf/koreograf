@@ -57,8 +57,9 @@ use crate::features::jobs::store::Interrupted;
 use crate::runner::RunningProc;
 
 pub use config::{
-    database_from_env, parse_database_config, Config, CookieSecure, DatabaseConfig, LdapConfig,
-    LocalJobs, PostgresConfig, RunnerMode, SslMode,
+    database_from_env, parse_database_config, parse_smtp_config, Config, CookieSecure,
+    DatabaseConfig, LdapConfig, LocalJobs, PostgresConfig, RunnerMode, SmtpConfig, SmtpTls,
+    SslMode,
 };
 pub use datalock::lock_data_directory;
 pub use entrypoint::{entrypoint, entrypoint_requested};
@@ -264,7 +265,7 @@ where
 
 /// Print the runner preflight and return the process exit code.
 pub async fn doctor() -> anyhow::Result<i32> {
-    let cfg = Config::from_env();
+    let cfg = Config::from_env()?;
     let mode = features::operations::configured_mode(&cfg);
     let report = preflight::check(mode, cfg.container_image).await;
     println!("{}", report.log_block());
@@ -521,6 +522,7 @@ pub fn boot_with(mut cfg: Config, database: DatabaseConfig) -> anyhow::Result<Sh
     // directory. Local runs then miss wrapper.sh and the other job files.
     cfg.data_dir = std::path::absolute(&cfg.data_dir)?;
     crate::http::warn_public_urls(&cfg);
+    crate::features::mail::warn_plain(&cfg);
     runner::scrub_job_dirs(&cfg.data_dir);
     let catalogs = i18n::load(&cfg.web_dir)?;
     let backend = backend::open(&database, &cfg.data_dir)?;
@@ -555,7 +557,13 @@ pub fn boot_with(mut cfg: Config, database: DatabaseConfig) -> anyhow::Result<Sh
     });
     // No runner exists before the port opens, so anything still pending or
     // running belongs to the previous process.
-    state.reconcile_interrupted()?;
+    let interrupted = state.reconcile_interrupted()?;
+    for id in &interrupted.job_ids {
+        crate::features::mail::notify_job(&state, id);
+    }
+    for id in &interrupted.workflow_run_ids {
+        crate::features::mail::notify_workflow(&state, id);
+    }
     if state.engine() == "sqlite" {
         features::credentials::backfill_netbox_urls(&state)?;
     }

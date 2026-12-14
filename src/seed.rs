@@ -671,6 +671,8 @@ fn seed_demo_workflow<S: SeedStore + ?Sized>(
         created_at: db::now(),
         admin_saved: true,
         version: 1,
+        notify_recipients: "[]".into(),
+        notify_events: "failed".into(),
     })?;
     Ok(workflow_id)
 }
@@ -734,6 +736,8 @@ fn insert_template<S: SeedStore + ?Sized>(store: &S, item: DemoTemplate<'_>) -> 
         prompt_fields: "[]".into(),
         group_id: None,
         fact_cache: false,
+        notify_recipients: "[]".into(),
+        notify_events: "failed".into(),
     })?;
     Ok(id)
 }

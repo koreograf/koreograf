@@ -45,6 +45,7 @@ const PORTABLE_TABLES: &[&str] = &[
     "workflow_nodes",
     "hooks",
     "hook_deliveries",
+    "mail_deliveries",
     "project_teams",
     "settings",
     "seed_state",

@@ -135,6 +135,153 @@ pub fn llm_environment() -> LlmEnvironment {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SmtpTls {
+    StartTls,
+    Implicit,
+    Plain,
+}
+
+impl SmtpTls {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "" | "starttls" => Some(Self::StartTls),
+            "implicit" => Some(Self::Implicit),
+            "plain" => Some(Self::Plain),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::StartTls => "starttls",
+            Self::Implicit => "implicit",
+            Self::Plain => "plain",
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct SmtpConfig {
+    pub host: String,
+    pub port: u16,
+    pub from: String,
+    pub username: String,
+    password: String,
+    pub tls: SmtpTls,
+}
+
+impl SmtpConfig {
+    pub(crate) fn password(&self) -> &str {
+        &self.password
+    }
+}
+
+impl std::fmt::Debug for SmtpConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SmtpConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("from", &self.from)
+            .field("username", &self.username)
+            .field("tls", &self.tls)
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+fn smtp_config_from_env() -> Result<Option<SmtpConfig>, String> {
+    let host = env_string("KOREOGRAF_SMTP_HOST");
+    if host.is_empty() {
+        return Ok(None);
+    }
+    let password_file = non_empty_path(&env_string("KOREOGRAF_SMTP_PASSWORD_FILE"));
+    parse_smtp_config(
+        &host,
+        &env_string("KOREOGRAF_SMTP_PORT"),
+        &env_string("KOREOGRAF_SMTP_FROM"),
+        &env_string("KOREOGRAF_SMTP_USERNAME"),
+        password_file.as_deref(),
+        &env_string("KOREOGRAF_SMTP_TLS"),
+    )
+}
+
+pub fn parse_smtp_config(
+    host: &str,
+    port: &str,
+    from: &str,
+    username: &str,
+    password_file: Option<&Path>,
+    tls: &str,
+) -> Result<Option<SmtpConfig>, String> {
+    let host = host.trim();
+    if host.is_empty() {
+        return Ok(None);
+    }
+    if host.len() > 255 || host.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
+        return Err("KOREOGRAF_SMTP_HOST must be a host name or address.".to_string());
+    }
+    let port = match port.trim().parse::<u16>() {
+        Ok(0) | Err(_) if !port.trim().is_empty() => {
+            return Err("KOREOGRAF_SMTP_PORT must be a port number.".to_string())
+        }
+        Ok(value) => value,
+        Err(_) => 587,
+    };
+    let from = parse_mail_address(from, "KOREOGRAF_SMTP_FROM")?;
+    let username = username.trim();
+    if username.chars().any(char::is_control) {
+        return Err("KOREOGRAF_SMTP_USERNAME contains an invalid character.".to_string());
+    }
+    let password = match password_file {
+        Some(path) => read_smtp_password_file(path)?,
+        None if !username.is_empty() => {
+            return Err(
+                "KOREOGRAF_SMTP_PASSWORD_FILE is required when KOREOGRAF_SMTP_USERNAME is set."
+                    .to_string(),
+            )
+        }
+        None => String::new(),
+    };
+    let tls = SmtpTls::parse(tls)
+        .ok_or_else(|| "KOREOGRAF_SMTP_TLS must be starttls, implicit, or plain.".to_string())?;
+    Ok(Some(SmtpConfig {
+        host: host.to_string(),
+        port,
+        from,
+        username: username.to_string(),
+        password,
+        tls,
+    }))
+}
+
+fn parse_mail_address(value: &str, name: &str) -> Result<String, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(format!(
+            "{name} is required when KOREOGRAF_SMTP_HOST is set."
+        ));
+    }
+    if value.chars().any(char::is_control) {
+        return Err(format!("{name} contains an invalid character."));
+    }
+    let address = value
+        .parse::<lettre::Address>()
+        .map_err(|_| format!("{name} is not a valid email address."))?;
+    Ok(address.to_string())
+}
+
+fn read_smtp_password_file(path: &Path) -> Result<String, String> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|_| "KOREOGRAF_SMTP_PASSWORD_FILE cannot be read.".to_string())?;
+    let password = raw.trim_end_matches(['\r', '\n']).to_string();
+    if password.is_empty() {
+        return Err("KOREOGRAF_SMTP_PASSWORD_FILE is empty.".to_string());
+    }
+    Ok(password)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SslMode {
     Disable,
     Prefer,
@@ -614,6 +761,7 @@ pub struct Config {
     /// Allowed path-project directories. `from_env` always includes `examples_dir`.
     pub project_roots: Vec<PathBuf>,
     pub ldap: Option<LdapConfig>,
+    pub smtp: Option<SmtpConfig>,
     /// `KOREOGRAF_HSTS`. Off unless the process is reached over HTTPS.
     pub hsts: bool,
     /// `KOREOGRAF_COOKIE_SECURE`. Default `auto`.
@@ -628,13 +776,14 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn from_env() -> Self {
+    pub fn from_env() -> anyhow::Result<Self> {
         let ldap = ldap_config_from_env();
+        let smtp = smtp_config_from_env().map_err(anyhow::Error::msg)?;
         let password = env_string("KOREOGRAF_ADMIN_PASSWORD");
         let examples_dir = PathBuf::from(env_or("KOREOGRAF_EXAMPLES", "./examples"));
         let project_roots =
             effective_project_roots(env_paths("KOREOGRAF_PROJECT_ROOTS"), &examples_dir);
-        Self {
+        Ok(Self {
             bind: env_or("KOREOGRAF_BIND", "0.0.0.0:8080"),
             data_dir: PathBuf::from(env_or("KOREOGRAF_DATA", "./data")),
             data_host: absolute_env_path("KOREOGRAF_DATA_HOST"),
@@ -679,12 +828,13 @@ impl Config {
             local_jobs: LocalJobs::parse(&env_string("KOREOGRAF_LOCAL_RUNNER_FOR")),
             project_roots,
             ldap,
+            smtp,
             hsts: env_flag("KOREOGRAF_HSTS"),
             cookie_secure: CookieSecure::parse(&env_string("KOREOGRAF_COOKIE_SECURE")),
             trusted_proxy: env_flag("KOREOGRAF_TRUSTED_PROXY"),
             mcp: env_string("KOREOGRAF_MCP") != "0",
             public_url: env_list("KOREOGRAF_PUBLIC_URL"),
-        }
+        })
     }
 }
 
@@ -1064,6 +1214,79 @@ mod tests {
             panic!("expected postgres");
         };
         assert_eq!(config.sslmode, SslMode::Require);
+    }
+
+    #[test]
+    fn the_smtp_config_defaults_to_starttls_and_reads_a_private_password_file() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("koreograf-smtp-password-{nanos}"));
+        std::fs::write(&path, "smtp-secret\n").expect("write");
+        let smtp = parse_smtp_config(
+            "mail.example.test",
+            "",
+            "koreograf@example.test",
+            "mailer",
+            Some(&path),
+            "",
+        )
+        .expect("parse")
+        .expect("configured");
+        assert_eq!(smtp.host, "mail.example.test");
+        assert_eq!(smtp.port, 587);
+        assert_eq!(smtp.tls, SmtpTls::StartTls);
+        assert_eq!(smtp.password(), "smtp-secret");
+        let debug = format!("{smtp:?}");
+        assert!(!debug.contains("smtp-secret"), "{debug}");
+
+        assert!(parse_smtp_config(
+            "mail.example.test",
+            "465",
+            "koreograf@example.test",
+            "",
+            None,
+            "implicit"
+        )
+        .expect("parse")
+        .is_some());
+        assert!(parse_smtp_config(
+            "mail.example.test",
+            "465",
+            "koreograf@example.test",
+            "user",
+            Some(&path),
+            ""
+        )
+        .is_ok());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn smtp_addresses_and_tls_modes_are_validated() {
+        assert!(parse_smtp_config("mail.example.test", "25", "bad", "", None, "plain").is_err());
+        assert!(parse_smtp_config(
+            "mail.example.test",
+            "25",
+            "koreograf@example.test",
+            "",
+            None,
+            "maybe"
+        )
+        .is_err());
+        assert!(parse_smtp_config(
+            "mail.example.test\r\nX-Evil: 1",
+            "25",
+            "koreograf@example.test",
+            "",
+            None,
+            "plain"
+        )
+        .is_err());
+        assert!(parse_smtp_config("", "", "", "", None, "")
+            .expect("off")
+            .is_none());
     }
 
     #[test]

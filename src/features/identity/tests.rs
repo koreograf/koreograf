@@ -183,6 +183,7 @@ mod auth_tests {
             max_concurrent_jobs_per_team: 4,
             local_jobs: LocalJobs::All,
             project_roots: Vec::new(),
+            smtp: None,
             hsts: false,
             cookie_secure: CookieSecure::Auto,
             trusted_proxy: false,
@@ -244,6 +245,8 @@ mod auth_tests {
             prompt_fields: "[]".into(),
             group_id: None,
             fact_cache: false,
+            notify_recipients: "[]".into(),
+            notify_events: "failed".into(),
         }
     }
 
@@ -759,6 +762,7 @@ mod routes_tests {
             max_concurrent_jobs_per_team: 4,
             local_jobs: LocalJobs::All,
             project_roots: Vec::new(),
+            smtp: None,
             hsts: false,
             cookie_secure: CookieSecure::Auto,
             trusted_proxy: false,
@@ -834,6 +838,7 @@ mod routes_tests {
             max_concurrent_jobs_per_team: 4,
             local_jobs: LocalJobs::All,
             project_roots: Vec::new(),
+            smtp: None,
             hsts: false,
             cookie_secure: CookieSecure::Auto,
             trusted_proxy: false,
@@ -892,6 +897,7 @@ mod routes_tests {
             max_concurrent_jobs_per_team: 4,
             local_jobs: LocalJobs::All,
             project_roots: Vec::new(),
+            smtp: None,
             hsts: false,
             cookie_secure: CookieSecure::Auto,
             trusted_proxy: false,

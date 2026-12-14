@@ -29,7 +29,13 @@ From `0.1.0-beta.1` onward, every name below keeps its meaning and its default. 
 | `KOREOGRAF_JOB_OUTPUT_LINES` | `8000` (100 to 100000) |
 | `KOREOGRAF_JOB_LOG_RETENTION_DAYS` | `30`. Days that output and work directories of finished jobs are kept; `0` disables pruning |
 | `KOREOGRAF_WORKFLOW_RUN_RETENTION_DAYS` | `90`. Days that finished workflow runs and their nodes are kept; `0` disables pruning |
-| `KOREOGRAF_HOOK_DELIVERY_RETENTION_DAYS` | `30`. Days that inbound webhook deliveries are kept; each team also keeps at most the newest 1000 rows; `0` disables pruning |
+| `KOREOGRAF_HOOK_DELIVERY_RETENTION_DAYS` | `30`. Days that inbound webhook deliveries and outbound mail delivery rows are kept; each team also keeps at most the newest 1000 rows; `0` disables pruning |
+| `KOREOGRAF_SMTP_HOST` | empty. SMTP server host for job and workflow email notifications; empty turns email off |
+| `KOREOGRAF_SMTP_PORT` | `587`. SMTP server port |
+| `KOREOGRAF_SMTP_FROM` | empty. Sender address; required when `KOREOGRAF_SMTP_HOST` is set |
+| `KOREOGRAF_SMTP_USERNAME` | empty. SMTP user name; empty sends without authentication |
+| `KOREOGRAF_SMTP_PASSWORD_FILE` | empty. File with the SMTP password; required when `KOREOGRAF_SMTP_USERNAME` is set |
+| `KOREOGRAF_SMTP_TLS` | `starttls`. `starttls`, `implicit`, or `plain`; `plain` writes a warning at start |
 | `KOREOGRAF_MAX_CONCURRENT_JOBS` | `4` (1 to 64) |
 | `KOREOGRAF_MAX_CONCURRENT_JOBS_PER_TEAM` | `2` (1 to 64, never above the global limit) |
 | `KOREOGRAF_SEED_ENVIRONMENTS` | on. `0`, `false`, `no`, or `off` skips the curated default environments |
@@ -165,6 +171,8 @@ A job whose team already holds its own number of places is skipped. A single-tea
 
 What the database file holds, and which engine serves the backup, is in [Database and backup](backup-restore.md). Log fields are in [Logs and Prometheus](observability.md). Directory, proxy, runner, timeout, and output-line values saved in the UI are in [Organizations, teams, LDAP, and Active Directory](authentication.md#saved-settings).
 
+`KOREOGRAF_SMTP_*` turns on email notifications when a job or workflow run ends. `KOREOGRAF_SMTP_FROM` must be a valid address. `KOREOGRAF_SMTP_PASSWORD_FILE` reads the password once at startup. It ignores a trailing newline. Koreograf never writes the password to logs, API responses, or the UI. The default `KOREOGRAF_SMTP_TLS=starttls` requires STARTTLS. `implicit` uses TLS from the first byte. `plain` is only for a trusted relay and logs a warning at startup. Server certificates are checked against the native store and the company CAs in `/etc/koreograf/ca`. A template or workflow lists recipient addresses and when to send: `failed` (the default), `succeeded`, or `both`. Links in the mail use the first `KOREOGRAF_PUBLIC_URL` origin. Without it the link uses `http://localhost:<port>` from `KOREOGRAF_BIND`. Administrators can send a test mail under **Settings → Email**. Each send records one row in `mail_deliveries` with the time, recipients, result, and SMTP error. Those rows follow `KOREOGRAF_HOOK_DELIVERY_RETENTION_DAYS` and the per-team row bound. Without `KOREOGRAF_SMTP_HOST`, the recipient fields show a hint and nothing is sent. See [Jobs](jobs.md#email-notifications).
+
 ## Docker Compose
 
 `docker-compose.yml` fixes four values inside the container. A different value in `.env` or in the shell does not change them.
@@ -176,7 +184,7 @@ What the database file holds, and which engine serves the backup, is in [Databas
 | `KOREOGRAF_WEB` | `/opt/koreograf/web` |
 | `KOREOGRAF_EXAMPLES` | `/opt/koreograf/examples` |
 
-Compose forwards the other names from `.env` into the container. The names include `KOREOGRAF_DATA_HOST`, `KOREOGRAF_LOG_FORMAT`, `KOREOGRAF_HSTS`, `KOREOGRAF_COOKIE_SECURE`, `KOREOGRAF_TRUSTED_PROXY`, `KOREOGRAF_PUBLIC_URL`, `KOREOGRAF_METRICS_TOKEN`, `KOREOGRAF_DATABASE_URL`, `KOREOGRAF_RESTORE_FROM`, `KOREOGRAF_IMPORT_FROM`, `KOREOGRAF_PATH_MAP`, and `KOREOGRAF_IMPORT_CACHE`. Compose also forwards `KOREOGRAF_SEED_ENVIRONMENTS`, `KOREOGRAF_JOB_LOG_RETENTION_DAYS`, `KOREOGRAF_WORKFLOW_RUN_RETENTION_DAYS`, and `KOREOGRAF_HOOK_DELIVERY_RETENTION_DAYS`. The proxy names `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` are forwarded too, together with the lowercase `http_proxy`, `https_proxy`, and `no_proxy`.
+Compose forwards the other names from `.env` into the container. The names include `KOREOGRAF_DATA_HOST`, `KOREOGRAF_LOG_FORMAT`, `KOREOGRAF_HSTS`, `KOREOGRAF_COOKIE_SECURE`, `KOREOGRAF_TRUSTED_PROXY`, `KOREOGRAF_PUBLIC_URL`, `KOREOGRAF_METRICS_TOKEN`, `KOREOGRAF_DATABASE_URL`, `KOREOGRAF_RESTORE_FROM`, `KOREOGRAF_IMPORT_FROM`, `KOREOGRAF_PATH_MAP`, and `KOREOGRAF_IMPORT_CACHE`. Compose also forwards `KOREOGRAF_SEED_ENVIRONMENTS`, `KOREOGRAF_JOB_LOG_RETENTION_DAYS`, `KOREOGRAF_WORKFLOW_RUN_RETENTION_DAYS`, `KOREOGRAF_HOOK_DELIVERY_RETENTION_DAYS`, and the `KOREOGRAF_SMTP_*` names. The proxy names `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` are forwarded too, together with the lowercase `http_proxy`, `https_proxy`, and `no_proxy`.
 
 Log format and the database URL are passed through even when they are empty. A proxy name is passed only when `.env` or the shell sets it, and an unset proxy is left out of the container. An empty `https_proxy` would turn off `HTTPS_PROXY` for git and for Python, so do not set a proxy name to an empty string.
 

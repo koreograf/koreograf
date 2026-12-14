@@ -356,6 +356,10 @@ pub struct TemplateBody {
     group_id: Option<Option<String>>,
     #[serde(default)]
     fact_cache: bool,
+    #[serde(default)]
+    notify_recipients: Vec<String>,
+    #[serde(default = "default_notify_events")]
+    notify_events: String,
 }
 
 fn deserialize_present<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
@@ -367,6 +371,10 @@ where
 
 fn default_true() -> bool {
     true
+}
+
+fn default_notify_events() -> String {
+    "failed".into()
 }
 
 #[derive(Deserialize)]
@@ -435,6 +443,8 @@ pub(super) struct TemplateResponse {
     prompt_fields: Vec<String>,
     group_id: Option<String>,
     fact_cache: bool,
+    notify_recipients: Vec<String>,
+    notify_events: String,
 }
 
 impl TemplateResponse {
@@ -469,6 +479,9 @@ impl TemplateResponse {
             prompt_fields: template.prompt_fields(),
             group_id: template.group_id.clone(),
             fact_cache: template.fact_cache,
+            notify_recipients: serde_json::from_str(&template.notify_recipients)
+                .unwrap_or_default(),
+            notify_events: template.notify_events.clone(),
         }
     }
 
@@ -817,6 +830,7 @@ fn build_template(
     let credential_ids = chosen.ids;
     let credential_id = chosen.primary_id;
     let prompt_fields = checked_prompt_fields(&body)?;
+    let (notify_recipients, notify_events) = checked_notifications(&body)?;
     Ok((
         Template {
             id: id.unwrap_or_else(|| Uuid::new_v4().to_string()),
@@ -840,6 +854,9 @@ fn build_template(
                 .unwrap_or_else(|_| "[]".to_string()),
             group_id,
             fact_cache: body.fact_cache,
+            notify_recipients: serde_json::to_string(&notify_recipients)
+                .unwrap_or_else(|_| "[]".into()),
+            notify_events,
         },
         credential_ids,
     ))
@@ -987,6 +1004,13 @@ fn checked_prompt_fields(body: &TemplateBody) -> AppResult<Vec<String>> {
         }
     }
     Ok(db::normalize_prompt_fields(&body.tool, &body.prompt_fields))
+}
+
+fn checked_notifications(body: &TemplateBody) -> AppResult<(Vec<String>, String)> {
+    Ok((
+        crate::features::mail::validate_recipients(&body.notify_recipients)?,
+        crate::features::mail::validate_notify_events(&body.notify_events)?,
+    ))
 }
 
 fn requested_credential_ids(body: &TemplateBody) -> Vec<String> {

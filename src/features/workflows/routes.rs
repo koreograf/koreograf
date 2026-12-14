@@ -63,6 +63,14 @@ pub struct WorkflowBody {
     graph: Graph,
     #[serde(default)]
     version: Option<i64>,
+    #[serde(default)]
+    notify_recipients: Vec<String>,
+    #[serde(default = "default_notify_events")]
+    notify_events: String,
+}
+
+fn default_notify_events() -> String {
+    "failed".into()
 }
 
 #[derive(Serialize)]
@@ -74,6 +82,8 @@ pub(super) struct WorkflowResponse {
     graph: Value,
     created_at: String,
     version: i64,
+    notify_recipients: Vec<String>,
+    notify_events: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_run_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -92,6 +102,8 @@ impl WorkflowResponse {
             graph: db::json_object(&item.graph),
             created_at: item.created_at.clone(),
             version: item.version,
+            notify_recipients: serde_json::from_str(&item.notify_recipients).unwrap_or_default(),
+            notify_events: item.notify_events.clone(),
             last_run_id: last.map(|run| run.id.clone()),
             last_run_status: last.map(|run| run.status.clone()),
             last_run_at: last.map(|run| run.created_at.clone()),
@@ -592,6 +604,8 @@ fn build_workflow(
     } else {
         db::now()
     };
+    let notify_recipients = crate::features::mail::validate_recipients(&body.notify_recipients)?;
+    let notify_events = crate::features::mail::validate_notify_events(&body.notify_events)?;
     Ok(Workflow {
         id: id.unwrap_or_else(|| Uuid::new_v4().to_string()),
         team_id: team.to_string(),
@@ -602,6 +616,9 @@ fn build_workflow(
         created_at,
         admin_saved: false,
         version: 1,
+        notify_recipients: serde_json::to_string(&notify_recipients)
+            .unwrap_or_else(|_| "[]".into()),
+        notify_events,
     })
 }
 #[derive(Serialize)]

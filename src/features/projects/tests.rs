@@ -91,6 +91,8 @@ mod template_groups {
             prompt_fields: "[]".into(),
             group_id: None,
             fact_cache: false,
+            notify_recipients: "[]".into(),
+            notify_events: "failed".into(),
         }
     }
 

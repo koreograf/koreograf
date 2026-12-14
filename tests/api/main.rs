@@ -23,6 +23,7 @@ mod hooks;
 mod invariants;
 mod inventories;
 mod jobs;
+mod mail;
 mod overview;
 mod projects;
 mod retention;

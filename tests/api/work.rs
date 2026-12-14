@@ -201,6 +201,8 @@ async fn templates_return_the_documented_shape() {
         "prompt_fields": ["credentials"],
         "group_id": null,
         "fact_cache": false,
+        "notify_recipients": [],
+        "notify_events": "failed",
     });
     assert_eq!(created, expected);
 
@@ -520,6 +522,8 @@ fn workflow_shape(value: &Value, team: &str, name: &str, description: &str) -> V
         "graph": value["graph"].clone(),
         "created_at": value["created_at"].clone(),
         "version": value["version"].clone(),
+        "notify_recipients": [],
+        "notify_events": "failed",
     })
 }
 

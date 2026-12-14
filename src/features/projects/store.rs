@@ -298,24 +298,27 @@ where
 pub(crate) const INSERT_TEMPLATE: &str = "INSERT INTO templates (
         id, team_id, name, description, tool, project_id, inventory_id, credential_id,
         environment_id, no_environment, entrypoint, extra_vars, spec, created_at, update_on_launch,
-        admin_saved, prompt_on_launch, prompt_fields, group_id, fact_cache
-     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)";
+        admin_saved, prompt_on_launch, prompt_fields, group_id, fact_cache, notify_recipients,
+        notify_events
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)";
 pub(crate) const UPDATE_TEMPLATE: &str =
     "UPDATE templates SET name = ?3, description = ?4, tool = ?5, project_id = ?6,
         inventory_id = ?7, credential_id = ?8, environment_id = ?9, no_environment = ?10,
         entrypoint = ?11, extra_vars = ?12, spec = ?13, update_on_launch = ?14,
         admin_saved = ?15, prompt_on_launch = ?16, prompt_fields = ?17, group_id = ?18,
-        fact_cache = ?19
+        fact_cache = ?19, notify_recipients = ?20, notify_events = ?21
      WHERE id = ?1 AND team_id = ?2";
 pub(crate) const LIST_TEMPLATES: &str =
     "SELECT id, team_id, name, description, tool, project_id, inventory_id, credential_id,
         environment_id, no_environment, entrypoint, extra_vars, spec, created_at, update_on_launch,
-        admin_saved, prompt_on_launch, prompt_fields, group_id, fact_cache
+        admin_saved, prompt_on_launch, prompt_fields, group_id, fact_cache,
+        notify_recipients, notify_events
      FROM templates WHERE team_id = ?1 ORDER BY name";
 pub(crate) const TEMPLATE_BY_ID: &str =
     "SELECT id, team_id, name, description, tool, project_id, inventory_id, credential_id,
         environment_id, no_environment, entrypoint, extra_vars, spec, created_at, update_on_launch,
-        admin_saved, prompt_on_launch, prompt_fields, group_id, fact_cache
+        admin_saved, prompt_on_launch, prompt_fields, group_id, fact_cache,
+        notify_recipients, notify_events
      FROM templates WHERE id = ?1";
 pub(crate) const DELETE_TEMPLATE: &str = "DELETE FROM templates WHERE id = ?1 AND team_id = ?2";
 pub(crate) const WORKFLOW_GRAPHS: &str = "SELECT name, graph FROM workflows WHERE team_id = ?1";
@@ -370,7 +373,9 @@ pub(crate) fn insert_template(c: &Connection, item: &Template) -> AppResult<()> 
             item.prompt_on_launch as i64,
             item.prompt_fields,
             item.group_id,
-            item.fact_cache as i64
+            item.fact_cache as i64,
+            item.notify_recipients,
+            item.notify_events
         ],
     )?;
     Ok(())
@@ -398,7 +403,9 @@ pub(crate) fn update_template(c: &Connection, item: &Template) -> AppResult<()> 
             item.prompt_on_launch as i64,
             item.prompt_fields,
             item.group_id,
-            item.fact_cache as i64
+            item.fact_cache as i64,
+            item.notify_recipients,
+            item.notify_events
         ],
     )?;
     if changed == 0 {
@@ -703,6 +710,8 @@ pub(crate) fn row_template<R: SqlRow>(row: &R) -> AppResult<Template> {
         prompt_fields: row.get(17)?,
         group_id: row.get(18)?,
         fact_cache: row.get(19)?,
+        notify_recipients: row.get(20)?,
+        notify_events: row.get(21)?,
     })
 }
 

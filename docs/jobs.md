@@ -471,3 +471,14 @@ A successful answer is not asked again. A later time stays where it is. If the p
 A saved edit stores the editing user. Later automatic runs start as that user and use that user's permissions at start time. The list shows that name. Pausing, resuming, and answering a missed run leave it unchanged. Answering still starts as the person who clicks. An automatic run also checks that this user may still start jobs in the team.
 
 An administrator may. A missing, disabled, non-member, or viewer account does not. No job starts, that time stays missed, and the list asks for a new editor. Saving the schedule clears that notice. A blank editor is stored as the name `schedule` and is blocked the same way. This includes rows saved before this check.
+
+
+## Email notifications
+
+Jobs and workflow runs can send an email when they end. Set the SMTP server with `KOREOGRAF_SMTP_HOST`, `KOREOGRAF_SMTP_PORT`, `KOREOGRAF_SMTP_FROM`, `KOREOGRAF_SMTP_USERNAME`, `KOREOGRAF_SMTP_PASSWORD_FILE`, and `KOREOGRAF_SMTP_TLS`. The password file is read once at startup. Koreograf never shows the password in the UI, the API, or the log. TLS defaults to STARTTLS. Implicit TLS is available. A plain connection needs `plain` and logs a warning at startup. Certificates are checked against the native store and `/etc/koreograf/ca`.
+
+A job template and a workflow template have a list of recipient addresses and events: `failed` (the default), `succeeded`, or `both`. The API rejects invalid addresses and control characters. The mail contains the template name, the job or run id, the result, the start time, the duration, and a link to the job or run page. It never contains job output or extra variables. Links use the first `KOREOGRAF_PUBLIC_URL` origin when set. Without it the link uses `http://localhost:<port>` from `KOREOGRAF_BIND`.
+
+Sending runs in a background task. It does not block a request or the job end. A failed send retries three times in total with a short backoff and then stops. Each send writes one row in `mail_deliveries` with the time, recipients, result, and SMTP error. The rows follow `KOREOGRAF_HOOK_DELIVERY_RETENTION_DAYS` and the per-team row bound. This matches inbound webhook deliveries.
+
+An administrator can send a test mail under **Settings → Email**. Without `KOREOGRAF_SMTP_HOST`, the recipient fields show a hint and nothing is sent.

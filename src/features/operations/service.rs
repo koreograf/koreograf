@@ -2390,7 +2390,7 @@ pub(super) fn target_argument(args: &[String]) -> anyhow::Result<Option<String>>
 
 async fn run(url: &str) -> anyhow::Result<()> {
     let target = parse_target(url)?;
-    let cfg = Config::from_env();
+    let cfg = Config::from_env()?;
     let data_dir = std::path::absolute(&cfg.data_dir)?;
     let _lock = lock_data_directory(&data_dir)?;
     let source = data_dir.join("koreograf.db");

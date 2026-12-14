@@ -5,18 +5,20 @@ use crate::error::{ApiError, AppResult};
 use crate::store::sql::{self, SqlRow};
 
 pub(crate) const WORKFLOW_COLUMNS: &str =
-    "id, team_id, name, description, graph, created_at, admin_saved, version";
+    "id, team_id, name, description, graph, created_at, admin_saved, version, notify_recipients, \
+     notify_events";
 pub(crate) const WORKFLOW_JOB_COLUMNS: &str =
     "id, workflow_id, team_id, name, status, extra_vars, launched_by, trigger, created_at, \
      finished_at";
 
 pub(crate) const INSERT_WORKFLOW: &str = "INSERT INTO workflows (
-        id, team_id, name, description, graph, created_at, admin_saved, version
-     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)";
+        id, team_id, name, description, graph, created_at, admin_saved, version,
+        notify_recipients, notify_events
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)";
 
 pub(crate) const UPDATE_WORKFLOW: &str = "UPDATE workflows
      SET name = ?3, description = ?4, graph = ?5, admin_saved = ?6,
-         version = version + 1
+         version = version + 1, notify_recipients = ?8, notify_events = ?9
      WHERE id = ?1 AND team_id = ?2
        AND (CAST(?7 AS BIGINT) IS NULL OR version = CAST(?7 AS BIGINT))";
 
@@ -175,7 +177,9 @@ pub(crate) fn insert_workflow(c: &Connection, item: &Workflow) -> AppResult<()> 
             item.graph,
             item.created_at,
             item.admin_saved as i64,
-            item.version
+            item.version,
+            item.notify_recipients,
+            item.notify_events
         ],
     )?;
     Ok(())
@@ -195,7 +199,9 @@ pub(crate) fn update_workflow(
             item.description,
             item.graph,
             item.admin_saved as i64,
-            expected_version
+            expected_version,
+            item.notify_recipients,
+            item.notify_events
         ],
     )?;
     if changed == 0 {
@@ -365,6 +371,8 @@ pub(crate) fn row_workflow<R: SqlRow>(row: &R) -> AppResult<Workflow> {
         created_at: row.get(5)?,
         admin_saved: row.get(6)?,
         version: row.get(7)?,
+        notify_recipients: row.get(8)?,
+        notify_events: row.get(9)?,
     })
 }
 
