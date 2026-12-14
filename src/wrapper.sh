@@ -278,7 +278,7 @@ collections_path() {
   if command -v ansible-config >/dev/null 2>&1; then
     dumped=$(ansible-config dump 2>/dev/null) || dumped=""
     configured=$(printf '%s\n' "$dumped" \
-      | sed -n 's/^DEFAULT_COLLECTIONS_PATH([^)]*) = \[\(.*\)\]$/\1/p' \
+      | sed -n 's/^COLLECTIONS_PATHS([^)]*) = \[\(.*\)\]$/\1/p' \
       | head -n 1 \
       | sed -e "s/'//g" -e 's/"//g' -e 's/, /:/g')
   fi

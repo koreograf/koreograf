@@ -6458,7 +6458,7 @@ printf 'CALLBACKS_ENABLED=%s\n' "${ANSIBLE_CALLBACKS_ENABLED:-unset}"
         write_executable(
             &root.join("bin").join("ansible-config"),
             r#"#!/bin/sh
-printf "DEFAULT_COLLECTIONS_PATH(default) = ['/opt/image/collections', '/usr/share/ansible/collections']\n"
+printf "COLLECTIONS_PATHS(default) = ['/opt/image/collections', '/usr/share/ansible/collections']\n"
 "#,
         );
         write_executable(
@@ -6502,7 +6502,7 @@ printf 'COLLECTIONS_PATH=%s\n' "$ANSIBLE_COLLECTIONS_PATH"
             &root.join("bin").join("ansible-config"),
             r#"#!/bin/sh
 path=$(sed -n 's/^collections_path *= *//p' "$KOREOGRAF_PROJECT/ansible.cfg" | head -n 1)
-printf "DEFAULT_COLLECTIONS_PATH(ansible.cfg) = ['%s', '%s', '%s', '/opt/image/collections']\n" "$path" "$path" "$KOREOGRAF_COLLECTIONS"
+printf "COLLECTIONS_PATHS(%s/ansible.cfg) = ['%s', '%s', '%s', '/opt/image/collections']\n" "$KOREOGRAF_PROJECT" "$path" "$path" "$KOREOGRAF_COLLECTIONS"
 "#,
         );
         write_executable(
@@ -6573,7 +6573,7 @@ printf 'COLLECTIONS_PATH=%s\n' "$ANSIBLE_COLLECTIONS_PATH"
         write_executable(
             &root.join("bin").join("ansible-config"),
             r#"#!/bin/sh
-printf "DEFAULT_COLLECTIONS_PATH(default) = ['/opt/image/collections']\n"
+printf "COLLECTIONS_PATHS(default) = ['/opt/image/collections']\n"
 exit 1
 "#,
         );
