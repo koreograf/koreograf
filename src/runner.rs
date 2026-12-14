@@ -6445,6 +6445,161 @@ printf 'CALLBACKS_ENABLED=%s\n' "${ANSIBLE_CALLBACKS_ENABLED:-unset}"
     }
 
     #[test]
+    fn collections_path_puts_the_cache_before_the_image_paths() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-collections-path-{nanos}"));
+        let work = root.join("work");
+        let project = root.join("project");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        write_executable(
+            &root.join("bin").join("ansible-config"),
+            r#"#!/bin/sh
+printf "DEFAULT_COLLECTIONS_PATH(default) = ['/opt/image/collections', '/usr/share/ansible/collections']\n"
+"#,
+        );
+        write_executable(
+            &root.join("bin").join("ansible-playbook"),
+            r#"#!/bin/sh
+printf 'COLLECTIONS_PATH=%s\n' "$ANSIBLE_COLLECTIONS_PATH"
+"#,
+        );
+        let output = test_ansible_wrapper(&root, &work, &project, &[]);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{text}");
+        let expected = format!(
+            "COLLECTIONS_PATH={}:/opt/image/collections:/usr/share/ansible/collections",
+            root.join("collections").display()
+        );
+        assert!(text.contains(&expected), "{text}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn collections_path_keeps_the_project_config_without_duplicates() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-collections-config-{nanos}"));
+        let work = root.join("work");
+        let project = root.join("project");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join("ansible.cfg"),
+            "[defaults]\ncollections_path = /opt/project/collections\n",
+        )
+        .unwrap();
+        write_executable(
+            &root.join("bin").join("ansible-config"),
+            r#"#!/bin/sh
+path=$(sed -n 's/^collections_path *= *//p' "$KOREOGRAF_PROJECT/ansible.cfg" | head -n 1)
+printf "DEFAULT_COLLECTIONS_PATH(ansible.cfg) = ['%s', '%s', '%s', '/opt/image/collections']\n" "$path" "$path" "$KOREOGRAF_COLLECTIONS"
+"#,
+        );
+        write_executable(
+            &root.join("bin").join("ansible-playbook"),
+            r#"#!/bin/sh
+printf 'COLLECTIONS_PATH=%s\n' "$ANSIBLE_COLLECTIONS_PATH"
+"#,
+        );
+        let output = test_ansible_wrapper(&root, &work, &project, &[]);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{text}");
+        let expected = format!(
+            "COLLECTIONS_PATH={}:/opt/project/collections:/opt/image/collections\n",
+            root.join("collections").display()
+        );
+        assert!(text.contains(&expected), "{text}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn collections_path_falls_back_without_ansible_config() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-collections-missing-{nanos}"));
+        let work = root.join("work");
+        let project = root.join("project");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        write_executable(
+            &root.join("bin").join("ansible-playbook"),
+            r#"#!/bin/sh
+printf 'COLLECTIONS_PATH=%s\n' "$ANSIBLE_COLLECTIONS_PATH"
+"#,
+        );
+        let output = test_ansible_wrapper(&root, &work, &project, &[]);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{text}");
+        let expected = format!(
+            "COLLECTIONS_PATH={}:{}/.ansible/collections:/usr/share/ansible/collections",
+            root.join("collections").display(),
+            work.display()
+        );
+        assert!(text.contains(&expected), "{text}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn collections_path_falls_back_when_ansible_config_fails() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-collections-fail-{nanos}"));
+        let work = root.join("work");
+        let project = root.join("project");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        write_executable(
+            &root.join("bin").join("ansible-config"),
+            r#"#!/bin/sh
+printf "DEFAULT_COLLECTIONS_PATH(default) = ['/opt/image/collections']\n"
+exit 1
+"#,
+        );
+        write_executable(
+            &root.join("bin").join("ansible-playbook"),
+            r#"#!/bin/sh
+printf 'COLLECTIONS_PATH=%s\n' "$ANSIBLE_COLLECTIONS_PATH"
+"#,
+        );
+        let output = test_ansible_wrapper(&root, &work, &project, &[]);
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(output.status.success(), "{text}");
+        let expected = format!(
+            "COLLECTIONS_PATH={}:{}/.ansible/collections:/usr/share/ansible/collections",
+            root.join("collections").display(),
+            work.display()
+        );
+        assert!(text.contains(&expected), "{text}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn ansible_playbook_does_not_see_the_galaxy_git_credential() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

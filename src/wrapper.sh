@@ -273,6 +273,37 @@ callback_paths() {
   printf '%s\n' "$configured"
 }
 
+collections_path() {
+  configured=""
+  if command -v ansible-config >/dev/null 2>&1; then
+    dumped=$(ansible-config dump 2>/dev/null) || dumped=""
+    configured=$(printf '%s\n' "$dumped" \
+      | sed -n 's/^DEFAULT_COLLECTIONS_PATH([^)]*) = \[\(.*\)\]$/\1/p' \
+      | head -n 1 \
+      | sed -e "s/'//g" -e 's/"//g' -e 's/, /:/g')
+  fi
+  if [ -z "$configured" ]; then
+    configured="/usr/share/ansible/collections"
+    if [ -n "${HOME:-}" ]; then
+      configured="$HOME/.ansible/collections:$configured"
+    fi
+  fi
+  result="$KOREOGRAF_COLLECTIONS"
+  rest="$configured"
+  while [ -n "$rest" ]; do
+    case "$rest" in
+      *:*) entry=${rest%%:*}; rest=${rest#*:} ;;
+      *) entry=$rest; rest="" ;;
+    esac
+    [ -n "$entry" ] || continue
+    case ":$result:" in
+      *":$entry:"*) ;;
+      *) result="$result:$entry" ;;
+    esac
+  done
+  printf '%s\n' "$result"
+}
+
 run_ansible() {
   cd "$KOREOGRAF_PROJECT" || exit 1
   log "Collection cache before the run:"
@@ -326,7 +357,8 @@ run_ansible() {
       log "  $line"
     done
   fi
-  export ANSIBLE_COLLECTIONS_PATH="$KOREOGRAF_COLLECTIONS"
+  collection_base=$(collections_path)
+  export ANSIBLE_COLLECTIONS_PATH="$collection_base"
   export ANSIBLE_ROLES_PATH="$KOREOGRAF_PROJECT/roles:$KOREOGRAF_ROLES"
   export ANSIBLE_HOST_KEY_CHECKING=False
   export ANSIBLE_FORCE_COLOR=0
