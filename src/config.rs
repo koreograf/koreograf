@@ -145,8 +145,8 @@ impl SmtpTls {
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "" | "starttls" => Some(Self::StartTls),
-            "implicit" | "tls" | "smtps" => Some(Self::Implicit),
-            "plain" | "none" | "cleartext" => Some(Self::Plain),
+            "implicit" => Some(Self::Implicit),
+            "plain" => Some(Self::Plain),
             _ => None,
         }
     }
@@ -187,16 +187,6 @@ impl std::fmt::Debug for SmtpConfig {
             .field("tls", &self.tls)
             .field("password", &"<redacted>")
             .finish()
-    }
-}
-
-fn smtp_config_or_warn() -> Option<SmtpConfig> {
-    match smtp_config_from_env() {
-        Ok(value) => value,
-        Err(err) => {
-            tracing::error!(error = %err, "SMTP configuration is invalid");
-            None
-        }
     }
 }
 
@@ -282,18 +272,6 @@ fn parse_mail_address(value: &str, name: &str) -> Result<String, String> {
 }
 
 fn read_smtp_password_file(path: &Path) -> Result<String, String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let metadata = std::fs::metadata(path)
-            .map_err(|_| "KOREOGRAF_SMTP_PASSWORD_FILE cannot be read.".to_string())?;
-        if metadata.permissions().mode() & 0o077 != 0 {
-            return Err(
-                "KOREOGRAF_SMTP_PASSWORD_FILE must have mode 0600 and not be readable by others."
-                    .to_string(),
-            );
-        }
-    }
     let raw = std::fs::read_to_string(path)
         .map_err(|_| "KOREOGRAF_SMTP_PASSWORD_FILE cannot be read.".to_string())?;
     let password = raw.trim_end_matches(['\r', '\n']).to_string();
@@ -798,14 +776,14 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn from_env() -> Self {
+    pub fn from_env() -> anyhow::Result<Self> {
         let ldap = ldap_config_from_env();
-        let smtp = smtp_config_or_warn();
+        let smtp = smtp_config_from_env().map_err(anyhow::Error::msg)?;
         let password = env_string("KOREOGRAF_ADMIN_PASSWORD");
         let examples_dir = PathBuf::from(env_or("KOREOGRAF_EXAMPLES", "./examples"));
         let project_roots =
             effective_project_roots(env_paths("KOREOGRAF_PROJECT_ROOTS"), &examples_dir);
-        Self {
+        Ok(Self {
             bind: env_or("KOREOGRAF_BIND", "0.0.0.0:8080"),
             data_dir: PathBuf::from(env_or("KOREOGRAF_DATA", "./data")),
             data_host: absolute_env_path("KOREOGRAF_DATA_HOST"),
@@ -856,7 +834,7 @@ impl Config {
             trusted_proxy: env_flag("KOREOGRAF_TRUSTED_PROXY"),
             mcp: env_string("KOREOGRAF_MCP") != "0",
             public_url: env_list("KOREOGRAF_PUBLIC_URL"),
-        }
+        })
     }
 }
 
@@ -1246,12 +1224,6 @@ mod tests {
             .as_nanos();
         let path = std::env::temp_dir().join(format!("koreograf-smtp-password-{nanos}"));
         std::fs::write(&path, "smtp-secret\n").expect("write");
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut permissions = std::fs::metadata(&path).expect("meta").permissions();
-            permissions.set_mode(0o600);
-            std::fs::set_permissions(&path, permissions).expect("chmod");
-        }
         let smtp = parse_smtp_config(
             "mail.example.test",
             "",
@@ -1269,12 +1241,6 @@ mod tests {
         let debug = format!("{smtp:?}");
         assert!(!debug.contains("smtp-secret"), "{debug}");
 
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mut permissions = std::fs::metadata(&path).expect("meta").permissions();
-            permissions.set_mode(0o644);
-            std::fs::set_permissions(&path, permissions).expect("chmod");
-        }
         assert!(parse_smtp_config(
             "mail.example.test",
             "465",
@@ -1293,7 +1259,7 @@ mod tests {
             Some(&path),
             ""
         )
-        .is_err());
+        .is_ok());
         let _ = std::fs::remove_file(&path);
     }
 

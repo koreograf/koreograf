@@ -14,7 +14,7 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
     init_logging();
-    let cfg = koreograf::Config::from_env();
+    let cfg = koreograf::Config::from_env()?;
     tracing::info!(
         mode = cfg.runner.in_container(cfg.container_image).as_str(),
         ldap = cfg.ldap.is_some(),

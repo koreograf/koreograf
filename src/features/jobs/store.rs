@@ -66,6 +66,7 @@ pub(crate) const RECONCILE_WORKFLOW_NODES: &str = "UPDATE workflow_nodes
 /// Jobs and workflow runs that a restart left without a process.
 pub(crate) struct Interrupted {
     pub(crate) job_ids: Vec<String>,
+    pub(crate) workflow_run_ids: Vec<String>,
     pub(crate) workflow_jobs: i64,
 }
 
@@ -940,9 +941,11 @@ pub(crate) fn reconcile_interrupted(c: &mut Connection, line: &str) -> AppResult
         tx.execute(RECONCILE_WORKFLOW_NODES, params![id])?;
     }
     tx.commit()?;
+    let workflow_jobs = i64::try_from(workflow_ids.len()).unwrap_or(i64::MAX);
     Ok(Interrupted {
         job_ids,
-        workflow_jobs: i64::try_from(workflow_ids.len()).unwrap_or(i64::MAX),
+        workflow_run_ids: workflow_ids,
+        workflow_jobs,
     })
 }
 

@@ -58,7 +58,7 @@ fn invalid_address(value: &str) -> ApiError {
 pub fn validate_notify_events(raw: &str) -> AppResult<String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "" | "failed" => Ok("failed".to_string()),
-        "succeeded" | "success" => Ok("succeeded".to_string()),
+        "succeeded" => Ok("succeeded".to_string()),
         "both" => Ok("both".to_string()),
         _ => Err(ApiError::bad("notification_event_is_invalid")),
     }
@@ -297,22 +297,6 @@ async fn send_with_retry(state: &Shared, content: &MailContent) -> Result<(), St
         .smtp
         .as_ref()
         .ok_or_else(|| "SMTP is not configured.".to_string())?;
-    let mut attempt = 0;
-    loop {
-        attempt += 1;
-        match send_once(smtp, content).await {
-            Ok(()) => return Ok(()),
-            Err(err) if attempt >= SEND_ATTEMPTS => return Err(err),
-            Err(_) => {
-                if let Some(delay) = RETRY_BACKOFF.get(attempt - 1) {
-                    tokio::time::sleep(*delay).await;
-                }
-            }
-        }
-    }
-}
-
-async fn send_once(smtp: &SmtpConfig, content: &MailContent) -> Result<(), String> {
     let from = smtp
         .from
         .parse::<Address>()
@@ -329,11 +313,23 @@ async fn send_once(smtp: &SmtpConfig, content: &MailContent) -> Result<(), Strin
         .map_err(|_| "The email envelope is invalid.".to_string())?;
     let raw = build_message(smtp, content);
     let transport = build_transport(smtp)?;
-    transport
-        .send_raw(&envelope, raw.as_bytes())
-        .await
-        .map_err(|err| err.to_string())?;
-    Ok(())
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        match transport
+            .send_raw(&envelope, raw.as_bytes())
+            .await
+            .map_err(|err| err.to_string())
+        {
+            Ok(_) => return Ok(()),
+            Err(err) if attempt >= SEND_ATTEMPTS => return Err(err),
+            Err(_) => {
+                if let Some(delay) = RETRY_BACKOFF.get(attempt - 1) {
+                    tokio::time::sleep(*delay).await;
+                }
+            }
+        }
+    }
 }
 
 fn build_transport(smtp: &SmtpConfig) -> Result<AsyncSmtpTransport<Tokio1Executor>, String> {
@@ -466,9 +462,29 @@ fn sanitize_header(value: &str) -> String {
         .to_string()
 }
 
-fn encode_header(value: &str) -> String {
+pub(super) fn encode_header(value: &str) -> String {
     let clean = sanitize_header(value);
-    let encoded = base64::engine::general_purpose::STANDARD.encode(clean.as_bytes());
+    let mut words = Vec::new();
+    let mut chunk = String::new();
+    let mut bytes = 0usize;
+    for ch in clean.chars() {
+        let len = ch.len_utf8();
+        if bytes + len > 45 && !chunk.is_empty() {
+            words.push(encoded_word(&chunk));
+            chunk.clear();
+            bytes = 0;
+        }
+        chunk.push(ch);
+        bytes += len;
+    }
+    if !chunk.is_empty() || words.is_empty() {
+        words.push(encoded_word(&chunk));
+    }
+    words.join("\r\n ")
+}
+
+fn encoded_word(value: &str) -> String {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(value.as_bytes());
     format!("=?UTF-8?B?{encoded}?=")
 }
 

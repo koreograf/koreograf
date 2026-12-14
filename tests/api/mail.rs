@@ -549,3 +549,88 @@ async fn without_smtp_the_recipient_fields_are_flagged_and_nothing_is_sent() {
         0
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_sends_notifications_for_interrupted_jobs_and_runs() {
+    let fake = FakeSmtp::start().await;
+    let mut harness = TestApp::boot(
+        "mail-restart",
+        Options {
+            smtp: Some(fake.smtp_config()),
+            ..Options::default()
+        },
+    );
+    let (cookie, team) = harness.sign_in().await;
+    let template_id = shell_template(
+        &harness,
+        &cookie,
+        &team,
+        json!({
+            "name": "Restart template",
+            "tool": "shell",
+            "entrypoint": "",
+            "spec": {"script": "true"},
+            "notify_recipients": ["restart-job@example.test"]
+        }),
+    )
+    .await;
+    let (status, workflow) = harness
+        .call(
+            "POST",
+            "/api/workflows",
+            Some(&cookie),
+            Some(&team),
+            Some(json!({
+                "name": "Restart workflow",
+                "graph": {
+                    "nodes": [{"id": "one", "template_id": template_id, "name": "one"}],
+                    "edges": []
+                },
+                "notify_recipients": ["restart-workflow@example.test"]
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{workflow}");
+    let workflow_id = workflow["id"].as_str().expect("workflow id");
+    harness
+        .execute_sql(&format!(
+            "INSERT INTO jobs (
+                id, team_id, template_id, name, tool, status, extra_vars, launched_by,
+                trigger, started_at, finished_at, created_at
+             ) VALUES (
+                'restart-mail-job', '{team}', '{template_id}', 'Restart template', 'shell',
+                'running', '{{}}', 'admin', 'manual', '2026-01-01T00:00:00Z', NULL,
+                '2026-01-01T00:00:00Z'
+             );
+             INSERT INTO workflow_jobs (
+                id, workflow_id, team_id, name, status, extra_vars, launched_by, trigger,
+                created_at, finished_at
+             ) VALUES (
+                'restart-mail-run', '{workflow_id}', '{team}', 'Restart workflow', 'running',
+                '{{}}', 'admin', 'manual', '2026-01-01T00:00:00Z', NULL
+             );"
+        ))
+        .await;
+
+    harness.reboot();
+
+    let job_row = wait_for_delivery(&harness, &team, "job", "sent").await;
+    assert_eq!(job_row["target_id"], "restart-mail-job");
+    assert_eq!(job_row["recipients"], json!(["restart-job@example.test"]));
+    let run_row = wait_for_delivery(&harness, &team, "workflow", "sent").await;
+    assert_eq!(run_row["target_id"], "restart-mail-run");
+    assert_eq!(
+        run_row["recipients"],
+        json!(["restart-workflow@example.test"])
+    );
+    assert_eq!(
+        harness
+            .sql_i64(
+                "SELECT COUNT(*) FROM jobs
+                 WHERE id = 'restart-mail-job' AND status = 'failed'"
+            )
+            .await,
+        1
+    );
+    assert_eq!(fake.messages().len(), 2);
+}

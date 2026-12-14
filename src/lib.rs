@@ -265,7 +265,7 @@ where
 
 /// Print the runner preflight and return the process exit code.
 pub async fn doctor() -> anyhow::Result<i32> {
-    let cfg = Config::from_env();
+    let cfg = Config::from_env()?;
     let mode = features::operations::configured_mode(&cfg);
     let report = preflight::check(mode, cfg.container_image).await;
     println!("{}", report.log_block());
@@ -557,7 +557,13 @@ pub fn boot_with(mut cfg: Config, database: DatabaseConfig) -> anyhow::Result<Sh
     });
     // No runner exists before the port opens, so anything still pending or
     // running belongs to the previous process.
-    state.reconcile_interrupted()?;
+    let interrupted = state.reconcile_interrupted()?;
+    for id in &interrupted.job_ids {
+        crate::features::mail::notify_job(&state, id);
+    }
+    for id in &interrupted.workflow_run_ids {
+        crate::features::mail::notify_workflow(&state, id);
+    }
     if state.engine() == "sqlite" {
         features::credentials::backfill_netbox_urls(&state)?;
     }

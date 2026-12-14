@@ -65,10 +65,7 @@ fn recipients_are_validated_and_control_characters_are_rejected() {
 fn notification_events_default_to_failed() {
     assert_eq!(validate_notify_events("").expect("default"), "failed");
     assert_eq!(validate_notify_events("both").expect("both"), "both");
-    assert_eq!(
-        validate_notify_events("success").expect("success"),
-        "succeeded"
-    );
+    assert!(validate_notify_events("success").is_err());
     assert!(validate_notify_events("never").is_err());
 }
 
@@ -101,4 +98,19 @@ fn a_plain_smtp_connection_writes_a_warning() {
     tracing::subscriber::with_default(subscriber, || warn_plain(&cfg));
     let text = String::from_utf8(buffer.lock().expect("log").clone()).expect("utf-8");
     assert!(text.contains("SMTP TLS is off"), "{text}");
+}
+
+#[test]
+fn long_subject_lines_use_folded_short_encoded_words() {
+    let subject = "A very long template name that keeps going and going with unicode and more words to fold the header neatly";
+    let encoded = super::service::encode_header(subject);
+    for line in encoded.split("\r\n") {
+        assert!(line.len() <= 75, "encoded word line too long: {line}");
+        assert!(
+            line.starts_with(" =?UTF-8?B?") || line.starts_with("=?UTF-8?B?"),
+            "{line}"
+        );
+        assert!(line.trim_end().ends_with("?="), "{line}");
+    }
+    assert!(encoded.contains("\r\n "), "the header is not folded");
 }

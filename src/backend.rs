@@ -5191,6 +5191,7 @@ impl Backend for PostgresBackend {
                     &[],
                 )
                 .await?;
+            let mut workflow_run_ids = Vec::with_capacity(runs.len());
             for row in &runs {
                 let id: String = row.get(0);
                 tx.execute(
@@ -5203,11 +5204,14 @@ impl Backend for PostgresBackend {
                     &[&id],
                 )
                 .await?;
+                workflow_run_ids.push(id);
             }
+            let workflow_jobs = i64::try_from(workflow_run_ids.len()).unwrap_or(i64::MAX);
             tx.commit().await?;
             Ok(jobs::store::Interrupted {
                 job_ids,
-                workflow_jobs: i64::try_from(runs.len()).unwrap_or(i64::MAX),
+                workflow_run_ids,
+                workflow_jobs,
             })
         })
     }

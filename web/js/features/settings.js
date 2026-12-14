@@ -380,7 +380,7 @@ async function pageSettings(notice) {
         const pending = await api("POST", "/api/v1/mail/test", { recipient });
         const id = pending && pending.id;
         let row = null;
-        for (let attempt = 0; attempt < 80 && id; attempt += 1) {
+        for (let attempt = 0; attempt < 240 && id; attempt += 1) {
           const rows = await api("GET", "/api/v1/mail/deliveries?limit=50").catch(() => []);
           if (Array.isArray(rows)) {
             row = rows.find((item) => item.id === id) || null;
