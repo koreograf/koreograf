@@ -965,3 +965,160 @@ pub fn sse_message(bytes: &[u8]) -> Value {
     }
     panic!("no SSE JSON message in {}", String::from_utf8_lossy(bytes));
 }
+
+pub struct FakeSmtp {
+    pub host: String,
+    pub port: u16,
+    pub commands: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    pub messages: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    pub connections: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl FakeSmtp {
+    pub async fn start() -> Self {
+        Self::start_with(false).await
+    }
+
+    pub async fn start_failing() -> Self {
+        Self::start_with(true).await
+    }
+
+    async fn start_with(fail_rcpt: bool) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("fake smtp listener");
+        let addr = listener.local_addr().expect("fake smtp address");
+        let commands = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let messages = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let connections = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let accept_commands = commands.clone();
+        let accept_messages = messages.clone();
+        let accept_connections = connections.clone();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                accept_connections.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let commands = accept_commands.clone();
+                let messages = accept_messages.clone();
+                tokio::spawn(async move {
+                    fake_smtp_session(stream, fail_rcpt, commands, messages).await;
+                });
+            }
+        });
+        Self {
+            host: "127.0.0.1".into(),
+            port: addr.port(),
+            commands,
+            messages,
+            connections,
+        }
+    }
+
+    pub fn smtp_config(&self) -> koreograf::SmtpConfig {
+        koreograf::parse_smtp_config(
+            &self.host,
+            &self.port.to_string(),
+            "koreograf@example.test",
+            "",
+            None,
+            "plain",
+        )
+        .expect("smtp config")
+        .expect("configured")
+    }
+
+    pub fn messages(&self) -> Vec<String> {
+        self.messages.lock().expect("messages lock").clone()
+    }
+
+    pub fn commands(&self) -> Vec<String> {
+        self.commands.lock().expect("commands lock").clone()
+    }
+
+    pub fn connection_count(&self) -> usize {
+        self.connections.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+async fn fake_smtp_session(
+    stream: tokio::net::TcpStream,
+    fail_rcpt: bool,
+    commands: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    messages: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (read_half, mut writer) = stream.into_split();
+    let mut reader = BufReader::new(read_half);
+    if writer.write_all(b"220 localhost ESMTP\r\n").await.is_err() {
+        return;
+    }
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let read = match reader.read_line(&mut line).await {
+            Ok(value) => value,
+            Err(_) => break,
+        };
+        if read == 0 {
+            break;
+        }
+        let command = line.trim_end_matches(['\r', '\n']).to_string();
+        commands
+            .lock()
+            .expect("commands lock")
+            .push(command.clone());
+        let upper = command.to_ascii_uppercase();
+        let response = if upper.starts_with("EHLO") || upper.starts_with("HELO") {
+            "250-localhost\r\n250 AUTH PLAIN LOGIN\r\n"
+        } else if upper.starts_with("AUTH PLAIN") {
+            if command.split_whitespace().count() < 3 {
+                let mut arg = String::new();
+                if reader.read_line(&mut arg).await.is_ok() {
+                    commands
+                        .lock()
+                        .expect("commands lock")
+                        .push(arg.trim().to_string());
+                }
+            }
+            "235 2.7.0 Authentication successful\r\n"
+        } else if upper.starts_with("MAIL FROM") || upper.starts_with("RCPT TO") {
+            if fail_rcpt {
+                "550 5.1.0 rejected\r\n"
+            } else {
+                "250 OK\r\n"
+            }
+        } else if upper == "DATA" {
+            if writer
+                .write_all(b"354 End data with <CR><LF>.<CR><LF>\r\n")
+                .await
+                .is_err()
+            {
+                break;
+            }
+            let mut data = String::new();
+            loop {
+                let mut part = String::new();
+                match reader.read_line(&mut part).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                if part == ".\r\n" || part == ".\n" {
+                    break;
+                }
+                data.push_str(&part);
+            }
+            messages.lock().expect("messages lock").push(data);
+            "250 OK\r\n"
+        } else if upper.starts_with("QUIT") {
+            let _ = writer.write_all(b"221 Bye\r\n").await;
+            break;
+        } else {
+            "250 OK\r\n"
+        };
+        if writer.write_all(response.as_bytes()).await.is_err() {
+            break;
+        }
+    }
+}

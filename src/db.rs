@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::error::{ApiError, AppResult};
 
-pub(crate) const SCHEMA_VERSION: u32 = 24;
+pub(crate) const SCHEMA_VERSION: u32 = 25;
 const BASELINE_VERSION: u32 = 1;
 
 /// Stored timestamps keep the UTC RFC 3339 shape with second precision.
@@ -174,6 +174,11 @@ pub(crate) const SQLITE_MIGRATIONS: &[Migration] = &[
         name: "0024_job_list_indexes",
         sql: include_str!("../migrations/sqlite/0024_job_list_indexes.sql"),
     },
+    Migration {
+        version: 25,
+        name: "0025_mail_notifications",
+        sql: include_str!("../migrations/sqlite/0025_mail_notifications.sql"),
+    },
 ];
 
 pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -296,6 +301,11 @@ pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 24,
         name: "0024_job_list_indexes",
         sql: include_str!("../migrations/postgres/0024_job_list_indexes.sql"),
+    },
+    Migration {
+        version: 25,
+        name: "0025_mail_notifications",
+        sql: include_str!("../migrations/postgres/0025_mail_notifications.sql"),
     },
 ];
 
@@ -727,6 +737,8 @@ pub struct Template {
     pub group_id: Option<String>,
     /// True when Ansible keeps facts in the team and inventory cache.
     pub fact_cache: bool,
+    pub notify_recipients: String,
+    pub notify_events: String,
 }
 
 #[derive(Clone, Debug)]
@@ -906,6 +918,8 @@ pub struct Workflow {
     /// True when an administrator last saved this workflow.
     pub admin_saved: bool,
     pub version: i64,
+    pub notify_recipients: String,
+    pub notify_events: String,
 }
 
 #[derive(Clone, Debug)]
@@ -954,6 +968,30 @@ pub struct Delivery {
     pub job_id: Option<String>,
     pub workflow_job_id: Option<String>,
     pub created_at: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct MailDelivery {
+    pub id: String,
+    pub team_id: String,
+    pub kind: String,
+    pub target_id: String,
+    pub template_name: String,
+    pub recipients: Vec<String>,
+    pub status: String,
+    pub error: String,
+    pub created_at: String,
+}
+
+pub struct NewMailDelivery<'a> {
+    pub id: &'a str,
+    pub team_id: &'a str,
+    pub kind: &'a str,
+    pub target_id: &'a str,
+    pub template_name: &'a str,
+    pub recipients: &'a str,
+    pub status: &'a str,
+    pub error: &'a str,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1492,6 +1530,14 @@ mod tests {
             .unwrap();
         conn.execute("ALTER TABLE templates DROP COLUMN fact_cache", [])
             .unwrap();
+        conn.execute("ALTER TABLE templates DROP COLUMN notify_recipients", [])
+            .unwrap();
+        conn.execute("ALTER TABLE templates DROP COLUMN notify_events", [])
+            .unwrap();
+        conn.execute("ALTER TABLE workflows DROP COLUMN notify_recipients", [])
+            .unwrap();
+        conn.execute("ALTER TABLE workflows DROP COLUMN notify_events", [])
+            .unwrap();
         conn.execute("ALTER TABLE sessions DROP COLUMN user_agent", [])
             .unwrap();
         conn.execute("ALTER TABLE sessions DROP COLUMN source", [])
@@ -1522,6 +1568,14 @@ mod tests {
         conn.execute("ALTER TABLE templates DROP COLUMN group_id", [])
             .unwrap();
         conn.execute("ALTER TABLE templates DROP COLUMN fact_cache", [])
+            .unwrap();
+        conn.execute("ALTER TABLE templates DROP COLUMN notify_recipients", [])
+            .unwrap();
+        conn.execute("ALTER TABLE templates DROP COLUMN notify_events", [])
+            .unwrap();
+        conn.execute("ALTER TABLE workflows DROP COLUMN notify_recipients", [])
+            .unwrap();
+        conn.execute("ALTER TABLE workflows DROP COLUMN notify_events", [])
             .unwrap();
         conn.execute("ALTER TABLE sessions DROP COLUMN user_agent", [])
             .unwrap();

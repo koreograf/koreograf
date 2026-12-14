@@ -4962,8 +4962,10 @@ fn saved_id(params: &Value, key: &str) -> Option<String> {
 fn finish(state: &Shared, job_id: &str, success: bool) {
     let status = if success { "successful" } else { "failed" };
     state.flush_job_output(job_id);
-    if let Err(err) = state.store().finish_job(job_id, status) {
-        tracing::error!(job_id, error = %err, "Could not record the finished job");
+    match state.store().finish_job(job_id, status) {
+        Ok(true) => crate::features::mail::notify_job(state, job_id),
+        Ok(false) => {}
+        Err(err) => tracing::error!(job_id, error = %err, "Could not record the finished job"),
     }
 }
 
@@ -5066,6 +5068,8 @@ mod tests {
             prompt_fields: "[]".into(),
             group_id: None,
             fact_cache: false,
+            notify_recipients: "[]".into(),
+            notify_events: "failed".into(),
         }
     }
 
@@ -7699,6 +7703,7 @@ exit 0
             max_concurrent_jobs_per_team: 4,
             local_jobs: crate::config::LocalJobs::All,
             project_roots: Vec::new(),
+            smtp: None,
             hsts: false,
             cookie_secure: crate::config::CookieSecure::Auto,
             trusted_proxy: false,

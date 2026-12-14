@@ -302,13 +302,32 @@ pub(crate) fn prune_hook_deliveries(state: &crate::AppState) -> AppResult<()> {
         // Leave a gap for another request before taking the lock again.
         std::thread::sleep(Duration::from_millis(1));
     }
+    let mails = prune_mail_deliveries(state, &cutoff)?;
     tracing::info!(
         days,
         deliveries = removed,
+        mails,
         per_team = HOOK_DELIVERY_KEEP_PER_TEAM,
-        "pruned hook deliveries; KOREOGRAF_HOOK_DELIVERY_RETENTION_DAYS sets the cutoff"
+        "pruned deliveries; KOREOGRAF_HOOK_DELIVERY_RETENTION_DAYS sets the cutoff"
     );
     Ok(())
+}
+
+fn prune_mail_deliveries(state: &crate::AppState, cutoff: &str) -> AppResult<usize> {
+    let mut removed = 0usize;
+    loop {
+        let batch = state.store().prune_mail_deliveries(
+            cutoff,
+            HOOK_DELIVERY_KEEP_PER_TEAM,
+            DELIVERY_PRUNE_BATCH,
+        )?;
+        removed = removed.saturating_add(batch);
+        if batch < usize::try_from(DELIVERY_PRUNE_BATCH).unwrap_or(usize::MAX) {
+            break;
+        }
+        std::thread::yield_now();
+    }
+    Ok(removed)
 }
 
 /// Runs the hook delivery prune once when the task starts and then once a

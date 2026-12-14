@@ -522,6 +522,7 @@ pub fn boot_with(mut cfg: Config, database: DatabaseConfig) -> anyhow::Result<Sh
     // directory. Local runs then miss wrapper.sh and the other job files.
     cfg.data_dir = std::path::absolute(&cfg.data_dir)?;
     crate::http::warn_public_urls(&cfg);
+    crate::features::mail::warn_plain(&cfg);
     runner::scrub_job_dirs(&cfg.data_dir);
     let catalogs = i18n::load(&cfg.web_dir)?;
     let backend = backend::open(&database, &cfg.data_dir)?;

@@ -190,6 +190,16 @@ impl std::fmt::Debug for SmtpConfig {
     }
 }
 
+fn smtp_config_or_warn() -> Option<SmtpConfig> {
+    match smtp_config_from_env() {
+        Ok(value) => value,
+        Err(err) => {
+            tracing::error!(error = %err, "SMTP configuration is invalid");
+            None
+        }
+    }
+}
+
 fn smtp_config_from_env() -> Result<Option<SmtpConfig>, String> {
     let host = env_string("KOREOGRAF_SMTP_HOST");
     if host.is_empty() {
@@ -773,6 +783,7 @@ pub struct Config {
     /// Allowed path-project directories. `from_env` always includes `examples_dir`.
     pub project_roots: Vec<PathBuf>,
     pub ldap: Option<LdapConfig>,
+    pub smtp: Option<SmtpConfig>,
     /// `KOREOGRAF_HSTS`. Off unless the process is reached over HTTPS.
     pub hsts: bool,
     /// `KOREOGRAF_COOKIE_SECURE`. Default `auto`.
@@ -789,6 +800,7 @@ pub struct Config {
 impl Config {
     pub fn from_env() -> Self {
         let ldap = ldap_config_from_env();
+        let smtp = smtp_config_or_warn();
         let password = env_string("KOREOGRAF_ADMIN_PASSWORD");
         let examples_dir = PathBuf::from(env_or("KOREOGRAF_EXAMPLES", "./examples"));
         let project_roots =
@@ -838,6 +850,7 @@ impl Config {
             local_jobs: LocalJobs::parse(&env_string("KOREOGRAF_LOCAL_RUNNER_FOR")),
             project_roots,
             ldap,
+            smtp,
             hsts: env_flag("KOREOGRAF_HSTS"),
             cookie_secure: CookieSecure::parse(&env_string("KOREOGRAF_COOKIE_SECURE")),
             trusted_proxy: env_flag("KOREOGRAF_TRUSTED_PROXY"),

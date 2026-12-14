@@ -174,6 +174,7 @@ fn api_routes() -> Router<Shared> {
         .merge(crate::features::identity::routes())
         .merge(crate::features::inventories::routes())
         .merge(crate::features::jobs::routes())
+        .merge(crate::features::mail::routes())
         .merge(crate::features::projects::routes())
         .merge(crate::features::schedules::routes())
         .merge(crate::features::service_accounts::routes())

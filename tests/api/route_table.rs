@@ -170,6 +170,10 @@ pub fn hook_body() -> Value {
     json!({"name": "prop-hook", "match_alertname": "DiskSpaceLow"})
 }
 
+pub fn test_mail_body() -> Value {
+    json!({"recipient": "prop@example.test"})
+}
+
 pub const ROUTES: &[Route] = &[
     Route {
         method: "POST",
@@ -462,6 +466,11 @@ pub const ROUTES: &[Route] = &[
         shape: Shape::Strict(hook_body),
     },
     Route {
+        method: "POST",
+        path: "/mail/test",
+        shape: Shape::Strict(test_mail_body),
+    },
+    Route {
         method: "PUT",
         path: "/hooks/{id}",
         shape: Shape::Strict(hook_body),
@@ -619,6 +628,16 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "GET",
         path: "/hooks",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/mail/deliveries",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/mail/status",
         shape: Shape::None,
     },
     Route {

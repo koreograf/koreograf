@@ -130,6 +130,7 @@ fn history_config(dir: &Path) -> crate::Config {
         max_concurrent_jobs_per_team: 4,
         local_jobs: crate::config::LocalJobs::All,
         project_roots: Vec::new(),
+        smtp: None,
         hsts: false,
         cookie_secure: crate::config::CookieSecure::Auto,
         trusted_proxy: false,

@@ -1451,6 +1451,7 @@ pub fn cancel_workflow(state: &Shared, run_id: &str) -> AppResult<()> {
         }
     }
     stop_waiting(state, run_id, None)?;
+    crate::features::mail::notify_workflow(state, run_id);
     Ok(())
 }
 
@@ -1487,12 +1488,14 @@ pub fn launch_workflow(
                     "Could not stop the waiting workflow jobs"
                 );
             }
-            if let Err(err) = shared.store().set_workflow_status(&run_id, "failed", true) {
-                tracing::warn!(
+            match shared.store().set_workflow_status(&run_id, "failed", true) {
+                Ok(true) => crate::features::mail::notify_workflow(&shared, &run_id),
+                Ok(false) => {}
+                Err(err) => tracing::warn!(
                     error = %err,
                     workflow_job = %run_id,
                     "Could not mark the workflow run failed"
-                );
+                ),
             }
         }
     });
@@ -1682,7 +1685,9 @@ fn stop_waiting(state: &Shared, wf_job_id: &str, reason: Option<&str>) -> AppRes
 }
 
 pub(crate) fn settle(state: &Shared, wf_job_id: &str, status: &str) -> AppResult<()> {
-    state.store().set_workflow_status(wf_job_id, status, true)?;
+    if state.store().set_workflow_status(wf_job_id, status, true)? {
+        crate::features::mail::notify_workflow(state, wf_job_id);
+    }
     Ok(())
 }
 

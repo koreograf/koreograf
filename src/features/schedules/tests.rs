@@ -341,6 +341,8 @@ async fn an_operator_schedule_does_not_start_an_admin_only_local_run() {
                 prompt_fields: "[]".into(),
                 group_id: None,
                 fact_cache: false,
+                notify_recipients: "[]".into(),
+                notify_events: "failed".into(),
             },
         )
         .expect("template");
@@ -506,6 +508,8 @@ async fn a_removed_member_does_not_start_the_next_run() {
                 prompt_fields: "[]".into(),
                 group_id: None,
                 fact_cache: false,
+                notify_recipients: "[]".into(),
+                notify_events: "failed".into(),
             },
         )
         .expect("template");
@@ -653,6 +657,7 @@ fn admins_config(dir: &std::path::Path) -> crate::config::Config {
         max_concurrent_jobs_per_team: 4,
         local_jobs: crate::config::LocalJobs::Admins,
         project_roots: vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples")],
+        smtp: None,
         hsts: false,
         cookie_secure: crate::config::CookieSecure::Auto,
         trusted_proxy: false,

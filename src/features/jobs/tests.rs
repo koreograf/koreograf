@@ -91,6 +91,8 @@ fn template_without_environment() -> db::Template {
         prompt_fields: "[]".into(),
         group_id: None,
         fact_cache: false,
+        notify_recipients: "[]".into(),
+        notify_events: "failed".into(),
     }
 }
 
@@ -146,6 +148,7 @@ fn config(dir: &std::path::Path) -> Config {
         max_concurrent_jobs_per_team: 4,
         local_jobs: crate::config::LocalJobs::All,
         project_roots: Vec::new(),
+        smtp: None,
         hsts: false,
         cookie_secure: crate::config::CookieSecure::Auto,
         trusted_proxy: false,
@@ -626,6 +629,8 @@ fn insert_shell(
             prompt_fields: "[]".into(),
             group_id: None,
             fact_cache: false,
+            notify_recipients: "[]".into(),
+            notify_events: "failed".into(),
         },
     )
     .expect("template");
@@ -684,6 +689,8 @@ fn insert_override_workflow(
             created_at: db::now(),
             admin_saved,
             version: 1,
+            notify_recipients: "[]".into(),
+            notify_events: "failed".into(),
         },
     )
     .expect("workflow");
@@ -1234,6 +1241,7 @@ fn page_state(tag: &str) -> crate::Shared {
         max_concurrent_jobs_per_team: 4,
         local_jobs: crate::config::LocalJobs::All,
         project_roots: Vec::new(),
+        smtp: None,
         hsts: false,
         cookie_secure: crate::config::CookieSecure::Auto,
         trusted_proxy: false,

@@ -22,7 +22,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Request, StatusCode};
 use http_body_util::BodyExt;
-use koreograf::{Config, CookieSecure, LdapConfig, LocalJobs, RunnerMode, Shared};
+use koreograf::{Config, CookieSecure, LdapConfig, LocalJobs, RunnerMode, Shared, SmtpConfig};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -52,6 +52,7 @@ pub struct Options {
     pub workflow_run_retention_days: u64,
     /// `KOREOGRAF_HOOK_DELIVERY_RETENTION_DAYS`.
     pub hook_delivery_retention_days: u64,
+    pub smtp: Option<SmtpConfig>,
 }
 
 impl Default for Options {
@@ -68,6 +69,7 @@ impl Default for Options {
             job_log_retention_days: 30,
             workflow_run_retention_days: 90,
             hook_delivery_retention_days: 30,
+            smtp: None,
         }
     }
 }
@@ -93,6 +95,7 @@ pub fn config(data_dir: &Path, options: &Options) -> Config {
         local_jobs: LocalJobs::All,
         project_roots: options.project_roots.clone(),
         ldap: options.ldap.clone(),
+        smtp: options.smtp.clone(),
         hsts: false,
         cookie_secure: CookieSecure::Auto,
         trusted_proxy: options.trusted_proxy,
