@@ -57,8 +57,9 @@ use crate::features::jobs::store::Interrupted;
 use crate::runner::RunningProc;
 
 pub use config::{
-    database_from_env, parse_database_config, Config, CookieSecure, DatabaseConfig, LdapConfig,
-    LocalJobs, PostgresConfig, RunnerMode, SslMode,
+    database_from_env, parse_database_config, parse_smtp_config, Config, CookieSecure,
+    DatabaseConfig, LdapConfig, LocalJobs, PostgresConfig, RunnerMode, SmtpConfig, SmtpTls,
+    SslMode,
 };
 pub use datalock::lock_data_directory;
 pub use entrypoint::{entrypoint, entrypoint_requested};
