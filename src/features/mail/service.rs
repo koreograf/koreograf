@@ -469,7 +469,7 @@ pub(super) fn encode_header(value: &str) -> String {
     let mut bytes = 0usize;
     for ch in clean.chars() {
         let len = ch.len_utf8();
-        if bytes + len > 45 && !chunk.is_empty() {
+        if bytes + len > 39 && !chunk.is_empty() {
             words.push(encoded_word(&chunk));
             chunk.clear();
             bytes = 0;

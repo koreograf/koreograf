@@ -104,13 +104,13 @@ fn a_plain_smtp_connection_writes_a_warning() {
 fn long_subject_lines_use_folded_short_encoded_words() {
     let subject = "A very long template name that keeps going and going with unicode and more words to fold the header neatly";
     let encoded = super::service::encode_header(subject);
-    for line in encoded.split("\r\n") {
-        assert!(line.len() <= 75, "encoded word line too long: {line}");
-        assert!(
-            line.starts_with(" =?UTF-8?B?") || line.starts_with("=?UTF-8?B?"),
-            "{line}"
-        );
-        assert!(line.trim_end().ends_with("?="), "{line}");
+    let header = format!("Subject: {encoded}");
+    let lines: Vec<&str> = header.split("\r\n").collect();
+    assert!(lines.len() > 1, "the header is not folded");
+    for line in lines {
+        assert!(line.len() <= 76, "subject line too long: {line}");
+        let value = line.trim_start();
+        assert!(value.starts_with("=?UTF-8?B?"), "{line}");
+        assert!(value.ends_with("?="), "{line}");
     }
-    assert!(encoded.contains("\r\n "), "the header is not folded");
 }
