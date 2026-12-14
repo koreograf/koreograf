@@ -343,6 +343,7 @@ async fn source_endpoints_return_the_documented_shape() {
             json!({
                 "sync": {"ok": true, "before": 2, "after": 2},
                 "collisions": [],
+                "warnings": [],
                 "dropped_vars": [],
             }),
         )
@@ -378,6 +379,7 @@ async fn source_endpoints_return_the_documented_shape() {
             ),
             json!({
                 "collisions": [],
+                "warnings": [],
                 "dropped_vars": [],
                 "last_sync_at": synced_source["last_sync_at"].clone(),
                 "last_sync_by": "admin",
@@ -416,6 +418,7 @@ async fn source_endpoints_return_the_documented_shape() {
             ),
             json!({
                 "collisions": [],
+                "warnings": [],
                 "dropped_vars": [],
                 "last_sync_at": synced["last_sync_at"].clone(),
                 "last_sync_by": "admin",
@@ -540,6 +543,7 @@ async fn netbox_endpoints_return_the_documented_shape() {
                 },
             },
             "collisions": [],
+            "warnings": [],
             "dropped_vars": [],
         })
     );
@@ -572,6 +576,7 @@ async fn netbox_endpoints_return_the_documented_shape() {
         "query": [["status", "active"]],
         "virtual_machines": false,
         "collisions": [],
+        "warnings": [],
     });
     let expected_source = source_shape(
         &created["sources"][0],

@@ -1913,6 +1913,7 @@ fn set_var(
     }
 }
 
+#[derive(Clone)]
 struct NbHost {
     name: String,
     ansible_host: Option<String>,
@@ -2111,10 +2112,15 @@ pub fn source_json(source: &NetboxSource) -> Value {
     })
 }
 
-pub fn source_json_with_collisions(source: &NetboxSource, collisions: &[String]) -> Value {
+pub fn source_json_with_findings(
+    source: &NetboxSource,
+    collisions: &[String],
+    warnings: &[String],
+) -> Value {
     let mut value = source_json(source);
     if let Some(object) = value.as_object_mut() {
         object.insert("collisions".into(), json!(collisions));
+        object.insert("warnings".into(), json!(warnings));
     }
     value
 }
@@ -2245,6 +2251,7 @@ async fn collect_hosts(
 }
 
 fn netbox_result(source: &NetboxSource, hosts: Vec<NbHost>) -> NetboxResult {
+    let (hosts, warnings) = dedupe_hosts(&hosts);
     let collisions = collisions(&hosts);
     let mut dropped_vars: Vec<String> = hosts
         .iter()
@@ -2253,14 +2260,15 @@ fn netbox_result(source: &NetboxSource, hosts: Vec<NbHost>) -> NetboxResult {
     dropped_vars.sort();
     dropped_vars.dedup();
     let body = if source.load_config_context {
-        render_yaml(&hosts)
+        render_yaml_unique(&hosts)
     } else {
-        render_ini(&hosts)
+        render_ini_unique(&hosts)
     };
     NetboxResult {
         body,
         vars_json: "[]".to_string(),
         collisions,
+        warnings,
         dropped_vars,
     }
 }
@@ -2678,7 +2686,102 @@ fn netbox_type(is_virtual: bool) -> &'static str {
     }
 }
 
+fn host_rank(host: &NbHost) -> (bool, i64) {
+    (host.is_virtual, host.netbox_id.unwrap_or(i64::MAX))
+}
+
+fn netbox_ref(host: &NbHost) -> String {
+    let kind = netbox_type(host.is_virtual);
+    match host.netbox_id {
+        Some(id) => format!("{kind} netbox_id {id}"),
+        None => format!("{kind} without netbox_id"),
+    }
+}
+
+fn duplicate_warning(kept: &NbHost, dropped: &NbHost) -> String {
+    format!(
+        "{} ({} kept, {} dropped)",
+        kept.name,
+        netbox_ref(kept),
+        netbox_ref(dropped)
+    )
+}
+
+fn into_kept(mut kept: NbHost, dropped: NbHost) -> (NbHost, String) {
+    let warning = duplicate_warning(&kept, &dropped);
+    for group in dropped.groups {
+        if !kept.groups.contains(&group) {
+            kept.groups.push(group);
+        }
+    }
+    for pair in dropped.group_keys {
+        if !kept.group_keys.contains(&pair) {
+            kept.group_keys.push(pair);
+        }
+    }
+    for (key, value) in dropped.vars {
+        kept.vars.entry(key).or_insert(value);
+    }
+    for key in dropped.dropped_vars {
+        if !kept.dropped_vars.contains(&key) {
+            kept.dropped_vars.push(key);
+        }
+    }
+    (kept, warning)
+}
+
+fn dedupe_hosts(hosts: &[NbHost]) -> (Vec<NbHost>, Vec<String>) {
+    let mut order = Vec::new();
+    let mut by_name: BTreeMap<String, Vec<NbHost>> = BTreeMap::new();
+    for host in hosts {
+        if !by_name.contains_key(&host.name) {
+            order.push(host.name.clone());
+        }
+        by_name
+            .entry(host.name.clone())
+            .or_default()
+            .push(host.clone());
+    }
+    let mut out = Vec::with_capacity(order.len());
+    let mut warnings = Vec::new();
+    for name in order {
+        let Some(mut group) = by_name.remove(&name) else {
+            continue;
+        };
+        group.sort_by_key(host_rank);
+        let mut iter = group.into_iter();
+        let Some(mut kept) = iter.next() else {
+            continue;
+        };
+        for dropped in iter {
+            let (next, warning) = into_kept(kept, dropped);
+            kept = next;
+            warnings.push(warning);
+        }
+        out.push(kept);
+    }
+    warnings.sort();
+    (out, warnings)
+}
+
+#[cfg(test)]
 fn render_ini(hosts: &[NbHost]) -> String {
+    let (hosts, _) = dedupe_hosts(hosts);
+    render_ini_unique(&hosts)
+}
+
+fn push_group_host<'a>(
+    grouped: &mut BTreeMap<&'a str, Vec<&'a str>>,
+    group: &'a str,
+    name: &'a str,
+) {
+    let names = grouped.entry(group).or_default();
+    if !names.contains(&name) {
+        names.push(name);
+    }
+}
+
+fn render_ini_unique(hosts: &[NbHost]) -> String {
     let mut out = String::from("[all]\n");
     for host in hosts {
         out.push_str(&host.name);
@@ -2697,7 +2800,7 @@ fn render_ini(hosts: &[NbHost]) -> String {
     let mut grouped: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for host in hosts {
         for group in &host.groups {
-            grouped.entry(group).or_default().push(&host.name);
+            push_group_host(&mut grouped, group, &host.name);
         }
     }
     for (group, names) in grouped {
@@ -2713,7 +2816,13 @@ fn render_ini(hosts: &[NbHost]) -> String {
     out
 }
 
+#[cfg(test)]
 fn render_yaml(hosts: &[NbHost]) -> String {
+    let (hosts, _) = dedupe_hosts(hosts);
+    render_yaml_unique(&hosts)
+}
+
+fn render_yaml_unique(hosts: &[NbHost]) -> String {
     let mut out = String::from("all:\n  hosts:\n");
     for host in hosts {
         out.push_str("    ");
@@ -2735,7 +2844,7 @@ fn render_yaml(hosts: &[NbHost]) -> String {
     let mut grouped: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for host in hosts {
         for group in &host.groups {
-            grouped.entry(group).or_default().push(&host.name);
+            push_group_host(&mut grouped, group, &host.name);
         }
     }
     if !grouped.is_empty() {
