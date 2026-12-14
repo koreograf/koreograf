@@ -25,7 +25,7 @@ use crate::Shared;
 use super::model::{NetboxResult, NetboxSource, DEFAULT_MAX_HOSTS, MASKED_VALUE, MAX_HOSTS_LIMIT};
 use super::service::{
     check_request_endpoint, classify_inventory, fetch, group_count, group_parents, parse_filters,
-    parse_hosts, preview, source_json_with_collisions, test_connection, valid_token,
+    parse_hosts, preview, source_json_with_findings, test_connection, valid_token,
 };
 
 pub(crate) fn routes() -> Router<Shared> {
@@ -277,6 +277,7 @@ pub(super) struct NetboxPreviewResponse {
     groups: Vec<NetboxPreviewGroupResponse>,
     sample_host: Option<NetboxPreviewHostResponse>,
     collisions: Vec<String>,
+    warnings: Vec<String>,
     dropped_vars: Vec<String>,
 }
 
@@ -403,7 +404,8 @@ pub async fn create_netbox(
         body: fetched.body,
         created_at: db::now(),
         source_kind: "netbox".into(),
-        source_json: source_json_with_collisions(&source, &fetched.collisions).to_string(),
+        source_json: source_json_with_findings(&source, &fetched.collisions, &fetched.warnings)
+            .to_string(),
         credential_id: Some(access.credential_id.clone()),
         last_sync_at: String::new(),
         last_sync_status: String::new(),
@@ -498,6 +500,7 @@ pub async fn preview_netbox(
             .sample_host
             .map(|(name, vars)| NetboxPreviewHostResponse { name, vars }),
         collisions: fetched.collisions,
+        warnings: fetched.warnings,
         dropped_vars: fetched.dropped_vars,
     }))
 }
@@ -642,6 +645,10 @@ pub async fn sync_inventory(
         .iter()
         .flat_map(|(_, fetched)| fetched.collisions.clone())
         .collect();
+    let warnings: Vec<String> = fresh
+        .iter()
+        .flat_map(|(_, fetched)| fetched.warnings.clone())
+        .collect();
     let dropped_vars: Vec<String> = fresh
         .iter()
         .flat_map(|(_, fetched)| fetched.dropped_vars.clone())
@@ -672,6 +679,7 @@ pub async fn sync_inventory(
     let item = db.inventory(&id)?.ok_or(ApiError::NotFound)?;
     let mut response = inventory_detail(&state, &item).await?;
     response.collisions = Some(collisions);
+    response.warnings = Some(warnings);
     response.dropped_vars = Some(dropped_vars);
     Ok(Json(response))
 }
@@ -1148,6 +1156,7 @@ pub async fn update_source(
             after,
         });
         response.collisions = Some(resolved.collisions);
+        response.warnings = Some(resolved.warnings);
         response.dropped_vars = Some(resolved.dropped_vars);
     }
     activity::note(
@@ -1238,6 +1247,7 @@ pub async fn sync_source(
     let item = db.inventory(&inventory_id)?.ok_or(ApiError::NotFound)?;
     let mut response = inventory_detail(&state, &item).await?;
     response.collisions = Some(fetched.collisions);
+    response.warnings = Some(fetched.warnings);
     response.dropped_vars = Some(fetched.dropped_vars);
     Ok(Json(response))
 }
@@ -1280,6 +1290,7 @@ async fn fetch_inventory_source(
                 body,
                 vars_json,
                 collisions: Vec::new(),
+                warnings: Vec::new(),
                 dropped_vars: Vec::new(),
             }
         }),
@@ -1349,6 +1360,7 @@ struct ResolvedUpdate {
     credential_id: Option<String>,
     vars_json: String,
     collisions: Vec<String>,
+    warnings: Vec<String>,
     dropped_vars: Vec<String>,
 }
 
@@ -1428,6 +1440,7 @@ fn resolve_ini_update(
         credential_id: None,
         vars_json: source.vars_json.clone(),
         collisions: Vec::new(),
+        warnings: Vec::new(),
         dropped_vars: Vec::new(),
     })
 }
@@ -1466,6 +1479,7 @@ fn resolve_project_update(
         credential_id: None,
         vars_json,
         collisions: Vec::new(),
+        warnings: Vec::new(),
         dropped_vars: Vec::new(),
     })
 }
@@ -1520,10 +1534,12 @@ async fn resolve_netbox_update(
     Ok(ResolvedUpdate {
         credential_id: Some(access.credential_id),
         name,
-        source_json: source_json_with_collisions(&parsed, &fetched.collisions).to_string(),
+        source_json: source_json_with_findings(&parsed, &fetched.collisions, &fetched.warnings)
+            .to_string(),
         body: fetched.body,
         vars_json: "[]".into(),
         collisions: fetched.collisions,
+        warnings: fetched.warnings,
         dropped_vars: fetched.dropped_vars,
     })
 }
@@ -1645,7 +1661,8 @@ async fn resolve_netbox_source(
         credential_id: Some(access.credential_id),
         name,
         kind: "netbox".into(),
-        source_json: source_json_with_collisions(&parsed, &fetched.collisions).to_string(),
+        source_json: source_json_with_findings(&parsed, &fetched.collisions, &fetched.warnings)
+            .to_string(),
         body: fetched.body,
         vars_json: "[]".into(),
     })
@@ -1795,6 +1812,8 @@ pub(crate) struct InventoryDetailResponse {
     pub(crate) sync: Option<InventorySyncResponse>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) collisions: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) warnings: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) dropped_vars: Option<Vec<String>>,
 }
@@ -2764,6 +2783,7 @@ fn inventory_detail_blocking(
         hosts: data.hosts.clone(),
         sync: None,
         collisions: None,
+        warnings: None,
         dropped_vars: None,
     })
 }

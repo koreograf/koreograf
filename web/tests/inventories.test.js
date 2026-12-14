@@ -105,6 +105,14 @@ test("the inventory list filter matches names and source details", async () => {
   assert.equal(inventoryMatches(item, [], "staging"), false);
 });
 
+test("NetBox notices show group collisions and duplicate host warnings", async () => {
+  const { netboxNoticeText } = await load();
+  const warning = netboxNoticeText(["web (device_roles, tags)"], ["Host_One (device netbox_id 1 kept, virtual_machine netbox_id 2 dropped)"]);
+  assert.match(warning, /netbox_collisions/);
+  assert.match(warning, /netbox_warnings/);
+  assert.equal(netboxNoticeText([], []), "");
+});
+
 test("the host list state falls back to the first page and default size", async () => {
   const { inventoryHostState } = await load();
   assert.deepEqual(inventoryHostState("#/inventories/inv-1"), {

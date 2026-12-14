@@ -388,6 +388,8 @@ group_by:
 
 `netbox_id` is the numeric id from the endpoint that returned the host. A device and a virtual machine can share the same number. The sync also stores `netbox_type` as `device` or `virtual_machine`, so the host page links to the right NetBox page. A host from an older sync has no `netbox_url` until the next sync. `group_by` with `is_virtual` adds the groups `is_virtual_true` and `is_virtual_false`. It does not change `netbox_id`.
 
+Two NetBox objects can sanitize to the same host name. The inventory keeps one host: a device wins over a virtual machine, then the lower `netbox_id` wins. The kept host gets the groups of every duplicate, its own variables win on a conflict, and other variables are kept. The source result lists each dropped duplicate in `warnings` with the host name and both `netbox_id` values. YAML host entries and group host lists contain each key once.
+
 A group name contains only letters, digits, and underscores. A `-` or `.` in a NetBox slug becomes `_`. Repeated underscores collapse into one, and underscores at either end are removed. The tag `prod-fake` is the group `tags_prod_fake`, and the site `lab.west` is the group `sites_lab_west`; with `group_names_raw` they are `prod_fake` and `lab_west`. The host name keeps `-` and `.`. An inventory synced before this change receives the new group names on the next sync.
 
 ### Constructed inventories

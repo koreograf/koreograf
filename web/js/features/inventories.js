@@ -70,6 +70,13 @@ export function inventorySyncText(item) {
   return `${t("last_sync")}: ${lastSyncText(item)}`;
 }
 
+export function netboxNoticeText(collisions, warnings) {
+  return [
+    (collisions || []).length ? t("netbox_collisions", { groups: collisions.join(", ") }) : "",
+    (warnings || []).length ? t("netbox_warnings", { hosts: warnings.join(", ") }) : "",
+  ].filter(Boolean).join(" ");
+}
+
 export function inventoryMatches(item, credentials, needle) {
   if (!needle) return true;
   const kinds = (item.sources || []).map((source) => `${source.name} ${sourceKindLabel(source.kind)} ${sourceSummary(source, credentials)}`).join(" ");
@@ -353,7 +360,10 @@ export function mountSourceDraft(container, projects, kind, preset, options = {}
         const collisions = (result.collisions || []).length
           ? `<p class="small warn">${h("netbox_collisions", { groups: result.collisions.join(", ") })}</p>`
           : "";
-        resultBox.innerHTML = `<p><strong>${h("count_hosts", { count: result.host_count })}</strong></p>${collisions}
+        const warnings = (result.warnings || []).length
+          ? `<p class="small warn">${h("netbox_warnings", { hosts: result.warnings.join(", ") })}</p>`
+          : "";
+        resultBox.innerHTML = `<p><strong>${h("count_hosts", { count: result.host_count })}</strong></p>${collisions}${warnings}
           <h3>${h("groups")}</h3><ul>${groups || `<li>${h("none")}</li>`}</ul>${sample}`;
         bindVariablesViews(resultBox);
         resultBox.hidden = false;
@@ -2425,14 +2435,12 @@ async function pageInventory(id) {
           save.disabled = true;
           try {
             const saved = await api("PUT", `/api/v1/inventories/${encodeURIComponent(id)}/sources/${encodeURIComponent(source.id)}`, readSourceUpdate(card));
-            const collisions = saved.collisions || [];
+            const notices = netboxNoticeText(saved.collisions, saved.warnings);
             sourceNotice = saved.sync && saved.sync.ok
               ? {
                 inventoryId: id,
                 sourceId: source.id,
-                text: collisions.length
-                  ? t("netbox_collisions", { groups: collisions.join(", ") })
-                  : t("hosts_before_after", { before: saved.sync.before, after: saved.sync.after }),
+                text: notices || t("hosts_before_after", { before: saved.sync.before, after: saved.sync.after }),
               }
               : null;
             markSaved();
@@ -2457,14 +2465,12 @@ async function pageInventory(id) {
       if (status) status.textContent = t("refreshing");
       try {
         const item = await api("POST", `/api/v1/inventories/${encodeURIComponent(id)}/sources/${encodeURIComponent(button.dataset.syncSource)}/sync`);
-        const collisions = item.collisions || [];
+        const notices = netboxNoticeText(item.collisions, item.warnings);
         await route();
         const fresh = document.querySelector(`[data-source-status="${button.dataset.syncSource}"]`);
         const synced = (item.sources || []).find((row) => row.id === button.dataset.syncSource);
         if (fresh) {
-          fresh.textContent = collisions.length
-            ? t("netbox_collisions", { groups: collisions.join(", ") })
-            : t("updated_hosts", { count: synced ? synced.host_count : 0 });
+          fresh.textContent = notices || t("updated_hosts", { count: synced ? synced.host_count : 0 });
         }
       } catch (error) {
         button.disabled = false;

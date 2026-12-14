@@ -459,6 +459,94 @@ proptest! {
     }
 
     #[test]
+    fn rendered_netbox_inventory_has_no_duplicate_keys(
+        raw_names in proptest::collection::vec(
+            string_regex("[A-Za-z0-9 _.-]{0,6}").expect("valid name regex"),
+            0..10,
+        ),
+        raw_groups in proptest::collection::vec(
+            string_regex("[A-Za-z0-9_ .-]{0,4}").expect("valid group regex"),
+            0..4,
+        ),
+        virtuals in proptest::collection::vec(any::<bool>(), 0..10),
+        ids in proptest::collection::vec(any::<i64>(), 0..10),
+    ) {
+        let mut hosts = Vec::new();
+        for (index, raw) in raw_names.iter().enumerate() {
+            let name = sanitize(raw);
+            if name.is_empty() {
+                continue;
+            }
+            let groups: Vec<String> = raw_groups
+                .iter()
+                .map(|group| sanitize_group(group))
+                .filter(|group| !group.is_empty())
+                .collect();
+            hosts.push(NbHost {
+                name,
+                ansible_host: None,
+                netbox_id: Some(ids.get(index).copied().unwrap_or(0)),
+                is_virtual: virtuals.get(index).copied().unwrap_or(false),
+                groups,
+                group_keys: Vec::new(),
+                vars: BTreeMap::new(),
+                dropped_vars: Vec::new(),
+            });
+        }
+        let yaml = render_yaml(&hosts);
+        let document: yaml_serde::Value =
+            yaml_serde::from_str(&yaml).expect("strict yaml without duplicate keys");
+        let all = document.get("all").expect("all group");
+        let expected: BTreeSet<String> = hosts.iter().map(|host| host.name.clone()).collect();
+        if !hosts.is_empty() {
+            let host_map = all
+                .get("hosts")
+                .and_then(|item| item.as_mapping())
+                .expect("hosts map");
+            prop_assert_eq!(host_map.len(), expected.len());
+            let rendered: BTreeSet<String> = host_map
+                .keys()
+                .filter_map(|key| key.as_str().map(str::to_string))
+                .collect();
+            prop_assert_eq!(rendered, expected);
+        }
+        if let Some(children) = all.get("children").and_then(|item| item.as_mapping()) {
+            for (_, group) in children {
+                let names = group
+                    .get("hosts")
+                    .and_then(|item| item.as_mapping())
+                    .expect("group hosts");
+                let unique: BTreeSet<&str> =
+                    names.keys().filter_map(|key| key.as_str()).collect();
+                prop_assert_eq!(names.len(), unique.len());
+            }
+        }
+        prop_assert_eq!(render_yaml(&hosts), yaml);
+        let ini = render_ini(&hosts);
+        let mut sections: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut seen_sections: BTreeSet<String> = BTreeSet::new();
+        let mut current = String::new();
+        for line in ini.lines() {
+            if let Some(section) = line
+                .strip_prefix('[')
+                .and_then(|item| item.strip_suffix(']'))
+            {
+                prop_assert!(seen_sections.insert(section.to_string()), "{}", section);
+                current = section.to_string();
+                sections.entry(current.clone()).or_default();
+            } else if !line.trim().is_empty() {
+                let host_name = line.split_whitespace().next().unwrap_or("");
+                prop_assert!(
+                    sections.entry(current.clone()).or_default().insert(host_name.to_string()),
+                    "duplicate {} in {}",
+                    host_name,
+                    current
+                );
+            }
+        }
+    }
+
+    #[test]
     fn inventory_vars_stay_under_the_root_and_round_trip(
         scope in prop_oneof![Just("group_vars"), Just("host_vars")],
         name in safe_key(),

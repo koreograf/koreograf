@@ -1543,6 +1543,179 @@ fn quotes_yaml_float_words_and_unsafe_strings() {
 }
 
 #[test]
+fn duplicate_host_names_are_written_once() {
+    let a = json!({"id": 1, "name": "Host One", "config_context": {"x": "1"}});
+    let b = json!({"id": 2, "name": "Host_One", "config_context": {"x": "2"}});
+    let ha = host_from_json(&a, false, &[], false, true).unwrap();
+    let hb = host_from_json(&b, true, &[], false, true).unwrap();
+    let body = render_yaml(&[ha, hb]);
+    assert_eq!(
+        body.lines().filter(|l| *l == "    Host_One:").count(),
+        1,
+        "{body}"
+    );
+}
+
+#[test]
+fn device_wins_over_virtual_machine_with_same_name() {
+    let device = json!({
+        "id": 7,
+        "name": "Host One",
+        "tags": [{"slug": "prod"}],
+        "config_context": {"x": "device", "device_only": 1}
+    });
+    let vm = json!({
+        "id": 2,
+        "name": "Host_One",
+        "tags": [{"slug": "lab"}],
+        "config_context": {"x": "vm", "vm_only": 2}
+    });
+    let kept = host_from_json(&device, false, &["tags".into()], false, true).unwrap();
+    let dropped = host_from_json(&vm, true, &["tags".into()], false, true).unwrap();
+    let (hosts, warnings) = dedupe_hosts(&[kept, dropped]);
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(hosts[0].name, "Host_One");
+    assert!(!hosts[0].is_virtual);
+    assert_eq!(hosts[0].netbox_id, Some(7));
+    assert!(hosts[0].groups.contains(&"tags_prod".into()));
+    assert!(hosts[0].groups.contains(&"tags_lab".into()));
+    assert_eq!(
+        hosts[0].vars.get("x").and_then(Value::as_str),
+        Some("device")
+    );
+    assert_eq!(
+        hosts[0].vars.get("vm_only").and_then(Value::as_i64),
+        Some(2)
+    );
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("Host_One"), "{warnings:?}");
+    assert!(warnings[0].contains("netbox_id 7"), "{warnings:?}");
+    assert!(warnings[0].contains("netbox_id 2"), "{warnings:?}");
+    let body = render_yaml(&hosts);
+    assert_eq!(
+        body.lines().filter(|l| *l == "    Host_One:").count(),
+        1,
+        "{body}"
+    );
+    assert!(body.contains("      netbox_type: device"), "{body}");
+    assert!(!body.contains("netbox_type: virtual_machine"), "{body}");
+    let ini = render_ini(&hosts);
+    assert_eq!(
+        ini.lines()
+            .filter(|line| line.starts_with("Host_One "))
+            .count(),
+        1,
+        "{ini}"
+    );
+    assert_eq!(render_yaml(&hosts), body);
+}
+
+#[test]
+fn lower_netbox_id_wins_between_duplicate_devices() {
+    let high = host_from_json(
+        &json!({"id": 9, "name": "web one"}),
+        false,
+        &[],
+        false,
+        true,
+    )
+    .unwrap();
+    let low = host_from_json(
+        &json!({"id": 3, "name": "web_one"}),
+        false,
+        &[],
+        false,
+        true,
+    )
+    .unwrap();
+    let (hosts, warnings) = dedupe_hosts(&[high, low]);
+    assert_eq!(hosts.len(), 1);
+    assert_eq!(hosts[0].netbox_id, Some(3));
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("netbox_id 3"), "{warnings:?}");
+    assert!(warnings[0].contains("netbox_id 9"), "{warnings:?}");
+}
+
+#[test]
+fn strict_yaml_parser_accepts_rendered_body_and_rejects_duplicates() {
+    let a = json!({"id": 1, "name": "Host One", "config_context": {"x": "1"}});
+    let b = json!({"id": 2, "name": "Host_One", "config_context": {"x": "2"}});
+    let mut ha = host_from_json(&a, false, &[], false, true).unwrap();
+    ha.groups = vec!["web".into(), "web".into()];
+    let hb = host_from_json(&b, true, &[], false, true).unwrap();
+    let body = render_yaml(&[ha, hb]);
+    let document: yaml_serde::Value = yaml_serde::from_str(&body).unwrap();
+    let hosts = document
+        .get("all")
+        .and_then(|item| item.get("hosts"))
+        .and_then(|item| item.as_mapping())
+        .unwrap();
+    assert_eq!(hosts.len(), 1, "{body}");
+    assert!(
+        yaml_serde::from_str::<yaml_serde::Value>("all:\n  hosts:\n    web:\n    web:\n").is_err()
+    );
+}
+
+#[tokio::test]
+async fn reports_duplicate_host_warnings_in_the_result() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new().route(
+        "/api/dcim/devices/",
+        get(|| async {
+            axum::Json(json!({
+                "next": null,
+                "results": [
+                    {"id": 1, "name": "Host One", "config_context": {"x": 1}},
+                    {"id": 2, "name": "Host_One", "config_context": {"x": 2}}
+                ]
+            }))
+        }),
+    );
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let source = NetboxSource {
+        api_endpoint: format!("http://{addr}"),
+        validate_certs: true,
+        group_by: Vec::new(),
+        group_names_raw: false,
+        load_config_context: true,
+        max_hosts: DEFAULT_MAX_HOSTS,
+        query: Vec::new(),
+        virtual_machines: false,
+    };
+    let proxy = crate::features::operations::ProxySettings::inherit();
+    let result = fetch(&source, "token", &proxy).await.unwrap();
+    assert_eq!(
+        result
+            .body
+            .lines()
+            .filter(|l| *l == "    Host_One:")
+            .count(),
+        1,
+        "{}",
+        result.body
+    );
+    assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
+    assert!(
+        result.warnings[0].contains("Host_One"),
+        "{:?}",
+        result.warnings
+    );
+    assert!(
+        result.warnings[0].contains("netbox_id 1"),
+        "{:?}",
+        result.warnings
+    );
+    assert!(
+        result.warnings[0].contains("netbox_id 2"),
+        "{:?}",
+        result.warnings
+    );
+}
+
+#[test]
 fn quotes_yaml_host_names_that_read_as_non_strings() {
     for name in ["-1", "-0", ".5", "1e3"] {
         let device = json!({

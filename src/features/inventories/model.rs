@@ -90,6 +90,7 @@ pub struct NetboxResult {
     /// JSON array of inventory-adjacent variables files. A NetBox source has none.
     pub vars_json: String,
     pub collisions: Vec<String>,
+    pub warnings: Vec<String>,
     pub dropped_vars: Vec<String>,
 }
 
