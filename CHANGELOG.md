@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.1.0-alpha.21](https://github.com/koreograf/koreograf/compare/v0.1.0-alpha.20...v0.1.0-alpha.21) (2026-12-14)
+
+
+### Features
+
+* send email when a job or workflow ends ([#959](https://github.com/koreograf/koreograf/issues/959)) ([e1a631a](https://github.com/koreograf/koreograf/commit/e1a631a0da15d057f8c3116b7f13f9f770f5e89c))
+
+
+### Bug Fixes
+
+* align the constructed form rows ([#916](https://github.com/koreograf/koreograf/issues/916)) ([adf5031](https://github.com/koreograf/koreograf/commit/adf50319e9b403d33fd0637ecc71628156ea1c0e))
+* bound the inventory group depth walk ([#927](https://github.com/koreograf/koreograf/issues/927)) ([4606e0d](https://github.com/koreograf/koreograf/commit/4606e0d11957cf36e1395f52f5d5962504de0537))
+* cache parsed inventories ([#947](https://github.com/koreograf/koreograf/issues/947)) ([2bb0cb1](https://github.com/koreograf/koreograf/commit/2bb0cb157b9b9b1ad61019abdebd499da5b27c36))
+* hash session tokens and raise the pbkdf2 factor ([#926](https://github.com/koreograf/koreograf/issues/926)) ([b938e56](https://github.com/koreograf/koreograf/commit/b938e560d58d96fbaad925c874b0bf8d99953c46))
+* keep constructed evaluation off the async workers ([#935](https://github.com/koreograf/koreograf/issues/935)) ([81626ce](https://github.com/koreograf/koreograf/commit/81626ce9bac4e2ae3a251d256a1d6852a03feaf9))
+* keep image collections on the ansible path ([#956](https://github.com/koreograf/koreograf/issues/956)) ([4e20d3e](https://github.com/koreograf/koreograf/commit/4e20d3e4f9f07aa35b9aaa68c27a1e760492490f))
+* keep probes out of the overview request ([#948](https://github.com/koreograf/koreograf/issues/948)) ([844c047](https://github.com/koreograf/koreograf/commit/844c0478eca96f82d4985434b01f530be7643c69))
+* keep sqlite writes off the async workers ([#944](https://github.com/koreograf/koreograf/issues/944)) ([29de197](https://github.com/koreograf/koreograf/commit/29de197eaf03cc9b15c95a374b6d397683269381))
+* keep the job list search fast ([#946](https://github.com/koreograf/koreograf/issues/946)) ([de49952](https://github.com/koreograf/koreograf/commit/de49952c4261421d136e353877e1a08fd57ff32c))
+* log failed secret and job state writes ([#930](https://github.com/koreograf/koreograf/issues/930)) ([3746ed7](https://github.com/koreograf/koreograf/commit/3746ed772d514f0307da5a566b1369e50c24326a))
+* make constructed evaluation linear ([#934](https://github.com/koreograf/koreograf/issues/934)) ([acf2727](https://github.com/koreograf/koreograf/commit/acf27273aac70eb54301c592c52bbccffd372325))
+* prune the activity log without a scan ([#945](https://github.com/koreograf/koreograf/issues/945)) ([6204349](https://github.com/koreograf/koreograf/commit/62043495367a5f0521136c862b00294d2626d9d6))
+* write each netbox host name once ([#957](https://github.com/koreograf/koreograf/issues/957)) ([91e3fc1](https://github.com/koreograf/koreograf/commit/91e3fc139d1e45c74c37ebe71e4bdc8d952d04af))
+
 ## [0.1.0-alpha.20](https://github.com/koreograf/koreograf/compare/v0.1.0-alpha.19...v0.1.0-alpha.20) (2026-12-09)
 
 
