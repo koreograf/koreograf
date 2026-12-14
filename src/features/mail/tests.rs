@@ -109,7 +109,10 @@ fn long_subject_lines_use_folded_short_encoded_words() {
     assert!(lines.len() > 1, "the header is not folded");
     for line in lines {
         assert!(line.len() <= 76, "subject line too long: {line}");
-        let value = line.trim_start();
+        let value = line
+            .strip_prefix("Subject: ")
+            .or_else(|| line.strip_prefix(' '));
+        let value = value.expect("subject line prefix");
         assert!(value.starts_with("=?UTF-8?B?"), "{line}");
         assert!(value.ends_with("?="), "{line}");
     }
