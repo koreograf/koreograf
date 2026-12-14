@@ -75,7 +75,7 @@ function bindStoredMasks(form) {
 export function settingsTab() {
   const params = new URLSearchParams((location.hash || "").split("?")[1] || "");
   const tab = params.get("tab");
-  return ["directory", "proxy", "jobs", "assistant", "database"].includes(tab) ? tab : "directory";
+  return ["directory", "proxy", "jobs", "assistant", "email", "database"].includes(tab) ? tab : "directory";
 }
 
 export function settingsTabAddress(tab) {
@@ -94,7 +94,7 @@ export function confirmSettingsReset() {
 
 function settingsTabBar(active) {
   const item = (id) => `<button class="btn pill${active === id ? " primary" : ""}" type="button" role="tab" id="settings-tab-${id}" aria-selected="${active === id}" aria-controls="settings-panel-${id}" tabindex="${active === id ? "0" : "-1"}" data-settings-tab="${id}">${h(id)}</button>`;
-  return `<div class="spread tab-bar"><div class="tabs" role="tablist" aria-label="${h("settings")}">${["directory", "proxy", "jobs", "assistant", "database"].map(item).join("")}</div></div>`;
+  return `<div class="spread tab-bar"><div class="tabs" role="tablist" aria-label="${h("settings")}">${["directory", "proxy", "jobs", "assistant", "email", "database"].map(item).join("")}</div></div>`;
 }
 
 async function pageSettings(notice) {
@@ -103,8 +103,12 @@ async function pageSettings(notice) {
     return;
   }
   resetDatabaseCheck();
-  const item = await api("GET", "/api/v1/settings");
+  const [item, mail] = await Promise.all([
+    api("GET", "/api/v1/settings"),
+    api("GET", "/api/v1/mail/status").catch(() => ({ configured: false })),
+  ]);
   const environments = appState.teamId ? await api("GET", "/api/v1/environments") : [];
+  const mailConfigured = Boolean(mail && mail.configured);
   const ldap = item.ldap || {};
   const proxy = item.proxy || {};
   const llm = item.llm || {};
@@ -205,6 +209,16 @@ async function pageSettings(notice) {
       ${secretInput("llm_api_key", "assistant_api_key", "password", Boolean(llm.api_key_set))}
       <p class="small muted">${h("assistant_key_hint")}</p>
     </section>
+    <section class="form-section settings-panel" id="settings-panel-email" role="tabpanel" aria-labelledby="settings-tab-email"${panelHidden("email")}>
+      <h2>${h("email")}</h2>
+      <p class="small muted">${h("email_settings_hint")}</p>
+      <p class="banner warn" id="mail-not-configured"${mailConfigured ? " hidden" : ""}>${h("smtp_not_configured_hint")}</p>
+      <div class="field-row">
+        <label class="field"><span>${h("test_recipient")}</span><input class="fit" name="test_mail_recipient" type="email" value="${esc((appState.me && appState.me.email) || "")}" placeholder="admin@example.com" autocomplete="off" spellcheck="false"${mailConfigured ? "" : " disabled"}></label>
+        <button class="btn pill" id="send-test-mail" type="button"${mailConfigured ? "" : " disabled"}>${h("send_test_mail")}</button>
+      </div>
+      <p class="small muted" id="test-mail-result" role="status" aria-live="polite"></p>
+    </section>
     ${databasePanelHtml(activeTab === "database")}
     <p class="small muted">${h("saving_replaces_the_environment_variables_an_empty_password")}</p>
     <div class="choice-row">
@@ -231,6 +245,7 @@ async function pageSettings(notice) {
     proxy: document.querySelector("#settings-panel-proxy"),
     jobs: document.querySelector("#settings-panel-jobs"),
     assistant: document.querySelector("#settings-panel-assistant"),
+    email: document.querySelector("#settings-panel-email"),
     database: document.querySelector("#settings-panel-database"),
   };
   let currentTab = activeTab;
@@ -249,7 +264,7 @@ async function pageSettings(notice) {
   };
   const panelTab = (panel) => panel.id.replace("settings-panel-", "");
   const chooseTab = (next, focus) => {
-    currentTab = ["directory", "proxy", "jobs", "assistant", "database"].includes(next) ? next : "directory";
+    currentTab = ["directory", "proxy", "jobs", "assistant", "email", "database"].includes(next) ? next : "directory";
     tabButtons.forEach((button) => {
       const active = button.dataset.settingsTab === currentTab;
       button.classList.toggle("primary", active);
@@ -349,6 +364,41 @@ async function pageSettings(notice) {
       button.disabled = false;
     }
   });
+  const sendTestMail = document.querySelector("#send-test-mail");
+  if (sendTestMail) {
+    sendTestMail.addEventListener("click", async (event) => {
+      const button = event.currentTarget;
+      const result = document.querySelector("#test-mail-result");
+      const recipient = form.test_mail_recipient.value.trim();
+      if (!recipient) {
+        result.textContent = t("email_address_is_invalid");
+        return;
+      }
+      button.disabled = true;
+      result.textContent = t("email_test_pending");
+      try {
+        const pending = await api("POST", "/api/v1/mail/test", { recipient });
+        const id = pending && pending.id;
+        let row = null;
+        for (let attempt = 0; attempt < 80 && id; attempt += 1) {
+          const rows = await api("GET", "/api/v1/mail/deliveries?limit=50").catch(() => []);
+          if (Array.isArray(rows)) {
+            row = rows.find((item) => item.id === id) || null;
+            if (row) break;
+          }
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        if (!row) result.textContent = t("email_test_failed");
+        else if (row.status === "sent") result.textContent = t("email_test_sent");
+        else result.textContent = `${t("email_test_failed")} ${row.error || ""}`.trim();
+      } catch (error) {
+        result.textContent = t("email_test_failed");
+        handle(error);
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
   document.querySelector("#settings-reset").addEventListener("click", async () => {
     if (!(await confirmSettingsReset())) return;
     try {

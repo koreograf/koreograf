@@ -142,6 +142,9 @@ export const ERROR_FIELD = {
   schedule_count_is_invalid: "end_count",
   schedule_end_is_invalid: "end_kind",
   schedule_needs_a_weekday: "weekday",
+  email_address_is_invalid: "notify_recipients",
+  notification_event_is_invalid: "notify_events",
+  too_many_email_recipients: "notify_recipients",
 };
 
 export function fieldRoots() {

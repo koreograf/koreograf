@@ -7,6 +7,7 @@ import { rememberAssistantContextName } from "./assistant.js";
 import { can, go, handle, markSaved, needTeam, route, shell } from "../core/app.js";
 import { teamId } from "../core/state.js";
 import { bindChips, flushChips } from "../core/chips.js";
+import { notificationFields, notificationPayload } from "../core/notifications.js";
 import { CREDENTIAL_KINDS, credentialKindLabel } from "../core/credentials.js";
 import { clearEditHash, editQuery, openEditDialog, rememberEditHash } from "../core/edit.js";
 import { environmentToolLabel, scopeLabel, verbosityLabel } from "../core/format.js";
@@ -757,21 +758,23 @@ export function environmentsFor(environments, tool) {
 
 export async function openTemplateDialog(existing, initialTab = "") {
   if (!needTeam()) return;
-  const [projects, inventories, credentials, environments, runner, groups] = await Promise.all([
+  const [projects, inventories, credentials, environments, runner, groups, mail] = await Promise.all([
     api("GET", "/api/v1/projects"),
     api("GET", "/api/v1/inventories"),
     api("GET", "/api/v1/credentials"),
     api("GET", "/api/v1/environments"),
     api("GET", "/api/v1/runner"),
     api("GET", "/api/v1/template-groups"),
+    api("GET", "/api/v1/mail/status").catch(() => ({ configured: false })),
   ]);
+  const mailConfigured = Boolean(mail && mail.configured);
   const editing = Boolean(existing);
   const readOnly = !can("operator");
   const spec = (existing && existing.spec) || {};
   const item = existing || {
     name: "", description: "", tool: "ansible", project_id: "", inventory_id: "",
     credential_id: "", credential_ids: [], environment_id: "", entrypoint: "", extra_vars: {}, spec: {},
-    prompt_fields: [], group_id: null, fact_cache: false,
+    prompt_fields: [], group_id: null, fact_cache: false, notify_recipients: [], notify_events: "failed",
   };
   const environmentsForTool = (tool) => environmentsFor(environments, tool);
   const environmentDefault = (tool) => runner[`default_environment_${tool}`] || "";
@@ -823,7 +826,8 @@ export async function openTemplateDialog(existing, initialTab = "") {
       <p class="small muted">${h("the_launch_dialog_starts_from_the_template")}</p>
       <p class="small muted">${h("prompt_fields_hint")}</p>
       ${promptFieldsControl(item.tool, promptFieldSelected, { readOnly })}
-    </div>`;
+    </div>
+    ${notificationFields(item, mailConfigured, { readOnly })}`;
   const target = `
     <div class="field-grid">
       <label class="field"><span>${h("project")}</span><select name="project_id">${selectOptions(projects, item.project_id, true, (row) => row.name)}</select></label>
@@ -919,6 +923,7 @@ export async function openTemplateDialog(existing, initialTab = "") {
           prompt_fields: prompts.prompt_fields,
           group_id: form.group_id.value || null,
           fact_cache: form.tool.value === "ansible" && form.fact_cache.checked,
+          ...notificationPayload(form),
         };
         if (editing) await api("PUT", `/api/v1/templates/${encodeURIComponent(item.id)}`, body);
         else await api("POST", "/api/v1/templates", body);

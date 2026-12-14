@@ -95,15 +95,16 @@ export function openWorkflowDialog() {
 
 async function pageWorkflow(id) {
   if (!needTeam()) return;
-  const [workflow, templates, inventories, credentials, runs] = await Promise.all([
+  const [workflow, templates, inventories, credentials, runs, mail] = await Promise.all([
     api("GET", `/api/v1/workflows/${encodeURIComponent(id)}`),
     api("GET", "/api/v1/templates"),
     api("GET", "/api/v1/inventories"),
     api("GET", "/api/v1/credentials"),
     api("GET", `/api/v1/workflow-jobs?workflow_id=${encodeURIComponent(id)}`).catch(() => []),
+    api("GET", "/api/v1/mail/status").catch(() => ({ configured: false })),
   ]);
   rememberAssistantContextName("workflow", String(workflow.id), workflow.name);
-  mountEditor(workflow, templates, false, {}, { inventories, credentials, runs });
+  mountEditor(workflow, templates, false, {}, { inventories, credentials, runs, mail });
 }
 
 registerRedirect("#/workflows/new", "#/workflows?new=1");

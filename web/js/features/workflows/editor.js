@@ -7,6 +7,7 @@ import { credentialKindLabel } from "../../core/credentials.js";
 import { esc, h, selectOptions, table } from "../../core/dom.js";
 import { spanText, statusLabel, verbosityLabel, when } from "../../core/format.js";
 import { jsonObject } from "../../core/forms.js";
+import { notificationFields, notifyEvent, parseRecipients, recipientsText } from "../../core/notifications.js";
 import { t } from "../../core/i18n.js";
 import { ansibleFields, credentialFields, extraVarsField, inventoryField, tofuFields } from "../../core/template-fields.js";
 import { confirmTofuApply } from "../../core/tofu.js";
@@ -57,6 +58,7 @@ export function mountEditor(workflow, templates, readonly, phases, catalogs, hoo
   const runActions = hooks && hooks.runActions ? hooks.runActions : "";
   const lists = catalogs || { inventories: [], credentials: [] };
   const runs = lists.runs || [];
+  const mailConfigured = Boolean(lists.mail && lists.mail.configured);
   const compactQuery = typeof window.matchMedia === "function"
     ? window.matchMedia("(max-width: 900px), (hover: none) and (pointer: coarse)")
     : null;
@@ -118,7 +120,8 @@ export function mountEditor(workflow, templates, readonly, phases, catalogs, hoo
             <div class="field-row wf-meta-row" style="margin-bottom:10px">
               <label class="field wf-name-field"><span>${h("name")}</span><input class="fit" id="wf-name" value="${esc(workflow.name)}" ${editable ? "" : "disabled"}></label>
               <label class="field wf-description-field"><span>${h("description")}</span><input class="fit" id="wf-description" maxlength="1000" value="${esc(workflow.description)}" title="${esc(workflow.description)}" ${editable ? "" : "disabled"}></label>
-            </div>`}
+            </div>
+            ${notificationFields(workflow, mailConfigured, { readOnly: !editable, prefix: "wf-" })}`}
           <p class="small muted" id="wf-hint" role="status" aria-live="polite">${readonly ? h("colors_show_the_run_a_click_shows_the") : editable ? h("drag_nodes_and_use_the_canvas_menus") : phoneViewer ? h("workflow_desktop_only") : esc(readOnlyHint())}</p>
           <p class="small muted" id="wf-keyboard-help">${h(readonly ? "run_keyboard_help" : editable ? "workflow_keyboard_help" : "viewer_keyboard_help")}</p>
           <div class="canvas" id="canvas" tabindex="0" role="application" aria-label="${h("workflow_graph")}" aria-describedby="wf-keyboard-help">
@@ -358,10 +361,14 @@ export function mountEditor(workflow, templates, readonly, phases, catalogs, hoo
   function currentState() {
     const nameField = document.querySelector("#wf-name");
     const descriptionField = document.querySelector("#wf-description");
+    const notifyField = document.querySelector("#wf-notify-recipients");
+    const eventField = document.querySelector("#wf-notify-events");
     return {
       graph: snapshotGraph(),
       name: nameField ? nameField.value : workflow.name,
       description: descriptionField ? descriptionField.value : workflow.description,
+      notify_recipients: notifyField ? notifyField.value : recipientsText(workflow.notify_recipients),
+      notify_events: eventField ? eventField.value : notifyEvent(workflow.notify_events),
     };
   }
 
@@ -1924,11 +1931,17 @@ export function mountEditor(workflow, templates, readonly, phases, catalogs, hoo
       markDirty();
     });
   }
+  const notifyField = document.querySelector("#wf-notify-recipients");
+  if (notifyField) notifyField.addEventListener("input", markDirty);
+  const eventField = document.querySelector("#wf-notify-events");
+  if (eventField) eventField.addEventListener("change", markDirty);
 
   function applyWorkflow(current) {
     const nextGraph = current.graph || { nodes: [], edges: [] };
     workflow.name = current.name;
     workflow.description = current.description;
+    workflow.notify_recipients = Array.isArray(current.notify_recipients) ? current.notify_recipients : [];
+    workflow.notify_events = notifyEvent(current.notify_events);
     workflow.graph = JSON.parse(JSON.stringify(nextGraph));
     if (typeof current.version === "number") workflow.version = current.version;
     graph.nodes = (nextGraph.nodes || []).map((node) => ({ ...node }));
@@ -1940,6 +1953,10 @@ export function mountEditor(workflow, templates, readonly, phases, catalogs, hoo
       descriptionField.value = current.description;
       descriptionField.setAttribute("title", current.description);
     }
+    const notifyField = document.querySelector("#wf-notify-recipients");
+    if (notifyField) notifyField.value = recipientsText(current.notify_recipients);
+    const eventField = document.querySelector("#wf-notify-events");
+    if (eventField) eventField.value = notifyEvent(current.notify_events);
     selected = null;
     selectedEdge = null;
     connecting = null;
@@ -2006,12 +2023,22 @@ export function mountEditor(workflow, templates, readonly, phases, catalogs, hoo
         const current = await api("GET", `/api/v1/workflows/${encodeURIComponent(workflow.id)}`);
         if (typeof current.version === "number") workflow.version = current.version;
       }
-      const body = { name, description, graph };
+      const notifyField = document.querySelector("#wf-notify-recipients");
+      const eventField = document.querySelector("#wf-notify-events");
+      const body = {
+        name,
+        description,
+        graph,
+        notify_recipients: parseRecipients(notifyField ? notifyField.value : workflow.notify_recipients),
+        notify_events: notifyEvent(eventField ? eventField.value : workflow.notify_events),
+      };
       if (typeof workflow.version === "number") body.version = workflow.version;
       const saved = await api("PUT", `/api/v1/workflows/${encodeURIComponent(workflow.id)}`, body);
       if (saved && typeof saved.version === "number") workflow.version = saved.version;
       workflow.name = name;
       workflow.description = description;
+      workflow.notify_recipients = body.notify_recipients;
+      workflow.notify_events = body.notify_events;
       workflow.graph = JSON.parse(JSON.stringify(graph));
       baseline = currentState();
       serverIssues = [];
