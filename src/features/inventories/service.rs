@@ -2260,9 +2260,9 @@ fn netbox_result(source: &NetboxSource, hosts: Vec<NbHost>) -> NetboxResult {
     dropped_vars.sort();
     dropped_vars.dedup();
     let body = if source.load_config_context {
-        render_yaml(&hosts)
+        render_yaml_unique(&hosts)
     } else {
-        render_ini(&hosts)
+        render_ini_unique(&hosts)
     };
     NetboxResult {
         body,
@@ -2727,9 +2727,6 @@ fn into_kept(mut kept: NbHost, dropped: NbHost) -> (NbHost, String) {
             kept.dropped_vars.push(key);
         }
     }
-    if kept.ansible_host.is_none() {
-        kept.ansible_host = dropped.ansible_host;
-    }
     (kept, warning)
 }
 
@@ -2767,6 +2764,7 @@ fn dedupe_hosts(hosts: &[NbHost]) -> (Vec<NbHost>, Vec<String>) {
     (out, warnings)
 }
 
+#[cfg(test)]
 fn render_ini(hosts: &[NbHost]) -> String {
     let (hosts, _) = dedupe_hosts(hosts);
     render_ini_unique(&hosts)
@@ -2818,6 +2816,7 @@ fn render_ini_unique(hosts: &[NbHost]) -> String {
     out
 }
 
+#[cfg(test)]
 fn render_yaml(hosts: &[NbHost]) -> String {
     let (hosts, _) = dedupe_hosts(hosts);
     render_yaml_unique(&hosts)

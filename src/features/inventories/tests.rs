@@ -1567,6 +1567,7 @@ fn device_wins_over_virtual_machine_with_same_name() {
     let vm = json!({
         "id": 2,
         "name": "Host_One",
+        "primary_ip4": {"address": "10.1.0.4/24"},
         "tags": [{"slug": "lab"}],
         "config_context": {"x": "vm", "vm_only": 2}
     });
@@ -1577,6 +1578,7 @@ fn device_wins_over_virtual_machine_with_same_name() {
     assert_eq!(hosts[0].name, "Host_One");
     assert!(!hosts[0].is_virtual);
     assert_eq!(hosts[0].netbox_id, Some(7));
+    assert!(hosts[0].ansible_host.is_none());
     assert!(hosts[0].groups.contains(&"tags_prod".into()));
     assert!(hosts[0].groups.contains(&"tags_lab".into()));
     assert_eq!(
