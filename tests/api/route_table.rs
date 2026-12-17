@@ -492,6 +492,11 @@ pub const ROUTES: &[Route] = &[
     },
     Route {
         method: "DELETE",
+        path: "/cache/entries/{*path}",
+        shape: Shape::None,
+    },
+    Route {
+        method: "DELETE",
         path: "/credentials/{id}",
         shape: Shape::None,
     },
@@ -598,6 +603,11 @@ pub const ROUTES: &[Route] = &[
     Route {
         method: "GET",
         path: "/cache",
+        shape: Shape::None,
+    },
+    Route {
+        method: "GET",
+        path: "/cache/entries",
         shape: Shape::None,
     },
     Route {

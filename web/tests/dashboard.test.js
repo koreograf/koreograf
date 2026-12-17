@@ -33,11 +33,18 @@ test("overview name cells keep the full value in a title", async () => {
   assert.match(html, new RegExp(`title="${name}"`));
 });
 
-test("the clear-cache button is rendered for owners only", async () => {
-  const { cacheClearButton } = await load();
-  assert.equal(cacheClearButton(false), "");
-  const button = cacheClearButton(true);
-  assert.match(button, /data-cache-clear/);
-  assert.match(button, /type="button"/);
-  assert.match(button, /class="btn danger"/);
+test("the dashboard keeps a cache link without a clear-cache button", async () => {
+  const { dashboardBody } = await load();
+  const state = await import(pathToFileURL(join(__dirname, "..", "js", "core", "state.js")).href);
+  state.setMe({ is_admin: false, display_name: "Owner", teams: [{ id: "t1", name: "Team", role: "owner" }] });
+  state.setTeamId("t1");
+  const html = dashboardBody(
+    { series: [], cache: { collections: 2, roles: 4, tofu_bytes: 2048 } },
+    "1",
+  );
+  assert.doesNotMatch(html, /data-cache-clear/);
+  assert.doesNotMatch(html, /clear_cache/);
+  assert.match(html, /href="#\/cache"/);
+  state.setMe(null);
+  state.setTeamId("");
 });
