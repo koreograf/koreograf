@@ -398,7 +398,7 @@ set_lock() {
     return 0
   fi
   exec 8>>"$lock_file"
-  if ! flock 8; then
+  if ! flock -s 8; then
     log "Galaxy cache set lock failed. The install continues without it."
   fi
 }
@@ -426,11 +426,12 @@ prune_sets() {
     [ "$old" = "$current" ] && continue
     lock_file="$KOREOGRAF_COLLECTIONS/.locks/$old.lock"
     if command -v flock >/dev/null 2>&1 && [ -e "$lock_file" ]; then
-      if ! flock -n "$lock_file" -c true 2>/dev/null; then
+      if ! flock -n "$lock_file" rm -rf "$candidate" "$KOREOGRAF_ROLES/sets/$old" 2>/dev/null; then
         continue
       fi
+    else
+      rm -rf "$candidate" "$KOREOGRAF_ROLES/sets/$old"
     fi
-    rm -rf "$candidate" "$KOREOGRAF_ROLES/sets/$old" "$lock_file"
     log "Removed old cache set $old."
   done
   rm -f "$list" "$list.next"
@@ -509,8 +510,8 @@ run_ansible() {
     set_key=$(requirements_key "$req")
     active_collections="$KOREOGRAF_COLLECTIONS/sets/$set_key"
     active_roles="$KOREOGRAF_ROLES/sets/$set_key"
-    mkdir -p "$active_collections" "$active_roles"
     set_lock "$set_key"
+    mkdir -p "$active_collections" "$active_roles"
     log "Galaxy cache set: $set_key"
   fi
   log "Collection cache before the run:"
