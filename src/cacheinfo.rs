@@ -3,7 +3,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
 
@@ -11,6 +11,7 @@ const MAX_WALK_DEPTH: usize = 128;
 const MAX_WALK_ENTRIES: usize = 200_000;
 const REPORT_TTL: Duration = Duration::from_secs(60);
 const FIRST_LOOKUP: Duration = Duration::from_millis(20);
+const STORED_FORMAT: &str = "%Y-%m-%dT%H:%M:%SZ";
 
 /// The disposable parts of the team cache. OpenTofu state and anything else
 /// under `data/cache/<team>/` stays.
@@ -20,6 +21,30 @@ pub const CLEARABLE: [&str; 3] = ["collections", "roles", "tofu"];
 pub struct CacheEntry {
     pub name: String,
     pub version: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct CacheItem {
+    pub kind: &'static str,
+    pub name: String,
+    pub version: String,
+    pub commit: String,
+    pub path: String,
+    pub size: u64,
+    pub modified_at: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CacheDetails {
+    pub entries: Vec<CacheItem>,
+    pub ready: bool,
+}
+
+#[derive(Debug)]
+pub enum RemoveCacheError {
+    Invalid,
+    NotFound,
+    Io(io::Error),
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -50,6 +75,7 @@ pub struct CacheProbe {
     totals: Slots<CacheTotals>,
     summaries: Slots<CacheSummary>,
     reports: Slots<CacheReport>,
+    details: Slots<CacheDetails>,
 }
 
 type Slot<T> = Arc<tokio::sync::Mutex<CacheSlot<T>>>;
@@ -109,10 +135,23 @@ impl CacheProbe {
         load(slot, move || team_cache(&dir, &id), None).await
     }
 
+    pub async fn details(&self, data_dir: &Path, team_id: &str) -> CacheDetails {
+        let slot = slot(&self.details, team_id);
+        let dir = data_dir.to_path_buf();
+        let id = team_id.to_string();
+        load(
+            slot,
+            move || team_cache_details(&dir, &id),
+            Some(FIRST_LOOKUP),
+        )
+        .await
+    }
+
     pub async fn invalidate(&self, team_id: &str) {
         clear_slot(&self.totals, team_id).await;
         clear_slot(&self.summaries, team_id).await;
         clear_slot(&self.reports, team_id).await;
+        clear_slot(&self.details, team_id).await;
     }
 }
 
@@ -281,6 +320,332 @@ pub fn team_cache_summary(data_dir: &Path, team_id: &str) -> CacheSummary {
     }
 }
 
+pub fn team_cache_details(data_dir: &Path, team_id: &str) -> CacheDetails {
+    note_walk(team_id);
+    let root = data_dir.join("cache").join(team_id);
+    let mut entries = Vec::new();
+    collect_collection_items(&root, &mut entries);
+    collect_role_items(&root, &mut entries);
+    collect_provider_items(&root, &mut entries);
+    entries.sort_by(|a, b| {
+        kind_rank(a.kind)
+            .cmp(&kind_rank(b.kind))
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.version.cmp(&b.version))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    CacheDetails {
+        entries,
+        ready: true,
+    }
+}
+
+fn kind_rank(kind: &str) -> u8 {
+    match kind {
+        "collection" => 0,
+        "role" => 1,
+        "provider" => 2,
+        _ => 3,
+    }
+}
+
+fn make_cache_item(
+    root: &Path,
+    kind: &'static str,
+    name: String,
+    version: String,
+    commit: String,
+    path: &Path,
+) -> Option<CacheItem> {
+    let relative = path.strip_prefix(root).ok()?.to_str()?.replace('\\', "/");
+    let (size, modified) = item_stats(path);
+    Some(CacheItem {
+        kind,
+        name,
+        version,
+        commit,
+        path: relative,
+        size,
+        modified_at: modified.map(stored_time).unwrap_or_default(),
+    })
+}
+
+fn stored_time(time: SystemTime) -> String {
+    jiff::Timestamp::try_from(time)
+        .map(|stamp| stamp.strftime(STORED_FORMAT).to_string())
+        .unwrap_or_default()
+}
+
+fn item_stats(path: &Path) -> (u64, Option<SystemTime>) {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return (0, None);
+    };
+    let modified = meta.modified().ok();
+    if meta.is_dir() {
+        let (size, latest) = measure_tree(path);
+        return (size, latest.or(modified));
+    }
+    if meta.file_type().is_symlink() {
+        return (0, modified);
+    }
+    (meta.len(), modified)
+}
+
+fn measure_tree(path: &Path) -> (u64, Option<SystemTime>) {
+    let mut total = 0;
+    let mut latest = None;
+    let mut seen = 0usize;
+    let mut pending = vec![(path.to_path_buf(), 0usize)];
+    while let Some((path, depth)) = pending.pop() {
+        if depth > MAX_WALK_DEPTH {
+            tracing::warn!(
+                depth,
+                limit = MAX_WALK_DEPTH,
+                "The cache directory is too deep; its size is incomplete."
+            );
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&path) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > MAX_WALK_ENTRIES {
+                tracing::warn!(
+                    limit = MAX_WALK_ENTRIES,
+                    "The cache directory has too many entries; its size is incomplete."
+                );
+                return (total, latest);
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            if let Ok(time) = meta.modified() {
+                latest = Some(latest.map_or(time, |current: SystemTime| current.max(time)));
+            }
+            if kind.is_dir() {
+                pending.push((entry.path(), depth + 1));
+            } else {
+                total += meta.len();
+            }
+        }
+    }
+    (total, latest)
+}
+
+fn collect_collection_items(root: &Path, out: &mut Vec<CacheItem>) {
+    let collections_root = root.join("collections");
+    let mut collections = vec![collections_root.join("ansible_collections")];
+    if let Ok(entries) = fs::read_dir(collections_root.join("sets")) {
+        for entry in entries.flatten() {
+            if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+                collections.push(entry.path().join("ansible_collections"));
+            }
+        }
+    }
+    for collection_root in collections {
+        collect_collection_root(root, &collection_root, out);
+    }
+}
+
+fn collect_collection_root(root: &Path, collections: &Path, out: &mut Vec<CacheItem>) {
+    let Ok(namespaces) = fs::read_dir(collections) else {
+        return;
+    };
+    for namespace in namespaces.flatten() {
+        if !namespace
+            .file_type()
+            .map(|kind| kind.is_dir())
+            .unwrap_or(false)
+        {
+            continue;
+        }
+        let Ok(names) = fs::read_dir(namespace.path()) else {
+            continue;
+        };
+        for name in names.flatten() {
+            if !name.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+                continue;
+            }
+            let full = format!(
+                "{}.{}",
+                namespace.file_name().to_string_lossy(),
+                name.file_name().to_string_lossy()
+            );
+            let version = read_version(&name.path()).unwrap_or_default();
+            let item = make_cache_item(
+                root,
+                "collection",
+                full,
+                version,
+                String::new(),
+                &name.path(),
+            );
+            if let Some(item) = item {
+                out.push(item);
+            }
+        }
+    }
+}
+
+fn collect_role_items(root: &Path, out: &mut Vec<CacheItem>) {
+    let roles_root = root.join("roles");
+    collect_role_root(root, &roles_root, out);
+    if let Ok(entries) = fs::read_dir(roles_root.join("sets")) {
+        for entry in entries.flatten() {
+            if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+                collect_role_root(root, &entry.path(), out);
+            }
+        }
+    }
+}
+
+fn collect_role_root(root: &Path, roles: &Path, out: &mut Vec<CacheItem>) {
+    let Ok(entries) = fs::read_dir(roles) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == "sets" {
+            continue;
+        }
+        let version = read_role_version(&entry.path()).unwrap_or_default();
+        let commit = fs::read_to_string(entry.path().join(".koreograf_commit"))
+            .map(|text| text.trim().to_string())
+            .unwrap_or_default();
+        let item = make_cache_item(root, "role", name, version, commit, &entry.path());
+        if let Some(item) = item {
+            out.push(item);
+        }
+    }
+}
+
+fn collect_provider_items(root: &Path, out: &mut Vec<CacheItem>) {
+    let mut pending = vec![(root.join("tofu"), 0usize, Vec::<String>::new())];
+    let mut seen = 0usize;
+    while let Some((dir, depth, parts)) = pending.pop() {
+        if depth >= 4 {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > MAX_WALK_ENTRIES {
+                return;
+            }
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let mut next = parts.clone();
+            next.push(entry.file_name().to_string_lossy().to_string());
+            if kind.is_dir() && depth == 3 {
+                add_provider_item(root, out, &entry.path(), &next);
+            } else if kind.is_dir() {
+                pending.push((entry.path(), depth + 1, next));
+            } else if kind.is_file() && depth >= 1 {
+                add_provider_item(root, out, &entry.path(), &next);
+            }
+        }
+    }
+}
+
+fn add_provider_item(root: &Path, out: &mut Vec<CacheItem>, path: &Path, parts: &[String]) {
+    let (name, version) = match parts.split_last() {
+        Some((last, rest)) if rest.len() == 3 => (rest.join("/"), last.clone()),
+        _ => (parts.join("/"), String::new()),
+    };
+    let item = make_cache_item(root, "provider", name, version, String::new(), path);
+    if let Some(item) = item {
+        out.push(item);
+    }
+}
+
+fn validate_cache_item_path(relative: &str) -> Result<Vec<&str>, RemoveCacheError> {
+    if relative.is_empty()
+        || relative.starts_with('/')
+        || relative.contains('\\')
+        || relative.chars().any(char::is_control)
+    {
+        return Err(RemoveCacheError::Invalid);
+    }
+    let parts: Vec<&str> = relative.split('/').collect();
+    if parts
+        .iter()
+        .any(|part| part.is_empty() || *part == "." || *part == ".." || part.contains(':'))
+    {
+        return Err(RemoveCacheError::Invalid);
+    }
+    match parts.as_slice() {
+        ["collections", "ansible_collections", _, _] => {}
+        ["collections", "sets", _, "ansible_collections", _, _] => {}
+        ["roles", name] if *name != "sets" => {}
+        ["roles", "sets", _, _] => {}
+        ["tofu", _, _, ..] => {}
+        _ => return Err(RemoveCacheError::Invalid),
+    }
+    Ok(parts)
+}
+
+fn ensure_real_dir(path: &Path) -> Result<(), RemoveCacheError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Err(RemoveCacheError::Invalid),
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(RemoveCacheError::Invalid),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Err(RemoveCacheError::NotFound),
+        Err(err) => Err(RemoveCacheError::Io(err)),
+    }
+}
+
+fn io_remove_error(err: io::Error) -> RemoveCacheError {
+    if err.kind() == io::ErrorKind::NotFound {
+        RemoveCacheError::NotFound
+    } else {
+        RemoveCacheError::Io(err)
+    }
+}
+
+pub fn remove_team_cache_item(
+    data_dir: &Path,
+    team_id: &str,
+    relative: &str,
+) -> Result<(), RemoveCacheError> {
+    let parts = validate_cache_item_path(relative)?;
+    let cache_root = data_dir.join("cache");
+    ensure_real_dir(&cache_root)?;
+    let root = cache_root.join(team_id);
+    ensure_real_dir(&root)?;
+    let mut target = root;
+    let last = parts.len().saturating_sub(1);
+    let mut final_meta = None;
+    for (index, part) in parts.iter().enumerate() {
+        target.push(part);
+        let meta = fs::symlink_metadata(&target).map_err(io_remove_error)?;
+        if meta.file_type().is_symlink() {
+            return Err(RemoveCacheError::Invalid);
+        }
+        if index < last && !meta.is_dir() {
+            return Err(RemoveCacheError::Invalid);
+        }
+        final_meta = Some(meta);
+    }
+    let meta = final_meta.ok_or(RemoveCacheError::Invalid)?;
+    if meta.is_dir() {
+        fs::remove_dir_all(&target).map_err(io_remove_error)
+    } else if meta.is_file() {
+        fs::remove_file(&target).map_err(io_remove_error)
+    } else {
+        Err(RemoveCacheError::Invalid)
+    }
+}
+
 #[cfg(any(test, feature = "test-helpers"))]
 static WALKS: Mutex<Option<HashMap<String, usize>>> = Mutex::new(None);
 
@@ -351,41 +716,7 @@ pub fn clear_team_cache(data_dir: &Path, team_id: &str) -> io::Result<()> {
 }
 
 pub fn dir_size(path: &Path) -> u64 {
-    let mut total = 0;
-    let mut seen = 0usize;
-    let mut pending = vec![(path.to_path_buf(), 0usize)];
-    while let Some((path, depth)) = pending.pop() {
-        if depth > MAX_WALK_DEPTH {
-            tracing::warn!(
-                depth,
-                limit = MAX_WALK_DEPTH,
-                "The cache directory is too deep; its size is incomplete."
-            );
-            continue;
-        }
-        let Ok(entries) = fs::read_dir(&path) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            seen += 1;
-            if seen > MAX_WALK_ENTRIES {
-                tracing::warn!(
-                    limit = MAX_WALK_ENTRIES,
-                    "The cache directory has too many entries; its size is incomplete."
-                );
-                return total;
-            }
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if kind.is_dir() {
-                pending.push((entry.path(), depth + 1));
-            } else if let Ok(meta) = entry.metadata() {
-                total += meta.len();
-            }
-        }
-    }
-    total
+    measure_tree(path).0
 }
 
 fn list_collections(collections_root: &Path) -> Vec<CacheEntry> {

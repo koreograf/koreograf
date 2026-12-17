@@ -16,6 +16,7 @@ fn seed_dirs(dir: &Path, team: &str) -> std::path::PathBuf {
     )
     .unwrap();
     std::fs::create_dir_all(root.join("roles/common")).unwrap();
+    std::fs::write(root.join("roles/common/.koreograf_commit"), b"abc1234\n").unwrap();
     std::fs::create_dir_all(root.join("collections/sets/set-b/ansible_collections/acme/tools"))
         .unwrap();
     std::fs::write(
@@ -31,6 +32,9 @@ fn seed_dirs(dir: &Path, team: &str) -> std::path::PathBuf {
     .unwrap();
     std::fs::create_dir_all(root.join("tofu/registry.example.com")).unwrap();
     std::fs::write(root.join("tofu/registry.example.com/provider"), [0_u8; 8]).unwrap();
+    let provider = root.join("tofu/registry.opentofu.org/hashicorp/null/3.2.1/linux_amd64");
+    std::fs::create_dir_all(&provider).unwrap();
+    std::fs::write(provider.join("provider"), [0_u8; 16]).unwrap();
     std::fs::create_dir_all(root.join("tofu-state/tpl-1")).unwrap();
     std::fs::write(root.join("tofu-state/tpl-1/state.json"), b"{}").unwrap();
     std::fs::write(root.join("unknown-entry.txt"), b"keep").unwrap();
@@ -114,6 +118,35 @@ async fn activity(app: &axum::Router, cookie: &str, team: &str) -> Value {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     body
+}
+
+async fn cache_entries(app: &axum::Router, cookie: &str, team: &str) -> Value {
+    for _ in 0..100 {
+        let (status, body, _) = call(
+            app,
+            "GET",
+            "/api/v1/cache/entries",
+            Some(cookie),
+            Some(team),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        if body["refreshing"] == false {
+            return body;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the cache details did not finish refreshing");
+}
+
+fn entry<'a>(body: &'a Value, path: &str) -> &'a Value {
+    body["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["path"] == path)
+        .unwrap_or_else(|| panic!("missing cache entry {path}: {body}"))
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -348,6 +381,22 @@ async fn a_pending_job_blocks_the_clear_until_it_finishes() {
     let (status, refused, _) = call(
         &app,
         "DELETE",
+        "/api/v1/cache/entries/collections/ansible_collections/acme/tools",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "a_job_is_running");
+    assert!(root
+        .join("collections/ansible_collections/acme/tools")
+        .exists());
+    assert_eq!(activity(&app, &cookie, &team).await["total"], 0);
+
+    let (status, refused, _) = call(
+        &app,
+        "DELETE",
         "/api/v1/cache",
         Some(&cookie),
         Some(&team),
@@ -430,5 +479,258 @@ async fn the_first_cache_request_waits_for_the_full_report() {
             .any(|item| item["name"] == "acme.tools"),
         "{report}"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cache_entries_list_details_and_owner_deletes_one_entry() {
+    let harness = TestApp::boot("cache-details", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+    let (cookie, team) = harness.sign_in().await;
+    let root = seed_dirs(&dir, &team);
+
+    let details = cache_entries(&app, &cookie, &team).await;
+    assert_eq!(
+        details["note"],
+        "the_cache_holds_dependencies_and_keeps_the_opentofu_state"
+    );
+    let flat = entry(&details, "collections/ansible_collections/acme/tools");
+    assert_eq!(flat["kind"], "collection");
+    assert_eq!(flat["name"], "acme.tools");
+    assert_eq!(flat["version"], "1.2.3");
+    assert_eq!(flat["commit"], "");
+    assert!(flat["size"].as_u64().unwrap() > 0);
+    assert!(flat["modified_at"].as_str().unwrap().ends_with('Z'));
+    let set = entry(
+        &details,
+        "collections/sets/set-b/ansible_collections/acme/tools",
+    );
+    assert_eq!(set["version"], "2.0.0");
+    let common = entry(&details, "roles/common");
+    assert_eq!(common["kind"], "role");
+    assert_eq!(common["version"], "");
+    assert_eq!(common["commit"], "abc1234");
+    let demo = entry(&details, "roles/sets/set-b/demo");
+    assert_eq!(demo["version"], "2.0.0");
+    let provider = entry(&details, "tofu/registry.opentofu.org/hashicorp/null/3.2.1");
+    assert_eq!(provider["kind"], "provider");
+    assert_eq!(provider["name"], "registry.opentofu.org/hashicorp/null");
+    assert_eq!(provider["version"], "3.2.1");
+    assert_eq!(provider["size"], 16);
+
+    let (status, removed, _) = call(
+        &app,
+        "DELETE",
+        "/api/v1/cache/entries/collections/ansible_collections/acme/tools",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{removed}");
+    assert!(!root
+        .join("collections/ansible_collections/acme/tools")
+        .exists());
+    assert!(root
+        .join("collections/sets/set-b/ansible_collections/acme/tools")
+        .exists());
+    assert!(root.join("roles/common").exists());
+    assert!(root.join("tofu").exists());
+    assert!(root.join("tofu-state/tpl-1/state.json").exists());
+    assert!(root.join("unknown-entry.txt").exists());
+
+    let rows = activity(&app, &cookie, &team).await;
+    assert_eq!(rows["total"], 1, "{rows}");
+    let item = &rows["items"][0];
+    assert_eq!(item["action"], "delete");
+    assert_eq!(item["object_type"], "cache");
+    assert_eq!(
+        item["object_name"],
+        "collections/ansible_collections/acme/tools"
+    );
+    assert_eq!(item["result"], "success");
+    assert_eq!(item["actor"], "admin");
+
+    let details = cache_entries(&app, &cookie, &team).await;
+    assert!(details["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|item| item["path"] != "collections/ansible_collections/acme/tools"));
+    assert!(details["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| { item["path"] == "collections/sets/set-b/ansible_collections/acme/tools" }));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cache_entries_and_single_delete_need_the_owner_role() {
+    let harness = TestApp::boot("cache-details-roles", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+    let (cookie, team) = harness.sign_in().await;
+    let root = seed_dirs(&dir, &team);
+    let viewer = create_member(&app, &cookie, &team, &team, "detail-viewer", "viewer").await;
+    let operator = create_member(&app, &cookie, &team, &team, "detail-operator", "operator").await;
+
+    for member in [&viewer, &operator] {
+        let (status, denied, _) = call(
+            &app,
+            "GET",
+            "/api/v1/cache/entries",
+            Some(member),
+            Some(&team),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+        let (status, denied, _) = call(
+            &app,
+            "DELETE",
+            "/api/v1/cache/entries/collections/ansible_collections/acme/tools",
+            Some(member),
+            Some(&team),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+        assert!(root
+            .join("collections/ansible_collections/acme/tools")
+            .exists());
+    }
+
+    let (status, other, _) = call(
+        &app,
+        "POST",
+        "/api/v1/teams",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"name": "Cache details other", "description": ""})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{other}");
+    let other_team = other["id"].as_str().unwrap();
+    let foreign = create_member(
+        &app,
+        &cookie,
+        &team,
+        other_team,
+        "detail-foreign-owner",
+        "owner",
+    )
+    .await;
+    let (status, denied, _) = call(
+        &app,
+        "GET",
+        "/api/v1/cache/entries",
+        Some(&foreign),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+    let (status, denied, _) = call(
+        &app,
+        "DELETE",
+        "/api/v1/cache/entries/collections/ansible_collections/acme/tools",
+        Some(&foreign),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+    assert!(root
+        .join("collections/ansible_collections/acme/tools")
+        .exists());
+    assert_eq!(activity(&app, &cookie, &team).await["total"], 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn single_cache_delete_rejects_unsafe_names_and_symlinks() {
+    let harness = TestApp::boot("cache-details-unsafe", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+    let (cookie, team) = harness.sign_in().await;
+    let root = seed_dirs(&dir, &team);
+    let outside = dir.join("outside-details");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("keep.txt"), b"keep").unwrap();
+    let mut paths = vec![
+        "roles/../../outside-details",
+        "../outside-details",
+        "roles/common/../../../outside-details",
+        "/etc/passwd",
+        "%2Fetc%2Fpasswd",
+        "collections%2Fansible_collections%2Facme%2Ftools",
+        "roles/common/",
+    ];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, root.join("roles/outside-link")).unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("tofu/linkhost")).unwrap();
+        paths.extend(["roles/outside-link", "tofu/linkhost/ns/type/1.0"]);
+    }
+    for path in paths {
+        let uri = format!("/api/v1/cache/entries/{path}");
+        let (status, denied, _) =
+            call(&app, "DELETE", &uri, Some(&cookie), Some(&team), None).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {denied}");
+        assert_eq!(denied["error"], "invalid_cache_entry", "{path}: {denied}");
+    }
+    assert!(outside.join("keep.txt").exists());
+    assert!(root
+        .join("collections/ansible_collections/acme/tools")
+        .exists());
+    assert!(root.join("roles/common").exists());
+    assert!(root.join("roles/sets/set-b/demo").exists());
+    assert!(root
+        .join("tofu/registry.opentofu.org/hashicorp/null/3.2.1")
+        .exists());
+    assert_eq!(activity(&app, &cookie, &team).await["total"], 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cache_details_return_fast_and_load_entries_in_the_background() {
+    let harness = TestApp::boot("cache-details-fast", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+    let (cookie, team) = harness.sign_in().await;
+    let root = dir.join("cache").join(&team);
+    let files = root.join("collections/ansible_collections/acme/tools/files");
+    std::fs::create_dir_all(&files).unwrap();
+    std::fs::write(
+        root.join("collections/ansible_collections/acme/tools/MANIFEST.json"),
+        br#"{"collection_info":{"version":"1.2.3"}}"#,
+    )
+    .unwrap();
+    for index in 0..25_000 {
+        std::fs::write(files.join(format!("file-{index}")), b"x").unwrap();
+    }
+
+    let started = std::time::Instant::now();
+    let (status, first, _) = call(
+        &app,
+        "GET",
+        "/api/v1/cache/entries",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    let elapsed = started.elapsed();
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert!(
+        elapsed < std::time::Duration::from_millis(500),
+        "the cache details waited {elapsed:?} for the directory walk"
+    );
+    let details = cache_entries(&app, &cookie, &team).await;
+    let acme = entry(&details, "collections/ansible_collections/acme/tools");
+    assert!(acme["size"].as_u64().unwrap() >= 25_000);
+    assert_eq!(acme["version"], "1.2.3");
     let _ = std::fs::remove_dir_all(&dir);
 }

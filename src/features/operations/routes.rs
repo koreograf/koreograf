@@ -2,10 +2,10 @@ use std::collections::HashMap;
 
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, FailedToBufferBody};
-use axum::extract::{DefaultBodyLimit, Query, State};
+use axum::extract::{DefaultBodyLimit, OriginalUri, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
@@ -39,6 +39,8 @@ pub(crate) fn routes() -> Router<Shared> {
         .route("/runner", get(runner_status))
         .route("/runner/preflight", get(runner_preflight))
         .route("/cache", get(cache).delete(clear_cache))
+        .route("/cache/entries", get(cache_entries))
+        .route("/cache/entries/{*path}", delete(delete_cache_entry))
         .route("/plugins", get(plugins))
         .merge(admin_routes())
 }
@@ -556,6 +558,13 @@ pub(super) struct CacheResponse {
     collections: Vec<CacheEntry>,
     roles: Vec<CacheEntry>,
     note: &'static str,
+}
+
+#[derive(Serialize)]
+pub(super) struct CacheEntriesResponse {
+    entries: Vec<cacheinfo::CacheItem>,
+    note: &'static str,
+    refreshing: bool,
 }
 
 #[derive(Serialize)]
@@ -1224,6 +1233,70 @@ pub async fn clear_cache(
         "cache",
         &team,
         &team_name,
+        "success",
+    );
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn cache_entries(
+    State(state): State<Shared>,
+    headers: HeaderMap,
+    user: AuthUser,
+) -> AppResult<Json<CacheEntriesResponse>> {
+    let team = team_header(&headers)?;
+    gate(&state, &user, &team, Role::Owner)?;
+    let details = state.cache_probe.details(&state.cfg.data_dir, &team).await;
+    Ok(Json(CacheEntriesResponse {
+        entries: details.entries,
+        note: "the_cache_holds_dependencies_and_keeps_the_opentofu_state",
+        refreshing: !details.ready,
+    }))
+}
+
+fn encoded_separator(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("%2f") || lower.contains("%5c")
+}
+
+pub async fn delete_cache_entry(
+    State(state): State<Shared>,
+    OriginalUri(uri): OriginalUri,
+    Path(path): Path<String>,
+    headers: HeaderMap,
+    user: AuthUser,
+) -> AppResult<StatusCode> {
+    let team = team_header(&headers)?;
+    gate(&state, &user, &team, Role::Owner)?;
+    if encoded_separator(uri.path()) {
+        return Err(ApiError::bad("invalid_cache_entry"));
+    }
+    {
+        let _cache = state
+            .cache
+            .lock()
+            .map_err(|_| ApiError::Internal("cache lock is damaged".into()))?;
+        if state.store().team_jobs_busy(&team)? {
+            return Err(ApiError::conflict("a_job_is_running"));
+        }
+        cacheinfo::remove_team_cache_item(&state.cfg.data_dir, &team, &path).map_err(|error| {
+            match error {
+                cacheinfo::RemoveCacheError::Invalid => ApiError::bad("invalid_cache_entry"),
+                cacheinfo::RemoveCacheError::NotFound => ApiError::NotFound,
+                cacheinfo::RemoveCacheError::Io(error) => {
+                    ApiError::Internal(format!("remove the cache entry: {error}"))
+                }
+            }
+        })?;
+    }
+    state.cache_probe.invalidate(&team).await;
+    activity::note(
+        &state,
+        &team,
+        &user.username,
+        "delete",
+        "cache",
+        &team,
+        &path,
         "success",
     );
     Ok(StatusCode::NO_CONTENT)
