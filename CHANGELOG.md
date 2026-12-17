@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.0-alpha.22](https://github.com/koreograf/koreograf/compare/v0.1.0-alpha.21...v0.1.0-alpha.22) (2026-12-17)
+
+
+### Features
+
+* add a dependency cache admin page ([#969](https://github.com/koreograf/koreograf/issues/969)) ([3412203](https://github.com/koreograf/koreograf/commit/3412203f46c1ea7164e3d2ca4ec9ba19aa797553))
+* store cache sets per requirements ([#967](https://github.com/koreograf/koreograf/issues/967)) ([333d976](https://github.com/koreograf/koreograf/commit/333d976249bf5d82743de583105aebf26f51dfce))
+
+
+### Bug Fixes
+
+* refresh moving galaxy roles ([#963](https://github.com/koreograf/koreograf/issues/963)) ([83e41c0](https://github.com/koreograf/koreograf/commit/83e41c0a22da7c6a1fc447649de5f44150d46bfa))
+
 ## [0.1.0-alpha.21](https://github.com/koreograf/koreograf/compare/v0.1.0-alpha.20...v0.1.0-alpha.21) (2026-12-14)
 
 
