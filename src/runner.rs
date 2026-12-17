@@ -6979,6 +6979,67 @@ exit 0
     }
 
     #[test]
+    fn parallel_galaxy_jobs_with_same_set_run_together() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-parallel-same-set-{nanos}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let markers = root.join("markers");
+        std::fs::create_dir_all(&markers).unwrap();
+        write_executable(
+            &root.join("bin").join("ansible-galaxy"),
+            "#!/bin/sh\nexit 0\n",
+        );
+        write_executable(
+            &root.join("bin").join("ansible-playbook"),
+            r#"#!/bin/sh
+: > "$PLAY_MARKER_DIR/$PLAY_MARKER"
+i=0
+while [ ! -f "$PLAY_MARKER_DIR/$PLAY_WAIT" ]; do
+  i=$((i + 1))
+  if [ "$i" -ge 100 ]; then
+    exit 1
+  fi
+  sleep 0.05
+done
+exit 0
+"#,
+        );
+        let mut children = Vec::new();
+        for (name, wait) in [("a", "b"), ("b", "a")] {
+            let project = root.join("project").join(name);
+            let work = root.join("work").join(name);
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::create_dir_all(&work).unwrap();
+            std::fs::write(
+                project.join("requirements.yml"),
+                "roles:\n  - name: demo\n    version: 1.0.0\n",
+            )
+            .unwrap();
+            let env = vec![
+                ("PLAY_MARKER_DIR".to_string(), markers.display().to_string()),
+                ("PLAY_MARKER".to_string(), name.to_string()),
+                ("PLAY_WAIT".to_string(), wait.to_string()),
+            ];
+            children.push(
+                test_ansible_command(&root, &work, &project, &env)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .expect("wrapper"),
+            );
+        }
+        for mut child in children {
+            assert!(child.wait().unwrap().success());
+        }
+        assert!(markers.join("a").is_file());
+        assert!(markers.join("b").is_file());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn project_roles_run_from_the_checkout() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
