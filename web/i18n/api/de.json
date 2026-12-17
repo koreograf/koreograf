@@ -124,6 +124,7 @@
   "hook.one_target": "Hook hat entweder eine Vorlage oder einen Workflow.",
   "host_not_in_ansible_events": "Für diesen Host wurden keine Aufgabendetails aufgezeichnet.",
   "image_is_not_a_reference": "Das Image muss eine OCI-Referenz wie registry.example.com/team/image:tag sein.",
+  "invalid_cache_entry": "Dieser Cache-Eintrag ist ungültig.",
   "invalid_query_parameter": "Der Wert von {field} ist ungültig.",
   "inventory_body_is_too_large": "Der Inventarinhalt ist größer als {max_bytes} Bytes.",
   "inventory_evaluation_timed_out": "Die Inventarauswertung dauert länger als 5 Sekunden. Versuche es erneut oder verkleinere die Eingabe.",
