@@ -122,14 +122,16 @@ role_requirements() {
     function flush() {
       if (name == "" && src != "") {
         name = src
+        sub(/^git\+/, "", name)
         sub(/\/+$/, "", name)
         sub(/\.git$/, "", name)
         sub(/.*\//, "", name)
       }
-      if (name != "") printf "%s\t%s\n", name, version
+      if (name != "") printf "%s\t%s\t%s\t%s\n", name, version, src, scm
       name = ""
       src = ""
       version = ""
+      scm = ""
     }
     /^[[:space:]]*#/ { next }
     /^[^[:space:]]/ {
@@ -145,12 +147,14 @@ role_requirements() {
       if (line ~ /^name:/) name = trim(line)
       else if (line ~ /^src:/) src = trim(line)
       else if (line ~ /^version:/) version = trim(line)
+      else if (line ~ /^scm:/) scm = trim(line)
       else if (line !~ /:/) name = line
       next
     }
     /^[[:space:]]*name:/ { name = trim($0); next }
     /^[[:space:]]*src:/ { src = trim($0); next }
     /^[[:space:]]*version:/ { version = trim($0); next }
+    /^[[:space:]]*scm:/ { scm = trim($0); next }
     END { if (in_roles) flush() }
   ' "$1"
 }
@@ -165,22 +169,145 @@ installed_role_version() {
   printf '%s\n' "$version"
 }
 
+installed_role_commit() {
+  marker="$1/.koreograf_commit"
+  [ -f "$marker" ] || return 0
+  head -n 1 "$marker" 2>/dev/null | tr -d '[:space:]'
+}
+
+role_is_git() {
+  case "$2" in
+    git) return 0 ;;
+    "") ;;
+    *) return 1 ;;
+  esac
+  case "$1" in
+    git+*|http://*|https://*|ssh://*|git://*|file://*|*@*:*|*/*|*.git) return 0 ;;
+  esac
+  return 1
+}
+
+role_exact_sha() {
+  case "$1" in
+    *[!0-9a-fA-F]*) return 1 ;;
+  esac
+  case ${#1} in
+    40|64) return 0 ;;
+  esac
+  return 1
+}
+
+role_remote_commit() {
+  remote_src="$1"
+  remote_ref="$2"
+  case "$remote_src" in
+    git+*) remote_src=${remote_src#git+} ;;
+  esac
+  case "$remote_ref" in
+    ""|"*") remote_ref="HEAD" ;;
+  esac
+  if role_exact_sha "$remote_ref"; then
+    printf '%s\n' "$remote_ref" | tr 'A-F' 'a-f'
+    return 0
+  fi
+  command -v git >/dev/null 2>&1 || return 1
+  case "$remote_ref" in
+    refs/*)
+      remote_out=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$remote_src" "$remote_ref" "$remote_ref^{}" 2>/dev/null) || return 1
+      ;;
+    HEAD)
+      remote_out=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$remote_src" HEAD 2>/dev/null) || return 1
+      ;;
+    *)
+      remote_out=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$remote_src" "refs/heads/$remote_ref" "refs/tags/$remote_ref" "refs/tags/$remote_ref^{}" 2>/dev/null) || return 1
+      ;;
+  esac
+  [ -n "$remote_out" ] || return 1
+  printf '%s\n' "$remote_out" | awk -v ref="$remote_ref" '
+    $2 ~ /\^\{\}$/ { peeled = $1 }
+    $2 == "refs/heads/" ref { branch = $1 }
+    $2 == ref { exact = $1 }
+    first == "" { first = $1 }
+    END {
+      if (peeled != "") print peeled
+      else if (branch != "") print branch
+      else if (exact != "") print exact
+      else if (first != "") print first
+    }
+  '
+}
+
+write_role_markers() {
+  commits_file="$KOREOGRAF_WORK/role-commits"
+  [ -f "$commits_file" ] || return 0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    name=$(printf '%s\n' "$line" | cut -f1)
+    commit=$(printf '%s\n' "$line" | cut -f2)
+    dir="$KOREOGRAF_ROLES/$name"
+    [ -d "$dir" ] || continue
+    [ -n "$commit" ] || continue
+    printf '%s\n' "$commit" > "$dir/.koreograf_commit" 2>/dev/null || true
+  done < "$commits_file"
+}
+
 roles_need_force() {
   requested=$(role_requirements "$1")
   [ -n "$requested" ] || return 1
-  for dir in "$KOREOGRAF_ROLES"/*; do
-    [ -d "$dir" ] || continue
-    name=$(basename "$dir")
-    wanted=$(printf '%s\n' "$requested" | awk -F '\t' -v name="$name" '$1 == name { print $2; exit }')
-    [ -n "$wanted" ] || continue
-    installed=$(installed_role_version "$dir")
-    [ -n "$installed" ] || continue
-    if [ "$wanted" != "$installed" ]; then
-      log "Role $name is at $installed in the cache, requirements ask for $wanted."
-      return 0
+  commits_file="$KOREOGRAF_WORK/role-commits"
+  : > "$commits_file"
+  force=0
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    name=$(printf '%s\n' "$line" | cut -f1)
+    wanted=$(printf '%s\n' "$line" | cut -f2)
+    src=$(printf '%s\n' "$line" | cut -f3)
+    scm=$(printf '%s\n' "$line" | cut -f4)
+    [ -n "$name" ] || continue
+    dir="$KOREOGRAF_ROLES/$name"
+    if role_is_git "$src" "$scm"; then
+      remote=$(role_remote_commit "$src" "$wanted") || remote=""
+      if [ -n "$remote" ]; then
+        printf '%s\t%s\n' "$name" "$remote" >> "$commits_file"
+      else
+        role_remote_failed=1
+        log "Role install failed. The existing cache is used anyway."
+      fi
+      [ -d "$dir" ] || continue
+      installed=$(installed_role_version "$dir")
+      if [ -n "$wanted" ] && [ "$wanted" != "*" ] && [ -n "$installed" ] && [ "$wanted" != "$installed" ]; then
+        log "Role $name is at $installed in the cache, requirements ask for $wanted."
+        force=1
+        continue
+      fi
+      if [ -n "$remote" ]; then
+        marker=$(installed_role_commit "$dir")
+        if [ -z "$marker" ]; then
+          log "Role $name has no commit marker in the cache."
+          force=1
+        elif [ "$marker" != "$remote" ]; then
+          log "Role $name is at $marker in the cache, the remote is at $remote."
+          force=1
+        fi
+      fi
+    else
+      [ -d "$dir" ] || continue
+      if [ -z "$wanted" ] || [ "$wanted" = "*" ]; then
+        log "Role $name is unpinned in the cache."
+        force=1
+        continue
+      fi
+      installed=$(installed_role_version "$dir")
+      [ -n "$installed" ] || continue
+      if [ "$wanted" != "$installed" ]; then
+        log "Role $name is at $installed in the cache, requirements ask for $wanted."
+        force=1
+      fi
     fi
-  done
-  return 1
+  done <<EOF
+$requested
+EOF
+  [ "$force" -eq 1 ]
 }
 
 collections_need_upgrade() {
@@ -333,6 +460,7 @@ run_ansible() {
       log "Galaxy install failed. The existing cache is used anyway."
     fi
     if grep -q '^roles:' "$req"; then
+      role_remote_failed=0
       if roles_need_force "$req"; then
         set -- role install -r "$req" -p "$KOREOGRAF_ROLES" --force
       else
@@ -340,7 +468,11 @@ run_ansible() {
       fi
       log "ansible-galaxy $*"
       if ! ansible-galaxy "$@"; then
-        log "Role install failed. The existing cache is used anyway."
+        if [ "$role_remote_failed" -eq 0 ]; then
+          log "Role install failed. The existing cache is used anyway."
+        fi
+      else
+        write_role_markers
       fi
     fi
   else

@@ -6057,6 +6057,299 @@ git clone "$src" "$dest/role"
         );
     }
 
+    fn test_rev(repo: &Path) -> String {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .expect("git");
+        assert!(output.status.success());
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    fn test_role_repo(root: &Path, name: &str) -> (PathBuf, String) {
+        let source = root.join(name);
+        std::fs::create_dir_all(source.join("meta")).unwrap();
+        std::fs::create_dir_all(source.join("tasks")).unwrap();
+        std::fs::write(
+            source.join("meta").join("main.yml"),
+            "galaxy_info:\n  role_name: demo\n",
+        )
+        .unwrap();
+        std::fs::write(source.join("tasks").join("main.yml"), "one\n").unwrap();
+        test_git(&source, &["init", "-b", "main"]);
+        test_git(&source, &["config", "user.email", "test@example.com"]);
+        test_git(&source, &["config", "user.name", "Koreograf Test"]);
+        test_git(&source, &["add", "."]);
+        test_git(&source, &["commit", "-m", "one"]);
+        let first = test_rev(&source);
+        (source, first)
+    }
+
+    fn test_galaxy_args_bin(root: &Path, exit_code: &str) {
+        write_executable(
+            &root.join("bin").join("ansible-galaxy"),
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$GALAXY_TEST_ARGS\"\nexit {exit_code}\n"
+            ),
+        );
+        write_executable(
+            &root.join("bin").join("ansible-playbook"),
+            "#!/bin/sh\nexit 0\n",
+        );
+    }
+
+    fn test_role_install_bin(root: &Path) {
+        write_executable(
+            &root.join("bin").join("ansible-galaxy"),
+            r#"#!/bin/sh
+printf '%s
+' "$*" >> "$GALAXY_TEST_ARGS"
+force=0
+req=""
+dest=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -r) req=$2; shift 2 ;;
+    -p) dest=$2; shift 2 ;;
+    --force) force=1; shift ;;
+    *) shift ;;
+  esac
+done
+if [ -d "$dest/demo" ] && [ "$force" -eq 0 ]; then
+  exit 0
+fi
+src=$(sed -n 's/^[[:space:]]*-[[:space:]]*src:[[:space:]]*//p' "$req" | head -n 1)
+rm -rf "$dest/demo"
+git clone -q "$src" "$dest/demo"
+mkdir -p "$dest/demo/meta"
+version=$(sed -n 's/^[[:space:]]*-[[:space:]]*version:[[:space:]]*//p' "$req" | head -n 1 | tr -d '"')
+printf '{"version": "%s"}
+' "${version:-null}" > "$dest/demo/meta/.galaxy_install_info"
+"#,
+        );
+        write_executable(
+            &root.join("bin").join("ansible-playbook"),
+            "#!/bin/sh\nexit 0\n",
+        );
+    }
+
+    fn test_role_project(
+        root: &Path,
+        requirements: &str,
+        args: &Path,
+    ) -> (PathBuf, PathBuf, Vec<(String, String)>) {
+        let work = root.join("work");
+        let project = root.join("project");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("requirements.yml"), requirements).unwrap();
+        let env = vec![("GALAXY_TEST_ARGS".to_string(), args.display().to_string())];
+        (work, project, env)
+    }
+
+    fn test_output_text(output: &std::process::Output) -> String {
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+    }
+
+    fn assert_git_role_refreshes(root: &Path, version_line: &str) {
+        let (source, first) = test_role_repo(root, "source");
+        let requirements = format!(
+            "roles:\n  - src: {}\n    name: demo\n{version_line}",
+            source.display()
+        );
+        let args = root.join("galaxy-args");
+        test_role_install_bin(root);
+        let (work, project, env) = test_role_project(root, &requirements, &args);
+        let output = test_ansible_wrapper(root, &work, &project, &env);
+        let text = test_output_text(&output);
+        assert!(output.status.success(), "{text}");
+        assert_eq!(
+            std::fs::read_to_string(root.join("roles/demo/tasks/main.yml")).unwrap(),
+            "one\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("roles/demo/.koreograf_commit")).unwrap(),
+            format!("{first}\n")
+        );
+        std::fs::write(source.join("tasks/main.yml"), "two\n").unwrap();
+        test_git(&source, &["add", "tasks/main.yml"]);
+        test_git(&source, &["commit", "-m", "two"]);
+        let second = test_rev(&source);
+        std::fs::write(&args, "").unwrap();
+        let output = test_ansible_wrapper(root, &work, &project, &env);
+        let text = test_output_text(&output);
+        assert!(output.status.success(), "{text}");
+        let recorded = std::fs::read_to_string(&args).unwrap();
+        assert!(
+            recorded
+                .lines()
+                .any(|line| line.starts_with("role install") && line.contains("--force")),
+            "{recorded}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("roles/demo/tasks/main.yml")).unwrap(),
+            "two\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("roles/demo/.koreograf_commit")).unwrap(),
+            format!("{second}\n")
+        );
+    }
+
+    #[test]
+    fn galaxy_git_role_on_main_refreshes_after_upstream_moves() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-git-role-main-{nanos}"));
+        std::fs::create_dir_all(&root).unwrap();
+        assert_git_role_refreshes(&root, "    version: main\n");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn galaxy_git_role_without_version_refreshes_after_upstream_moves() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-git-role-head-{nanos}"));
+        std::fs::create_dir_all(&root).unwrap();
+        assert_git_role_refreshes(&root, "");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn galaxy_git_role_exact_pin_is_not_reinstalled() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-git-role-pinned-{nanos}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let (source, commit) = test_role_repo(&root, "source");
+        test_git(&source, &["tag", "v1.0.0"]);
+        test_galaxy_args_bin(&root, "0");
+        let role = root.join("roles/demo");
+        std::fs::create_dir_all(role.join("meta")).unwrap();
+        std::fs::write(role.join(".koreograf_commit"), format!("{commit}\n")).unwrap();
+        let args = root.join("galaxy-args");
+        for version in ["v1.0.0", commit.as_str()] {
+            std::fs::write(
+                role.join("meta/.galaxy_install_info"),
+                format!("{{\"version\": \"{version}\"}}\n"),
+            )
+            .unwrap();
+            let requirements = format!(
+                "roles:\n  - src: {}\n    name: demo\n    version: {version}\n",
+                source.display()
+            );
+            let (work, project, env) = test_role_project(&root, &requirements, &args);
+            std::fs::write(&args, "").unwrap();
+            let output = test_ansible_wrapper(&root, &work, &project, &env);
+            let text = test_output_text(&output);
+            assert!(output.status.success(), "{text}");
+            let recorded = std::fs::read_to_string(&args).unwrap();
+            assert!(
+                recorded
+                    .lines()
+                    .any(|line| line.starts_with("role install") && !line.contains("--force")),
+                "{version}: {recorded}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn galaxy_unreachable_git_role_keeps_the_cache() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-git-role-offline-{nanos}"));
+        std::fs::create_dir_all(&root).unwrap();
+        test_galaxy_args_bin(&root, "1");
+        let role = root.join("roles/demo");
+        std::fs::create_dir_all(role.join("meta")).unwrap();
+        std::fs::write(role.join("tasks.yml"), "cached\n").unwrap();
+        std::fs::write(
+            role.join("meta/.galaxy_install_info"),
+            "{\"version\": \"main\"}\n",
+        )
+        .unwrap();
+        let marker = "1111111111111111111111111111111111111111";
+        std::fs::write(role.join(".koreograf_commit"), format!("{marker}\n")).unwrap();
+        let missing = root.join("missing.git");
+        let requirements = format!(
+            "roles:\n  - src: {}\n    name: demo\n    version: main\n",
+            missing.display()
+        );
+        let args = root.join("galaxy-args");
+        let (work, project, env) = test_role_project(&root, &requirements, &args);
+        let output = test_ansible_wrapper(&root, &work, &project, &env);
+        let text = test_output_text(&output);
+        assert!(output.status.success(), "{text}");
+        assert!(
+            text.contains("Role install failed. The existing cache is used anyway."),
+            "{text}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(role.join("tasks.yml")).unwrap(),
+            "cached\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(role.join(".koreograf_commit")).unwrap(),
+            format!("{marker}\n")
+        );
+        let recorded = std::fs::read_to_string(&args).unwrap();
+        assert!(!recorded.contains("--force"), "{recorded}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn galaxy_server_role_moving_versions_refresh_and_exact_pins_do_not() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-galaxy-role-server-{nanos}"));
+        std::fs::create_dir_all(&root).unwrap();
+        test_galaxy_args_bin(&root, "0");
+        let role = root.join("roles/demo");
+        std::fs::create_dir_all(role.join("meta")).unwrap();
+        std::fs::write(
+            role.join("meta/.galaxy_install_info"),
+            "{\"version\": \"1.2.3\"}\n",
+        )
+        .unwrap();
+        let args = root.join("galaxy-args");
+        for (requirement, force) in [
+            ("roles:\n  - name: demo\n    version: 1.2.3\n", false),
+            ("roles:\n  - name: demo\n", true),
+            ("roles:\n  - name: demo\n    version: \"*\"\n", true),
+        ] {
+            let (work, project, env) = test_role_project(&root, requirement, &args);
+            std::fs::write(&args, "").unwrap();
+            let output = test_ansible_wrapper(&root, &work, &project, &env);
+            let text = test_output_text(&output);
+            assert!(output.status.success(), "{text}");
+            let recorded = std::fs::read_to_string(&args).unwrap();
+            let line = recorded
+                .lines()
+                .find(|line| line.starts_with("role install"))
+                .unwrap_or("");
+            assert_eq!(line.contains("--force"), force, "{requirement}: {recorded}");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn galaxy_role_install_uses_the_project_credential() {
         let nanos = std::time::SystemTime::now()
