@@ -381,22 +381,6 @@ async fn a_pending_job_blocks_the_clear_until_it_finishes() {
     let (status, refused, _) = call(
         &app,
         "DELETE",
-        "/api/v1/cache/entries/collections/ansible_collections/acme/tools",
-        Some(&cookie),
-        Some(&team),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-    assert_eq!(refused["error"], "a_job_is_running");
-    assert!(root
-        .join("collections/ansible_collections/acme/tools")
-        .exists());
-    assert_eq!(activity(&app, &cookie, &team).await["total"], 0);
-
-    let (status, refused, _) = call(
-        &app,
-        "DELETE",
         "/api/v1/cache",
         Some(&cookie),
         Some(&team),
@@ -435,6 +419,91 @@ async fn a_pending_job_blocks_the_clear_until_it_finishes() {
     assert_eq!(status, StatusCode::NO_CONTENT, "{cleared}");
     assert_cleared(&root);
     assert_eq!(activity(&app, &cookie, &team).await["total"], 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pending_job_blocks_a_single_cache_delete_until_it_finishes() {
+    let harness = TestApp::boot("cache-single-busy", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+    let (cookie, team) = harness.sign_in().await;
+    let root = seed_dirs(&dir, &team);
+    let (status, template, _) = call(
+        &app,
+        "POST",
+        "/api/v1/templates",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Single cache busy",
+            "tool": "shell",
+            "entrypoint": "",
+            "spec": {"script": "#!/bin/sh\nsleep 10\n"}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{template}");
+    let template_id = template["id"].as_str().unwrap();
+    let (status, job, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/templates/{template_id}/launch"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"extra_vars": {}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{job}");
+    let job_id = job["id"].as_str().unwrap();
+    let path = "collections/ansible_collections/acme/tools";
+    let (status, refused, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/v1/cache/entries/{path}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "a_job_is_running");
+    assert!(root.join(path).exists());
+    assert_eq!(activity(&app, &cookie, &team).await["total"], 0);
+
+    let (status, canceled, _) = call(
+        &app,
+        "POST",
+        &format!("/api/v1/jobs/{job_id}/cancel"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{canceled}");
+    let finished = wait_for_job(&app, &cookie, &team, job_id).await;
+    assert_eq!(finished["status"], "canceled");
+
+    let (status, removed, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/v1/cache/entries/{path}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{removed}");
+    assert!(!root.join(path).exists());
+    assert!(root
+        .join("collections/sets/set-b/ansible_collections/acme/tools")
+        .exists());
+    assert!(root.join("tofu-state/tpl-1/state.json").exists());
+    let rows = activity(&app, &cookie, &team).await;
+    assert_eq!(rows["total"], 1, "{rows}");
+    assert_eq!(rows["items"][0]["action"], "delete");
+    assert_eq!(rows["items"][0]["object_name"], path);
+    assert_eq!(rows["items"][0]["result"], "success");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
