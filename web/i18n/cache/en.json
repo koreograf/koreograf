@@ -1,0 +1,14 @@
+{
+  "cache_changed": "Last modified",
+  "cache_entries": "Cached entries",
+  "cache_kind_collection": "Collection",
+  "cache_kind_provider": "OpenTofu provider",
+  "cache_kind_role": "Role",
+  "cache_refreshing": "The cache list is refreshing…",
+  "clear_cache": "Clear cache",
+  "clear_cache_confirmation": "Remove the cached collections, roles, and OpenTofu providers for this team? OpenTofu state is kept.",
+  "clearing_cache": "Clearing…",
+  "delete_this_cache_entry": "Remove \"{name}\" from the cache?",
+  "dependency_cache": "Dependency cache",
+  "size": "Size"
+}

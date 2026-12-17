@@ -2,6 +2,7 @@ import "./account.js";
 import "./activity.js";
 import "./assistant.js";
 import "./backup.js";
+import "./cache.js";
 import "./credentials.js";
 import "./dashboard.js";
 import "./database.js";
