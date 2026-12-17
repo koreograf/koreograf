@@ -16,6 +16,19 @@ fn seed_dirs(dir: &Path, team: &str) -> std::path::PathBuf {
     )
     .unwrap();
     std::fs::create_dir_all(root.join("roles/common")).unwrap();
+    std::fs::create_dir_all(root.join("collections/sets/set-b/ansible_collections/acme/tools"))
+        .unwrap();
+    std::fs::write(
+        root.join("collections/sets/set-b/ansible_collections/acme/tools/MANIFEST.json"),
+        br#"{"collection_info":{"version":"2.0.0"}}"#,
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("roles/sets/set-b/demo/meta")).unwrap();
+    std::fs::write(
+        root.join("roles/sets/set-b/demo/meta/.galaxy_install_info"),
+        br#"{"version": "2.0.0"}"#,
+    )
+    .unwrap();
     std::fs::create_dir_all(root.join("tofu/registry.example.com")).unwrap();
     std::fs::write(root.join("tofu/registry.example.com/provider"), [0_u8; 8]).unwrap();
     std::fs::create_dir_all(root.join("tofu-state/tpl-1")).unwrap();
@@ -27,6 +40,11 @@ fn seed_dirs(dir: &Path, team: &str) -> std::path::PathBuf {
 fn assert_cleared(root: &Path) {
     assert!(!root.join("collections").exists(), "collections stayed");
     assert!(!root.join("roles").exists(), "roles stayed");
+    assert!(
+        !root.join("collections/sets").exists(),
+        "collection sets stayed"
+    );
+    assert!(!root.join("roles/sets").exists(), "role sets stayed");
     assert!(!root.join("tofu").exists(), "tofu stayed");
     assert!(
         root.join("tofu-state/tpl-1/state.json").exists(),
@@ -96,6 +114,45 @@ async fn activity(app: &axum::Router, cookie: &str, team: &str) -> Value {
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     body
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cache_report_lists_legacy_and_set_entries() {
+    let harness = TestApp::boot("cache-sets-report", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+    let (cookie, team) = harness.sign_in().await;
+    let root = seed_dirs(&dir, &team);
+
+    let (status, report, _) = call(
+        &app,
+        "GET",
+        "/api/v1/cache",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(
+        report["collections"],
+        json!([
+            {"name": "acme.tools", "version": "1.2.3"},
+            {"name": "acme.tools", "version": "2.0.0"}
+        ]),
+        "{report}"
+    );
+    assert_eq!(
+        report["roles"],
+        json!([
+            {"name": "common", "version": ""},
+            {"name": "demo", "version": "2.0.0"}
+        ]),
+        "{report}"
+    );
+    assert!(root.join("collections/sets/set-b").is_dir());
+    assert!(root.join("roles/sets/set-b").is_dir());
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test(flavor = "multi_thread")]

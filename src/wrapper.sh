@@ -105,7 +105,7 @@ clear_git_auth() {
 }
 
 list_cols() {
-  root="$KOREOGRAF_COLLECTIONS/ansible_collections"
+  root="$active_collections/ansible_collections"
   if [ -d "$root" ]; then
     find "$root" -mindepth 2 -maxdepth 2 -type d | sed "s|^$root/||" | sort
   fi
@@ -248,7 +248,7 @@ write_role_markers() {
     [ -n "$line" ] || continue
     name=$(printf '%s\n' "$line" | cut -f1)
     commit=$(printf '%s\n' "$line" | cut -f2)
-    dir="$KOREOGRAF_ROLES/$name"
+    dir="$active_roles/$name"
     [ -d "$dir" ] || continue
     [ -n "$commit" ] || continue
     printf '%s\n' "$commit" > "$dir/.koreograf_commit" 2>/dev/null || true
@@ -268,7 +268,7 @@ roles_need_force() {
     src=$(printf '%s\n' "$line" | cut -f3)
     scm=$(printf '%s\n' "$line" | cut -f4)
     [ -n "$name" ] || continue
-    dir="$KOREOGRAF_ROLES/$name"
+    dir="$active_roles/$name"
     if role_is_git "$src" "$scm"; then
       remote=$(role_remote_commit "$src" "$wanted") || remote=""
       if [ -n "$remote" ]; then
@@ -380,6 +380,63 @@ cache_unlock() {
   fi
 }
 
+requirements_key() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | awk '{ print $1 }'
+  else
+    cksum "$1" | awk '{ print $1 "-" $2 }'
+  fi
+}
+
+set_lock() {
+  command -v flock >/dev/null 2>&1 || return 0
+  lock_dir="$KOREOGRAF_COLLECTIONS/.locks"
+  mkdir -p "$lock_dir"
+  lock_file="$lock_dir/$1.lock"
+  if ! : >>"$lock_file" 2>/dev/null; then
+    log "Galaxy cache set lock file cannot be opened. The install continues without it."
+    return 0
+  fi
+  exec 8>>"$lock_file"
+  if ! flock -s 8; then
+    log "Galaxy cache set lock failed. The install continues without it."
+  fi
+}
+
+prune_sets() {
+  current="$1"
+  max="${KOREOGRAF_CACHE_MAX_SETS:-8}"
+  case "$max" in
+    ''|*[!0-9]*) max=8 ;;
+  esac
+  [ "$max" -ge 1 ] 2>/dev/null || max=8
+  sets_dir="$KOREOGRAF_COLLECTIONS/sets"
+  [ -d "$sets_dir" ] || return 0
+  list="$KOREOGRAF_WORK/cache-sets"
+  ls -1dt "$sets_dir"/* 2>/dev/null > "$list" || true
+  count=$(grep -c . "$list" 2>/dev/null || true)
+  [ -n "$count" ] || count=0
+  while [ "$count" -gt "$max" ]; do
+    candidate=$(tail -n 1 "$list")
+    [ -n "$candidate" ] || break
+    sed '$d' "$list" > "$list.next" && mv "$list.next" "$list"
+    count=$((count - 1))
+    [ -d "$candidate" ] || continue
+    old=$(basename "$candidate")
+    [ "$old" = "$current" ] && continue
+    lock_file="$KOREOGRAF_COLLECTIONS/.locks/$old.lock"
+    if command -v flock >/dev/null 2>&1 && [ -e "$lock_file" ]; then
+      if ! flock -n "$lock_file" rm -rf "$candidate" "$KOREOGRAF_ROLES/sets/$old" 2>/dev/null; then
+        continue
+      fi
+    else
+      rm -rf "$candidate" "$KOREOGRAF_ROLES/sets/$old"
+    fi
+    log "Removed old cache set $old."
+  done
+  rm -f "$list" "$list.next"
+}
+
 # The effective callback plugin path from ansible.cfg, plus the environment and
 # the default user path when ansible-config cannot answer. A project that
 # configures its own callbacks keeps them.
@@ -419,7 +476,10 @@ collections_path() {
       configured="$HOME/.ansible/collections:$configured"
     fi
   fi
-  result="$KOREOGRAF_COLLECTIONS"
+  result="$active_collections"
+  if [ "$active_collections" != "$KOREOGRAF_COLLECTIONS" ]; then
+    result="$result:$KOREOGRAF_COLLECTIONS"
+  fi
   rest="$configured"
   while [ -n "$rest" ]; do
     case "$rest" in
@@ -437,6 +497,23 @@ collections_path() {
 
 run_ansible() {
   cd "$KOREOGRAF_PROJECT" || exit 1
+  req=""
+  if [ -f requirements.yml ]; then
+    req="requirements.yml"
+  elif [ -f collections/requirements.yml ]; then
+    req="collections/requirements.yml"
+  fi
+  active_collections="$KOREOGRAF_COLLECTIONS"
+  active_roles="$KOREOGRAF_ROLES"
+  set_key=""
+  if [ -n "$req" ]; then
+    set_key=$(requirements_key "$req")
+    active_collections="$KOREOGRAF_COLLECTIONS/sets/$set_key"
+    active_roles="$KOREOGRAF_ROLES/sets/$set_key"
+    set_lock "$set_key"
+    mkdir -p "$active_collections" "$active_roles"
+    log "Galaxy cache set: $set_key"
+  fi
   log "Collection cache before the run:"
   before=$(list_cols || true)
   if [ -z "$before" ]; then
@@ -447,17 +524,11 @@ run_ansible() {
     done
   fi
   cache_lock
-  req=""
-  if [ -f requirements.yml ]; then
-    req="requirements.yml"
-  elif [ -f collections/requirements.yml ]; then
-    req="collections/requirements.yml"
-  fi
   if [ -n "$req" ]; then
     if collections_need_upgrade "$req"; then
-      set -- collection install -r "$req" -p "$KOREOGRAF_COLLECTIONS" --upgrade
+      set -- collection install -r "$req" -p "$active_collections" --upgrade
     else
-      set -- collection install -r "$req" -p "$KOREOGRAF_COLLECTIONS"
+      set -- collection install -r "$req" -p "$active_collections"
     fi
     log "ansible-galaxy $*"
     if ! ansible-galaxy "$@"; then
@@ -466,9 +537,9 @@ run_ansible() {
     if grep -q '^roles:' "$req"; then
       role_remote_failed=0
       if roles_need_force "$req"; then
-        set -- role install -r "$req" -p "$KOREOGRAF_ROLES" --force
+        set -- role install -r "$req" -p "$active_roles" --force
       else
-        set -- role install -r "$req" -p "$KOREOGRAF_ROLES"
+        set -- role install -r "$req" -p "$active_roles"
       fi
       log "ansible-galaxy $*"
       if ! ansible-galaxy "$@"; then
@@ -479,6 +550,8 @@ run_ansible() {
         write_role_markers
       fi
     fi
+    touch "$active_collections" "$active_roles" 2>/dev/null || true
+    prune_sets "$set_key"
   else
     log "No requirements.yml, Galaxy step skipped."
   fi
@@ -495,7 +568,11 @@ run_ansible() {
   fi
   collection_base=$(collections_path)
   export ANSIBLE_COLLECTIONS_PATH="$collection_base"
-  export ANSIBLE_ROLES_PATH="$KOREOGRAF_PROJECT/roles:$KOREOGRAF_ROLES"
+  roles_path="$KOREOGRAF_PROJECT/roles:$active_roles"
+  if [ "$active_roles" != "$KOREOGRAF_ROLES" ]; then
+    roles_path="$roles_path:$KOREOGRAF_ROLES"
+  fi
+  export ANSIBLE_ROLES_PATH="$roles_path"
   export ANSIBLE_HOST_KEY_CHECKING=False
   export ANSIBLE_FORCE_COLOR=0
   export ANSIBLE_RETRY_FILES_ENABLED=0

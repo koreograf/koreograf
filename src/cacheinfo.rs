@@ -389,11 +389,27 @@ pub fn dir_size(path: &Path) -> u64 {
 }
 
 fn list_collections(collections_root: &Path) -> Vec<CacheEntry> {
-    let root = collections_root.join("ansible_collections");
-    let Ok(namespaces) = fs::read_dir(&root) else {
-        return Vec::new();
-    };
+    let mut roots = vec![collections_root.join("ansible_collections")];
+    if let Ok(entries) = fs::read_dir(collections_root.join("sets")) {
+        for entry in entries.flatten() {
+            if entry.file_type().map(|k| k.is_dir()).unwrap_or(false) {
+                roots.push(entry.path().join("ansible_collections"));
+            }
+        }
+    }
     let mut out = Vec::new();
+    for root in roots {
+        collect_collections(&root, &mut out);
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name).then(a.version.cmp(&b.version)));
+    out.dedup_by(|a, b| a.name == b.name && a.version == b.version);
+    out
+}
+
+fn collect_collections(root: &Path, out: &mut Vec<CacheEntry>) {
+    let Ok(namespaces) = fs::read_dir(root) else {
+        return;
+    };
     for namespace in namespaces.flatten() {
         if !namespace.file_type().map(|k| k.is_dir()).unwrap_or(false) {
             continue;
@@ -417,25 +433,48 @@ fn list_collections(collections_root: &Path) -> Vec<CacheEntry> {
             });
         }
     }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    out
 }
 
 fn list_roles(root: &Path) -> Vec<CacheEntry> {
-    let Ok(entries) = fs::read_dir(root) else {
-        return Vec::new();
-    };
     let mut out = Vec::new();
-    for entry in entries.flatten() {
-        if entry.file_type().map(|k| k.is_dir()).unwrap_or(false) {
-            out.push(CacheEntry {
-                name: entry.file_name().to_string_lossy().to_string(),
-                version: String::new(),
-            });
+    collect_roles(root, &mut out);
+    if let Ok(entries) = fs::read_dir(root.join("sets")) {
+        for entry in entries.flatten() {
+            if entry.file_type().map(|k| k.is_dir()).unwrap_or(false) {
+                collect_roles(&entry.path(), &mut out);
+            }
         }
     }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out.sort_by(|a, b| a.name.cmp(&b.name).then(a.version.cmp(&b.version)));
+    out.dedup_by(|a, b| a.name == b.name && a.version == b.version);
     out
+}
+
+fn collect_roles(root: &Path, out: &mut Vec<CacheEntry>) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().map(|k| k.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == "sets" {
+            continue;
+        }
+        let version = read_role_version(&entry.path()).unwrap_or_default();
+        out.push(CacheEntry { name, version });
+    }
+}
+
+fn read_role_version(dir: &Path) -> Option<String> {
+    let text = fs::read_to_string(dir.join("meta/.galaxy_install_info")).ok()?;
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+        if let Some(version) = value.get("version").and_then(|v| v.as_str()) {
+            return Some(version.to_string());
+        }
+    }
+    yaml_version(&text)
 }
 
 fn read_version(dir: &Path) -> Option<String> {

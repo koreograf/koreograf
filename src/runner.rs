@@ -6157,6 +6157,120 @@ printf '{"version": "%s"}
         )
     }
 
+    fn only_set(root: &Path, kind: &str) -> PathBuf {
+        let sets = root.join(kind).join("sets");
+        let mut dirs: Vec<PathBuf> = std::fs::read_dir(&sets)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false))
+            .map(|entry| entry.path())
+            .collect();
+        dirs.sort();
+        assert_eq!(dirs.len(), 1, "{}", sets.display());
+        dirs.remove(0)
+    }
+
+    fn clear_sets(root: &Path) {
+        let _ = std::fs::remove_dir_all(root.join("roles").join("sets"));
+        let _ = std::fs::remove_dir_all(root.join("collections").join("sets"));
+    }
+
+    fn test_role_set_bin(root: &Path) {
+        write_executable(
+            &root.join("bin").join("ansible-galaxy"),
+            r#"#!/bin/sh
+if [ "$1" != "role" ]; then
+  exit 0
+fi
+printf '%s\n' "$*" >> "$GALAXY_TEST_ARGS"
+force=0
+req=""
+dest=""
+shift
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -r) req=$2; shift 2 ;;
+    -p) dest=$2; shift 2 ;;
+    --force) force=1; shift ;;
+    *) shift ;;
+  esac
+done
+if [ -d "$dest/demo" ] && [ "$force" -eq 0 ]; then
+  exit 0
+fi
+version=$(sed -n 's/^[[:space:]]*version:[[:space:]]*//p' "$req" | head -n 1 | tr -d '"')
+mkdir -p "$dest/demo/meta" "$dest/demo/tasks"
+printf '{"version": "%s"}\n' "$version" > "$dest/demo/meta/.galaxy_install_info"
+printf '%s\n' "$version" > "$dest/demo/tasks/main.yml"
+printf 'install\n' >> "$GALAXY_TEST_COUNT"
+"#,
+        );
+        write_executable(
+            &root.join("bin").join("ansible-playbook"),
+            r#"#!/bin/sh
+old_ifs=$IFS
+IFS=:
+for dir in $ANSIBLE_ROLES_PATH; do
+  if [ -f "$dir/demo/tasks/main.yml" ]; then
+    printf 'ROLE=%s\n' "$(cat "$dir/demo/tasks/main.yml")"
+    IFS=$old_ifs
+    exit 0
+  fi
+done
+IFS=$old_ifs
+exit 1
+"#,
+        );
+    }
+
+    fn test_collection_set_bin(root: &Path) {
+        write_executable(
+            &root.join("bin").join("ansible-galaxy"),
+            r#"#!/bin/sh
+if [ "$1" != "collection" ]; then
+  exit 0
+fi
+printf '%s\n' "$*" >> "$GALAXY_TEST_ARGS"
+upgrade=0
+req=""
+dest=""
+shift
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -r) req=$2; shift 2 ;;
+    -p) dest=$2; shift 2 ;;
+    --upgrade) upgrade=1; shift ;;
+    *) shift ;;
+  esac
+done
+if [ -d "$dest/ansible_collections/acme/tools" ] && [ "$upgrade" -eq 0 ]; then
+  exit 0
+fi
+version=$(sed -n 's/^[[:space:]]*version:[[:space:]]*//p' "$req" | head -n 1 | tr -d '"')
+mkdir -p "$dest/ansible_collections/acme/tools"
+printf '{"collection_info":{"version":"%s"}}\n' "$version" > "$dest/ansible_collections/acme/tools/MANIFEST.json"
+printf 'install\n' >> "$GALAXY_TEST_COUNT"
+"#,
+        );
+        write_executable(
+            &root.join("bin").join("ansible-playbook"),
+            r#"#!/bin/sh
+old_ifs=$IFS
+IFS=:
+for dir in $ANSIBLE_COLLECTIONS_PATH; do
+  if [ -f "$dir/ansible_collections/acme/tools/MANIFEST.json" ]; then
+    version=$(sed -n 's/.*"version":"\([^"]*\)".*/\1/p' "$dir/ansible_collections/acme/tools/MANIFEST.json" | head -n 1)
+    printf 'COLLECTION=%s\n' "$version"
+    IFS=$old_ifs
+    exit 0
+  fi
+done
+IFS=$old_ifs
+exit 1
+"#,
+        );
+    }
+
     fn assert_git_role_refreshes(root: &Path, version_line: &str) {
         let (source, first) = test_role_repo(root, "source");
         let requirements = format!(
@@ -6169,12 +6283,13 @@ printf '{"version": "%s"}
         let output = test_ansible_wrapper(root, &work, &project, &env);
         let text = test_output_text(&output);
         assert!(output.status.success(), "{text}");
+        let role = only_set(root, "roles").join("demo");
         assert_eq!(
-            std::fs::read_to_string(root.join("roles/demo/tasks/main.yml")).unwrap(),
+            std::fs::read_to_string(role.join("tasks/main.yml")).unwrap(),
             "one\n"
         );
         assert_eq!(
-            std::fs::read_to_string(root.join("roles/demo/.koreograf_commit")).unwrap(),
+            std::fs::read_to_string(role.join(".koreograf_commit")).unwrap(),
             format!("{first}\n")
         );
         std::fs::write(source.join("tasks/main.yml"), "two\n").unwrap();
@@ -6193,11 +6308,11 @@ printf '{"version": "%s"}
             "{recorded}"
         );
         assert_eq!(
-            std::fs::read_to_string(root.join("roles/demo/tasks/main.yml")).unwrap(),
+            std::fs::read_to_string(role.join("tasks/main.yml")).unwrap(),
             "two\n"
         );
         assert_eq!(
-            std::fs::read_to_string(root.join("roles/demo/.koreograf_commit")).unwrap(),
+            std::fs::read_to_string(role.join(".koreograf_commit")).unwrap(),
             format!("{second}\n")
         );
     }
@@ -6237,21 +6352,24 @@ printf '{"version": "%s"}
         let (source, commit) = test_role_repo(&root, "source");
         test_git(&source, &["tag", "v1.0.0"]);
         test_galaxy_args_bin(&root, "0");
-        let role = root.join("roles/demo");
-        std::fs::create_dir_all(role.join("meta")).unwrap();
-        std::fs::write(role.join(".koreograf_commit"), format!("{commit}\n")).unwrap();
         let args = root.join("galaxy-args");
         for version in ["v1.0.0", commit.as_str()] {
-            std::fs::write(
-                role.join("meta/.galaxy_install_info"),
-                format!("{{\"version\": \"{version}\"}}\n"),
-            )
-            .unwrap();
+            clear_sets(&root);
             let requirements = format!(
                 "roles:\n  - src: {}\n    name: demo\n    version: {version}\n",
                 source.display()
             );
             let (work, project, env) = test_role_project(&root, &requirements, &args);
+            let output = test_ansible_wrapper(&root, &work, &project, &env);
+            assert!(output.status.success(), "{}", test_output_text(&output));
+            let role = only_set(&root, "roles").join("demo");
+            std::fs::create_dir_all(role.join("meta")).unwrap();
+            std::fs::write(role.join(".koreograf_commit"), format!("{commit}\n")).unwrap();
+            std::fs::write(
+                role.join("meta/.galaxy_install_info"),
+                format!("{{\"version\": \"{version}\"}}\n"),
+            )
+            .unwrap();
             std::fs::write(&args, "").unwrap();
             let output = test_ansible_wrapper(&root, &work, &project, &env);
             let text = test_output_text(&output);
@@ -6301,7 +6419,15 @@ printf '{"version": "%s"}
         let (source, commit) = test_role_repo(&root, "source");
         let short = &commit[..7];
         test_galaxy_args_bin(&root, "0");
-        let role = root.join("roles/demo");
+        let requirements = format!(
+            "roles:\n  - src: {}\n    name: demo\n    version: {short}\n",
+            source.display()
+        );
+        let args = root.join("galaxy-args");
+        let (work, project, env) = test_role_project(&root, &requirements, &args);
+        let output = test_ansible_wrapper(&root, &work, &project, &env);
+        assert!(output.status.success(), "{}", test_output_text(&output));
+        let role = only_set(&root, "roles").join("demo");
         std::fs::create_dir_all(role.join("meta")).unwrap();
         std::fs::write(role.join(".koreograf_commit"), format!("{short}\n")).unwrap();
         std::fs::write(
@@ -6309,12 +6435,7 @@ printf '{"version": "%s"}
             format!("{{\"version\": \"{short}\"}}\n"),
         )
         .unwrap();
-        let requirements = format!(
-            "roles:\n  - src: {}\n    name: demo\n    version: {short}\n",
-            source.display()
-        );
-        let args = root.join("galaxy-args");
-        let (work, project, env) = test_role_project(&root, &requirements, &args);
+        std::fs::write(&args, "").unwrap();
         let output = test_ansible_wrapper(&root, &work, &project, &env);
         let text = test_output_text(&output);
         assert!(output.status.success(), "{text}");
@@ -6338,7 +6459,16 @@ printf '{"version": "%s"}
         let root = std::env::temp_dir().join(format!("koreograf-git-role-offline-{nanos}"));
         std::fs::create_dir_all(&root).unwrap();
         test_galaxy_args_bin(&root, "1");
-        let role = root.join("roles/demo");
+        let missing = root.join("missing.git");
+        let requirements = format!(
+            "roles:\n  - src: {}\n    name: demo\n    version: main\n",
+            missing.display()
+        );
+        let args = root.join("galaxy-args");
+        let (work, project, env) = test_role_project(&root, &requirements, &args);
+        let output = test_ansible_wrapper(&root, &work, &project, &env);
+        assert!(output.status.success(), "{}", test_output_text(&output));
+        let role = only_set(&root, "roles").join("demo");
         std::fs::create_dir_all(role.join("meta")).unwrap();
         std::fs::write(role.join("tasks.yml"), "cached\n").unwrap();
         std::fs::write(
@@ -6348,13 +6478,7 @@ printf '{"version": "%s"}
         .unwrap();
         let marker = "1111111111111111111111111111111111111111";
         std::fs::write(role.join(".koreograf_commit"), format!("{marker}\n")).unwrap();
-        let missing = root.join("missing.git");
-        let requirements = format!(
-            "roles:\n  - src: {}\n    name: demo\n    version: main\n",
-            missing.display()
-        );
-        let args = root.join("galaxy-args");
-        let (work, project, env) = test_role_project(&root, &requirements, &args);
+        std::fs::write(&args, "").unwrap();
         let output = test_ansible_wrapper(&root, &work, &project, &env);
         let text = test_output_text(&output);
         assert!(output.status.success(), "{text}");
@@ -6384,20 +6508,23 @@ printf '{"version": "%s"}
         let root = std::env::temp_dir().join(format!("koreograf-galaxy-role-server-{nanos}"));
         std::fs::create_dir_all(&root).unwrap();
         test_galaxy_args_bin(&root, "0");
-        let role = root.join("roles/demo");
-        std::fs::create_dir_all(role.join("meta")).unwrap();
-        std::fs::write(
-            role.join("meta/.galaxy_install_info"),
-            "{\"version\": \"1.2.3\"}\n",
-        )
-        .unwrap();
         let args = root.join("galaxy-args");
         for (requirement, force) in [
             ("roles:\n  - name: demo\n    version: 1.2.3\n", false),
             ("roles:\n  - name: demo\n", true),
             ("roles:\n  - name: demo\n    version: \"*\"\n", true),
         ] {
+            clear_sets(&root);
             let (work, project, env) = test_role_project(&root, requirement, &args);
+            let output = test_ansible_wrapper(&root, &work, &project, &env);
+            assert!(output.status.success(), "{}", test_output_text(&output));
+            let role = only_set(&root, "roles").join("demo");
+            std::fs::create_dir_all(role.join("meta")).unwrap();
+            std::fs::write(
+                role.join("meta/.galaxy_install_info"),
+                "{\"version\": \"1.2.3\"}\n",
+            )
+            .unwrap();
             std::fs::write(&args, "").unwrap();
             let output = test_ansible_wrapper(&root, &work, &project, &env);
             let text = test_output_text(&output);
@@ -6443,7 +6570,10 @@ printf '{"version": "%s"}
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(output.status.success(), "{text}");
-        assert!(root.join("roles").join("role").join("README.md").is_file());
+        assert!(only_set(&root, "roles")
+            .join("role")
+            .join("README.md")
+            .is_file());
         assert!(!text.contains("galaxy-secret-token"), "{text}");
         let _ = std::fs::remove_dir_all(root.join("roles"));
 
@@ -6463,7 +6593,8 @@ printf '{"version": "%s"}
             text.contains("Role install failed. The existing cache is used anyway."),
             "{text}"
         );
-        assert!(!root.join("roles").join("role").exists());
+        let role = only_set(&root, "roles").join("role");
+        assert!(!role.exists());
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -6490,19 +6621,22 @@ exit 0
             &root.join("bin").join("ansible-playbook"),
             "#!/bin/sh\nexit 0\n",
         );
-        let role = root.join("roles").join("demo");
-        std::fs::create_dir_all(role.join("meta")).unwrap();
-        std::fs::write(
-            role.join("meta").join(".galaxy_install_info"),
-            "{\"version\": \"1.0.0\"}\n",
-        )
-        .unwrap();
         std::fs::write(
             project.join("requirements.yml"),
             "roles:\n  - src: https://example.invalid/demo.git\n    version: 1.1.0\n",
         )
         .unwrap();
         let env = vec![("GALAXY_TEST_ARGS".to_string(), args.display().to_string())];
+        let output = test_ansible_wrapper(&root, &work, &project, &env);
+        assert!(output.status.success(), "{}", test_output_text(&output));
+        let role = only_set(&root, "roles").join("demo");
+        std::fs::create_dir_all(role.join("meta")).unwrap();
+        std::fs::write(
+            role.join("meta").join(".galaxy_install_info"),
+            "{\"version\": \"1.0.0\"}\n",
+        )
+        .unwrap();
+        std::fs::write(&args, "").unwrap();
 
         let output = test_ansible_wrapper(&root, &work, &project, &env);
         let text = format!(
@@ -6611,6 +6745,297 @@ exit 0
                 "{requirement}: {recorded}"
             );
         }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn galaxy_role_pins_keep_separate_cache_sets() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-role-sets-{nanos}"));
+        std::fs::create_dir_all(&root).unwrap();
+        test_role_set_bin(&root);
+        let count = root.join("install-count");
+        let args = root.join("galaxy-args");
+        let projects: [(&str, &str); 2] = [
+            ("a", "roles:\n  - name: demo\n    version: 1.0.0\n"),
+            ("b", "roles:\n  - name: demo\n    version: 2.0.0\n"),
+        ];
+        for (name, requirements) in projects {
+            let project = root.join("project").join(name);
+            let work = root.join("work").join(name);
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::create_dir_all(&work).unwrap();
+            std::fs::write(project.join("requirements.yml"), requirements).unwrap();
+        }
+        let env = vec![
+            ("GALAXY_TEST_ARGS".to_string(), args.display().to_string()),
+            ("GALAXY_TEST_COUNT".to_string(), count.display().to_string()),
+        ];
+        let run = |name: &str, role: &str| {
+            let output = test_ansible_wrapper(
+                &root,
+                &root.join("work").join(name),
+                &root.join("project").join(name),
+                &env,
+            );
+            let text = test_output_text(&output);
+            assert!(output.status.success(), "{text}");
+            assert!(text.contains(&format!("ROLE={role}")), "{text}");
+            std::fs::read_to_string(&count)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        assert_eq!(run("a", "1.0.0"), 1);
+        assert_eq!(run("b", "2.0.0"), 2);
+        assert_eq!(run("a", "1.0.0"), 2);
+        let mut versions: Vec<String> = std::fs::read_dir(root.join("roles").join("sets"))
+            .unwrap()
+            .flatten()
+            .map(|entry| {
+                std::fs::read_to_string(entry.path().join("demo/tasks/main.yml"))
+                    .unwrap()
+                    .trim()
+                    .to_string()
+            })
+            .collect();
+        versions.sort();
+        assert_eq!(versions, ["1.0.0", "2.0.0"]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn galaxy_collection_pins_keep_separate_cache_sets() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-collection-sets-{nanos}"));
+        std::fs::create_dir_all(&root).unwrap();
+        test_collection_set_bin(&root);
+        let count = root.join("install-count");
+        let args = root.join("galaxy-args");
+        let projects: [(&str, &str); 2] = [
+            (
+                "a",
+                "collections:\n  - name: acme.tools\n    version: 1.0.0\n",
+            ),
+            (
+                "b",
+                "collections:\n  - name: acme.tools\n    version: 2.0.0\n",
+            ),
+        ];
+        for (name, requirements) in projects {
+            let project = root.join("project").join(name);
+            let work = root.join("work").join(name);
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::create_dir_all(&work).unwrap();
+            std::fs::write(project.join("requirements.yml"), requirements).unwrap();
+        }
+        let env = vec![
+            ("GALAXY_TEST_ARGS".to_string(), args.display().to_string()),
+            ("GALAXY_TEST_COUNT".to_string(), count.display().to_string()),
+        ];
+        let run = |name: &str, version: &str| {
+            let output = test_ansible_wrapper(
+                &root,
+                &root.join("work").join(name),
+                &root.join("project").join(name),
+                &env,
+            );
+            let text = test_output_text(&output);
+            assert!(output.status.success(), "{text}");
+            assert!(text.contains(&format!("COLLECTION={version}")), "{text}");
+            std::fs::read_to_string(&count)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+        assert_eq!(run("a", "1.0.0"), 1);
+        assert_eq!(run("b", "2.0.0"), 2);
+        assert_eq!(run("a", "1.0.0"), 2);
+        let mut versions: Vec<String> = std::fs::read_dir(root.join("collections").join("sets"))
+            .unwrap()
+            .flatten()
+            .map(|entry| {
+                std::fs::read_to_string(
+                    entry
+                        .path()
+                        .join("ansible_collections/acme/tools/MANIFEST.json"),
+                )
+                .unwrap()
+            })
+            .map(|manifest| {
+                serde_json::from_str::<serde_json::Value>(&manifest).unwrap()["collection_info"]
+                    ["version"]
+                    .as_str()
+                    .unwrap()
+                    .to_string()
+            })
+            .collect();
+        versions.sort();
+        assert_eq!(versions, ["1.0.0", "2.0.0"]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn parallel_galaxy_jobs_with_different_sets_keep_both_complete() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-parallel-sets-{nanos}"));
+        std::fs::create_dir_all(&root).unwrap();
+        test_role_set_bin(&root);
+        let count = root.join("install-count");
+        let args = root.join("galaxy-args");
+        let env = vec![
+            ("GALAXY_TEST_ARGS".to_string(), args.display().to_string()),
+            ("GALAXY_TEST_COUNT".to_string(), count.display().to_string()),
+        ];
+        let projects: [(&str, &str); 2] = [
+            ("a", "roles:\n  - name: demo\n    version: 1.0.0\n"),
+            ("b", "roles:\n  - name: demo\n    version: 2.0.0\n"),
+        ];
+        let mut children = Vec::new();
+        for (name, requirements) in projects {
+            let project = root.join("project").join(name);
+            let work = root.join("work").join(name);
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::create_dir_all(&work).unwrap();
+            std::fs::write(project.join("requirements.yml"), requirements).unwrap();
+            children.push(
+                test_ansible_command(&root, &work, &project, &env)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .expect("wrapper"),
+            );
+        }
+        for mut child in children {
+            assert!(child.wait().unwrap().success());
+        }
+        let mut versions: Vec<String> = std::fs::read_dir(root.join("roles").join("sets"))
+            .unwrap()
+            .flatten()
+            .map(|entry| {
+                std::fs::read_to_string(entry.path().join("demo/tasks/main.yml"))
+                    .unwrap()
+                    .trim()
+                    .to_string()
+            })
+            .collect();
+        versions.sort();
+        assert_eq!(versions, ["1.0.0", "2.0.0"]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn galaxy_sets_stay_bounded() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-bounded-sets-{nanos}"));
+        std::fs::create_dir_all(&root).unwrap();
+        test_role_set_bin(&root);
+        let count = root.join("install-count");
+        let args = root.join("galaxy-args");
+        let env = vec![
+            ("GALAXY_TEST_ARGS".to_string(), args.display().to_string()),
+            ("GALAXY_TEST_COUNT".to_string(), count.display().to_string()),
+            ("KOREOGRAF_CACHE_MAX_SETS".to_string(), "2".to_string()),
+        ];
+        for (name, version) in [("a", "1.0.0"), ("b", "2.0.0"), ("c", "3.0.0")] {
+            let project = root.join("project").join(name);
+            let work = root.join("work").join(name);
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::create_dir_all(&work).unwrap();
+            std::fs::write(
+                project.join("requirements.yml"),
+                format!("roles:\n  - name: demo\n    version: {version}\n"),
+            )
+            .unwrap();
+            let output = test_ansible_wrapper(&root, &work, &project, &env);
+            assert!(output.status.success(), "{}", test_output_text(&output));
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let mut versions: Vec<String> = std::fs::read_dir(root.join("roles").join("sets"))
+            .unwrap()
+            .flatten()
+            .map(|entry| {
+                std::fs::read_to_string(entry.path().join("demo/tasks/main.yml"))
+                    .unwrap()
+                    .trim()
+                    .to_string()
+            })
+            .collect();
+        versions.sort();
+        assert_eq!(versions, ["2.0.0", "3.0.0"]);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn parallel_galaxy_jobs_with_same_set_run_together() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-parallel-same-set-{nanos}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let markers = root.join("markers");
+        std::fs::create_dir_all(&markers).unwrap();
+        write_executable(
+            &root.join("bin").join("ansible-galaxy"),
+            "#!/bin/sh\nexit 0\n",
+        );
+        write_executable(
+            &root.join("bin").join("ansible-playbook"),
+            r#"#!/bin/sh
+: > "$PLAY_MARKER_DIR/$PLAY_MARKER"
+i=0
+while [ ! -f "$PLAY_MARKER_DIR/$PLAY_WAIT" ]; do
+  i=$((i + 1))
+  if [ "$i" -ge 100 ]; then
+    exit 1
+  fi
+  sleep 0.05
+done
+exit 0
+"#,
+        );
+        let mut children = Vec::new();
+        for (name, wait) in [("a", "b"), ("b", "a")] {
+            let project = root.join("project").join(name);
+            let work = root.join("work").join(name);
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::create_dir_all(&work).unwrap();
+            std::fs::write(
+                project.join("requirements.yml"),
+                "roles:\n  - name: demo\n    version: 1.0.0\n",
+            )
+            .unwrap();
+            let env = vec![
+                ("PLAY_MARKER_DIR".to_string(), markers.display().to_string()),
+                ("PLAY_MARKER".to_string(), name.to_string()),
+                ("PLAY_WAIT".to_string(), wait.to_string()),
+            ];
+            children.push(
+                test_ansible_command(&root, &work, &project, &env)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+                    .expect("wrapper"),
+            );
+        }
+        for mut child in children {
+            assert!(child.wait().unwrap().success());
+        }
+        assert!(markers.join("a").is_file());
+        assert!(markers.join("b").is_file());
         let _ = std::fs::remove_dir_all(root);
     }
 
