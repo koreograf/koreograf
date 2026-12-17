@@ -176,6 +176,9 @@ installed_role_commit() {
 }
 
 role_is_git() {
+  case "$1" in
+    -*) return 1 ;;
+  esac
   case "$2" in
     git) return 0 ;;
     "") ;;
@@ -189,12 +192,9 @@ role_is_git() {
 
 role_exact_sha() {
   case "$1" in
-    *[!0-9a-fA-F]*) return 1 ;;
+    ""|*[!0-9a-fA-F]*) return 1 ;;
   esac
-  case ${#1} in
-    40|64) return 0 ;;
-  esac
-  return 1
+  [ "${#1}" -ge 7 ] && [ "${#1}" -le 64 ]
 }
 
 role_remote_commit() {
@@ -203,8 +203,12 @@ role_remote_commit() {
   case "$remote_src" in
     git+*) remote_src=${remote_src#git+} ;;
   esac
+  case "$remote_src" in
+    -*) return 1 ;;
+  esac
   case "$remote_ref" in
     ""|"*") remote_ref="HEAD" ;;
+    -*) return 1 ;;
   esac
   if role_exact_sha "$remote_ref"; then
     printf '%s\n' "$remote_ref" | tr 'A-F' 'a-f'
@@ -213,13 +217,13 @@ role_remote_commit() {
   command -v git >/dev/null 2>&1 || return 1
   case "$remote_ref" in
     refs/*)
-      remote_out=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$remote_src" "$remote_ref" "$remote_ref^{}" 2>/dev/null) || return 1
+      remote_out=$(GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 ls-remote -- "$remote_src" "$remote_ref" "$remote_ref^{}" 2>/dev/null) || return 1
       ;;
     HEAD)
-      remote_out=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$remote_src" HEAD 2>/dev/null) || return 1
+      remote_out=$(GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 ls-remote -- "$remote_src" HEAD 2>/dev/null) || return 1
       ;;
     *)
-      remote_out=$(GIT_TERMINAL_PROMPT=0 git ls-remote "$remote_src" "refs/heads/$remote_ref" "refs/tags/$remote_ref" "refs/tags/$remote_ref^{}" 2>/dev/null) || return 1
+      remote_out=$(GIT_TERMINAL_PROMPT=0 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 ls-remote -- "$remote_src" "refs/heads/$remote_ref" "refs/tags/$remote_ref" "refs/tags/$remote_ref^{}" 2>/dev/null) || return 1
       ;;
   esac
   [ -n "$remote_out" ] || return 1

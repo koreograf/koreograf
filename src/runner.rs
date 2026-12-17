@@ -6268,6 +6268,68 @@ printf '{"version": "%s"}
     }
 
     #[test]
+    fn galaxy_git_role_rejects_option_like_src() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-git-role-inject-{nanos}"));
+        std::fs::create_dir_all(&root).unwrap();
+        test_galaxy_args_bin(&root, "0");
+        let leak = root.join("leak");
+        let requirements = format!(
+            "roles:\n  - name: demo\n    src: \"--upload-pack=sh -c 'touch {}' #\"\n    scm: git\n    version: evil\n",
+            leak.display()
+        );
+        let args = root.join("galaxy-args");
+        let (work, project, env) = test_role_project(&root, &requirements, &args);
+        let output = test_ansible_wrapper(&root, &work, &project, &env);
+        let text = test_output_text(&output);
+        assert!(output.status.success(), "{text}");
+        assert!(!leak.exists(), "{}", leak.display());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn galaxy_git_role_short_sha_pin_is_not_reinstalled() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("koreograf-git-role-short-{nanos}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let (source, commit) = test_role_repo(&root, "source");
+        let short = &commit[..7];
+        test_galaxy_args_bin(&root, "0");
+        let role = root.join("roles/demo");
+        std::fs::create_dir_all(role.join("meta")).unwrap();
+        std::fs::write(role.join(".koreograf_commit"), format!("{short}\n")).unwrap();
+        std::fs::write(
+            role.join("meta/.galaxy_install_info"),
+            format!("{{\"version\": \"{short}\"}}\n"),
+        )
+        .unwrap();
+        let requirements = format!(
+            "roles:\n  - src: {}\n    name: demo\n    version: {short}\n",
+            source.display()
+        );
+        let args = root.join("galaxy-args");
+        let (work, project, env) = test_role_project(&root, &requirements, &args);
+        let output = test_ansible_wrapper(&root, &work, &project, &env);
+        let text = test_output_text(&output);
+        assert!(output.status.success(), "{text}");
+        assert!(!text.contains("Role install failed"), "{text}");
+        let recorded = std::fs::read_to_string(&args).unwrap();
+        assert!(
+            recorded
+                .lines()
+                .any(|line| line.starts_with("role install") && !line.contains("--force")),
+            "{recorded}"
+        );
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn galaxy_unreachable_git_role_keeps_the_cache() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
