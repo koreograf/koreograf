@@ -1,7 +1,7 @@
 import * as appState from "../core/state.js";
 import { api } from "../core/api.js";
 import { can, go, handle, markSaved, needTeam, route, shell } from "../core/app.js";
-import { confirmDialog, openDialog } from "../core/dialog.js";
+import { openDialog } from "../core/dialog.js";
 import { esc, h, table } from "../core/dom.js";
 import { bytes, pill, preflightNoticeHtml, relativeTime, when } from "../core/format.js";
 import { currentLanguage, t } from "../core/i18n.js";
@@ -82,10 +82,6 @@ function shortDay(value) {
 export function dashboardTabs(tab) {
   const item = (id) => `<button class="page-tab" type="button" role="tab" id="tab-${id}" aria-selected="${tab === id}" aria-controls="panel-${id}" tabindex="${tab === id ? "0" : "-1"}" data-page-tab="${id}">${h(id)}</button>`;
   return `<div class="page-tabs" role="tablist" aria-label="${h("overview_heading")}">${item("overview")}${item("dashboard")}</div>`;
-}
-
-export function cacheClearButton(owner) {
-  return owner ? `<button class="btn danger" type="button" data-cache-clear>${h("clear_cache")}</button>` : "";
 }
 
 export function waitedText(value) {
@@ -686,7 +682,7 @@ export function dashboardBody(data, range) {
       ${charts}
       <div class="grid-2">${failing}${slowest}</div>
       <section data-dashboard-cache>
-        <div class="spread"><h2>${h("dependency_cache")}</h2>${cacheClearButton(can("owner"))}</div>
+        <div class="spread"><h2>${h("dependency_cache")}</h2>${can("owner") ? `<a href="#/cache">${h("open")}</a>` : ""}</div>
         <div class="grid-3">
           <article class="card stat"><span class="small muted">${h("collections")}</span><strong>${esc(Number(cache.collections) || 0)}</strong></article>
           <article class="card stat"><span class="small muted">${h("roles")}</span><strong>${esc(Number(cache.roles) || 0)}</strong></article>
@@ -717,29 +713,6 @@ export function bindDashboardCharts() {
       go(jobsAddress(failed ? "failed" : "", range.since, range.until));
     });
   });
-}
-
-async function clearCache(button) {
-  const confirmed = await confirmDialog({
-    title: t("clear_cache"),
-    body: t("clear_cache_confirmation"),
-    confirmLabel: t("clear_cache"),
-    danger: true,
-  });
-  if (!confirmed) return;
-  button.disabled = true;
-  button.setAttribute("aria-busy", "true");
-  button.textContent = t("clearing_cache");
-  try {
-    await api("DELETE", "/api/v1/cache");
-    markSaved();
-    await route();
-  } catch (error) {
-    button.disabled = false;
-    button.removeAttribute("aria-busy");
-    button.textContent = t("clear_cache");
-    handle(error);
-  }
 }
 
 function bindAttention() {
@@ -808,8 +781,6 @@ function bindDashboard(tab, range) {
       if (active) active.focus();
     });
   });
-  const clear = document.querySelector("[data-cache-clear]");
-  if (clear) clear.addEventListener("click", () => clearCache(clear));
   bindDashboardCharts();
 }
 

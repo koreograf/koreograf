@@ -178,7 +178,8 @@ test("clearing the cache focuses Cancel and Enter keeps the cache", async ({ pag
   page.on("request", (request) => {
     if (request.method() === "DELETE" && new URL(request.url()).pathname === "/api/v1/cache") clears.push(request.url());
   });
-  await page.getByRole("tab", { name: "Dashboard", exact: true }).click();
+  await page.goto("/#/cache");
+  await expect(page.getByRole("heading", { level: 1, name: "Dependency cache", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Clear cache", exact: true }).click();
   const confirm = page.locator("#confirm-dialog");
   await expect(confirm.getByRole("heading", { name: "Clear cache", exact: true })).toBeVisible();

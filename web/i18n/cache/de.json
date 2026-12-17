@@ -1,0 +1,14 @@
+{
+  "cache_changed": "Zuletzt geändert",
+  "cache_entries": "Gespeicherte Einträge",
+  "cache_kind_collection": "Collection",
+  "cache_kind_provider": "OpenTofu-Provider",
+  "cache_kind_role": "Rolle",
+  "cache_refreshing": "Die Cache-Liste wird aktualisiert …",
+  "clear_cache": "Cache leeren",
+  "clear_cache_confirmation": "Die zwischengespeicherten Collections, Rollen und OpenTofu-Provider dieses Teams entfernen? Der OpenTofu-Status bleibt erhalten.",
+  "clearing_cache": "Wird geleert …",
+  "delete_this_cache_entry": "„{name}“ aus dem Cache entfernen?",
+  "dependency_cache": "Abhängigkeits-Cache",
+  "size": "Größe"
+}

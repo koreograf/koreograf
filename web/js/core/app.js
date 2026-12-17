@@ -378,11 +378,18 @@ export function navGroups() {
           ["#/organizations", t("organizations")],
         ]]]
         : []),
-    ...(appState.me.is_admin ? [[t("nav.administration"), [
-      ["#/settings", t("settings")],
-      ["#/users", t("users")],
-      ["#/backup", t("backup")],
-    ]]] : []),
+    ...(() => {
+      const adminLinks = [];
+      if (team && can("owner")) adminLinks.push(["#/cache", t("dependency_cache")]);
+      if (appState.me.is_admin) {
+        adminLinks.push(
+          ["#/settings", t("settings")],
+          ["#/users", t("users")],
+          ["#/backup", t("backup")],
+        );
+      }
+      return adminLinks.length ? [[t("nav.administration"), adminLinks]] : [];
+    })(),
   ];
 }
 
@@ -601,6 +608,7 @@ export const ROUTE_TITLES = {
   users: "users",
   settings: "settings",
   backup: "backup",
+  cache: "dependency_cache",
   assistant: "assistant",
   team: "team",
 };
