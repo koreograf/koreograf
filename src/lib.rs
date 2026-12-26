@@ -112,6 +112,18 @@ pub fn clear_inventory_cache(state: &Shared) {
     state.inventory_cache.clear_static();
 }
 
+/// Makes the next restore fail while installing the backup key.
+#[cfg(feature = "test-helpers")]
+pub fn fail_next_restore_install_key(data_dir: &std::path::Path) {
+    features::operations::fail_next_restore_install_key(data_dir);
+}
+
+/// Makes the next restore fail while replacing the in-memory cipher.
+#[cfg(feature = "test-helpers")]
+pub fn fail_next_restore_cipher_swap(data_dir: &std::path::Path) {
+    features::operations::fail_next_restore_cipher_swap(data_dir);
+}
+
 #[doc(hidden)]
 pub async fn run_schedule_pass(state: &Shared) -> anyhow::Result<()> {
     features::schedules::run_pass(state)

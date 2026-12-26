@@ -376,3 +376,180 @@ async fn restore_refuses_an_upload_over_the_limit_with_the_size() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+async fn admin_session(app: &axum::Router) -> (String, String) {
+    let (status, me, cookie) = call(
+        app,
+        "POST",
+        "/api/v1/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().expect("team").to_string();
+    (cookie, team)
+}
+
+async fn download_backup(app: &axum::Router, cookie: &str) -> Vec<u8> {
+    let (status, archive, _) =
+        call_raw(app, "GET", "/api/v1/admin/backup", Some(cookie), &[], None).await;
+    assert_eq!(status, StatusCode::OK);
+    archive
+}
+
+async fn create_ssh_credential(
+    app: &axum::Router,
+    cookie: &str,
+    team: &str,
+    name: &str,
+    password: &str,
+) -> String {
+    let (status, created, _) = call(
+        app,
+        "POST",
+        "/api/v1/credentials",
+        Some(cookie),
+        Some(team),
+        Some(json!({
+            "name": name,
+            "kind": "ssh",
+            "secret": {"username": "deploy", "password": password}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    created["id"].as_str().expect("id").to_string()
+}
+
+async fn credential_password_is_set(app: &axum::Router, cookie: &str, team: &str, id: &str) {
+    let (status, one, _) = call(
+        app,
+        "GET",
+        &format!("/api/v1/credentials/{id}"),
+        Some(cookie),
+        Some(team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{one}");
+    assert_eq!(one["set"], json!(["password"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_installs_the_key_from_the_backup() {
+    let source = TestApp::boot("backup-src-key", Options::default());
+    let (source_cookie, source_team) = admin_session(&source.app).await;
+    let source_id = create_ssh_credential(
+        &source.app,
+        &source_cookie,
+        &source_team,
+        "Quelle",
+        "source-pass",
+    )
+    .await;
+    let archive = download_backup(&source.app, &source_cookie).await;
+    let source_key = std::fs::read(source.dir.join("secret.key")).expect("source key");
+
+    let mut target = TestApp::boot("backup-dst-key", Options::default());
+    let (target_cookie, target_team) = admin_session(&target.app).await;
+    create_ssh_credential(
+        &target.app,
+        &target_cookie,
+        &target_team,
+        "Ziel",
+        "target-pass",
+    )
+    .await;
+    let (status, restored, _) = call_raw(
+        &target.app,
+        "POST",
+        "/api/v1/admin/backup",
+        Some(&target_cookie),
+        &[("x-restore-confirm", "ERSETZEN")],
+        Some(archive),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&restored)
+    );
+    assert_eq!(
+        std::fs::read(target.dir.join("secret.key")).expect("restored key"),
+        source_key
+    );
+    target.reboot();
+    let (cookie, team) = admin_session(&target.app).await;
+    credential_password_is_set(&target.app, &cookie, &team, &source_id).await;
+
+    let _ = std::fs::remove_dir_all(&source.dir);
+    let _ = std::fs::remove_dir_all(&target.dir);
+}
+
+#[cfg(feature = "test-helpers")]
+async fn failed_restore_keeps_the_previous_state(label: &str, inject: fn(&std::path::Path)) {
+    let source = TestApp::boot(&format!("{label}-src"), Options::default());
+    let (source_cookie, _) = admin_session(&source.app).await;
+    let archive = download_backup(&source.app, &source_cookie).await;
+
+    let target = TestApp::boot(&format!("{label}-dst"), Options::default());
+    let (cookie, team) = admin_session(&target.app).await;
+    let credential =
+        create_ssh_credential(&target.app, &cookie, &team, "Ziel", "target-pass").await;
+    let previous_key = std::fs::read(target.dir.join("secret.key")).expect("target key");
+    inject(&target.state.cfg.data_dir);
+
+    let (status, rejected, _) = call_raw(
+        &target.app,
+        "POST",
+        "/api/v1/admin/backup",
+        Some(&cookie),
+        &[("x-restore-confirm", "ERSETZEN")],
+        Some(archive),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        String::from_utf8_lossy(&rejected)
+    );
+    let rejected: serde_json::Value = serde_json::from_slice(&rejected).expect("error body");
+    assert_eq!(
+        rejected["error"],
+        "the_restore_failed_and_the_previous_state_is_in_place"
+    );
+    assert_eq!(
+        std::fs::read(target.dir.join("secret.key")).expect("kept key"),
+        previous_key
+    );
+    assert!(!target.dir.join("secret.key.next").exists());
+    credential_password_is_set(&target.app, &cookie, &team, &credential).await;
+
+    let _ = std::fs::remove_dir_all(&source.dir);
+    let _ = std::fs::remove_dir_all(&target.dir);
+}
+
+#[cfg(feature = "test-helpers")]
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_rolls_back_when_install_key_fails() {
+    failed_restore_keeps_the_previous_state(
+        "backup-install-fail",
+        koreograf::fail_next_restore_install_key,
+    )
+    .await;
+}
+
+#[cfg(feature = "test-helpers")]
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_rolls_back_when_replace_cipher_fails() {
+    failed_restore_keeps_the_previous_state(
+        "backup-cipher-fail",
+        koreograf::fail_next_restore_cipher_swap,
+    )
+    .await;
+}

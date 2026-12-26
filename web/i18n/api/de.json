@@ -303,6 +303,7 @@
   "the_proxy_exceptions_are_invalid": "Proxy-Ausnahmen sind ungültig.",
   "the_proxy_user_is_missing": "Proxy-Benutzer fehlt.",
   "the_registry_needs_a_host": "Registry braucht host.",
+  "the_restore_failed_and_the_previous_state_is_in_place": "Das Einspielen ist fehlgeschlagen. Die vorherige Datenbank und der vorherige Schlüssel sind wiederhergestellt.",
   "the_runner_mode_is_invalid": "Runner-Modus ist ungültig.",
   "the_same_edge_is_present_twice": "Dieselbe Kante ist doppelt vorhanden.",
   "the_saved_setting_cannot_be_read": "Gespeicherte Einstellung lässt sich nicht lesen.",
