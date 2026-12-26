@@ -156,6 +156,7 @@ pub(crate) trait Backend: Send + Sync {
     fn user_by_username(&self, username: &str) -> AppResult<Option<User>>;
     fn user_by_session(&self, token: &str) -> AppResult<Option<User>>;
     fn user_by_api_token(&self, token_hash: &str) -> AppResult<Option<User>>;
+    fn user_by_api_token_peek(&self, token_hash: &str) -> AppResult<Option<User>>;
     fn api_token_read_only(&self, token_hash: &str) -> AppResult<bool>;
     fn create_session(
         &self,
@@ -362,6 +363,7 @@ pub(crate) trait Backend: Send + Sync {
     fn hooks_using_template(&self, template_id: &str, team_id: &str) -> AppResult<Vec<String>>;
     fn hooks_using_workflow(&self, workflow_id: &str, team_id: &str) -> AppResult<Vec<String>>;
     fn list_credentials(&self, team_id: &str) -> AppResult<Vec<Credential>>;
+    fn list_credential_secrets(&self, team_id: &str) -> AppResult<Vec<Credential>>;
     fn credential(&self, id: &str) -> AppResult<Option<Credential>>;
     fn insert_credential(&self, item: &Credential) -> AppResult<()>;
     fn update_credential(&self, item: &Credential) -> AppResult<()>;
@@ -826,6 +828,18 @@ impl Backend for SqliteBackend {
             self.try_with_write(|conn| {
                 identity_store::touch_api_token(conn, &found.token_id, &now)
             })?;
+        }
+        Ok(Some(found.user))
+    }
+
+    fn user_by_api_token_peek(&self, token_hash: &str) -> AppResult<Option<User>> {
+        let Some(found) =
+            self.with_read(|conn| identity_store::api_token_lookup(conn, token_hash))?
+        else {
+            return Ok(None);
+        };
+        if db::has_expired(found.expires_at.as_deref()) {
+            return Err(ApiError::TokenExpired);
         }
         Ok(Some(found.user))
     }
@@ -1522,6 +1536,10 @@ impl Backend for SqliteBackend {
 
     fn list_credentials(&self, team_id: &str) -> AppResult<Vec<Credential>> {
         self.with_read(|conn| credentials::store::list_credentials(conn, team_id))
+    }
+
+    fn list_credential_secrets(&self, team_id: &str) -> AppResult<Vec<Credential>> {
+        self.with_read(|conn| credentials::store::list_credential_secrets(conn, team_id))
     }
 
     fn credential(&self, id: &str) -> AppResult<Option<Credential>> {
@@ -2609,6 +2627,26 @@ impl Backend for PostgresBackend {
                     .await
                     .map_err(ApiError::from)
             })?;
+        }
+        Ok(Some(identity_store::row_user(&row)?))
+    }
+
+    fn user_by_api_token_peek(&self, token_hash: &str) -> AppResult<Option<User>> {
+        let row = self.with_client(|client| async move {
+            client
+                .query_opt(
+                    &store::sql::postgres(identity_store::USER_BY_API_TOKEN),
+                    &[&token_hash],
+                )
+                .await
+                .map_err(ApiError::from)
+        })?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let expires_at: Option<String> = row.try_get(10)?;
+        if db::has_expired(expires_at.as_deref()) {
+            return Err(ApiError::TokenExpired);
         }
         Ok(Some(identity_store::row_user(&row)?))
     }
@@ -4110,6 +4148,20 @@ impl Backend for PostgresBackend {
         })
     }
 
+    fn list_credential_secrets(&self, team_id: &str) -> AppResult<Vec<Credential>> {
+        self.with_client(|client| async move {
+            let rows = client
+                .query(
+                    &store::sql::postgres(credentials::store::LIST_CREDENTIAL_SECRETS),
+                    &[&team_id],
+                )
+                .await?;
+            rows.iter()
+                .map(credentials::store::row_credential)
+                .collect()
+        })
+    }
+
     fn credential(&self, id: &str) -> AppResult<Option<Credential>> {
         self.with_client(|client| async move {
             let row = client
@@ -5516,6 +5568,7 @@ impl Backend for PostgresBackend {
                         &item.trigger,
                         &item.created_at,
                         &item.finished_at,
+                        &item.graph,
                     ],
                 )
                 .await?;
@@ -5564,12 +5617,20 @@ impl Backend for PostgresBackend {
         job_id: Option<&str>,
     ) -> AppResult<()> {
         self.with_client(|client| async move {
-            client
+            let changed = client
                 .execute(
                     &store::sql::postgres(workflows::store::SET_WORKFLOW_NODE),
                     &[&workflow_job_id, &node_id, &phase, &job_id],
                 )
                 .await?;
+            if changed == 0 {
+                client
+                    .execute(
+                        &store::sql::postgres(workflows::store::INSERT_WORKFLOW_NODE_STATE),
+                        &[&workflow_job_id, &node_id, &phase, &job_id],
+                    )
+                    .await?;
+            }
             Ok(())
         })
     }
@@ -6523,6 +6584,134 @@ mod migration_tests {
             .expect("table lookup")
             .and_then(|row| row.get(0));
         assert!(broken.is_none());
+
+        drop(client);
+        admin
+            .execute(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                 WHERE datname = $1 AND pid <> pg_backend_pid()",
+                &[&name],
+            )
+            .await
+            .expect("terminate connections");
+        admin
+            .batch_execute(&format!("DROP DATABASE \"{name}\""))
+            .await
+            .expect("drop database");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_workflow_run_graph_migration_copies_the_current_workflow_graph() {
+        let Ok(url) = std::env::var("KOREOGRAF_TEST_POSTGRES_URL") else {
+            eprintln!("skipping PostgreSQL test: KOREOGRAF_TEST_POSTGRES_URL is not set");
+            return;
+        };
+        if url.trim().is_empty() {
+            eprintln!("skipping PostgreSQL test: KOREOGRAF_TEST_POSTGRES_URL is empty");
+            return;
+        }
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let name = format!("koreograf_run_graph_{}_{nanos}", std::process::id());
+        let mut base = url::Url::parse(&url).expect("test postgres url");
+        let mut admin_url = base.clone();
+        admin_url.set_path("/postgres");
+        let (admin, admin_connection) =
+            tokio_postgres::connect(admin_url.as_str(), tokio_postgres::NoTls)
+                .await
+                .expect("postgres admin connection");
+        tokio::spawn(async move {
+            let _ = admin_connection.await;
+        });
+        admin
+            .batch_execute(&format!("CREATE DATABASE \"{name}\""))
+            .await
+            .expect("create database");
+        base.set_path(&format!("/{name}"));
+        let (client, connection) = tokio_postgres::connect(base.as_str(), tokio_postgres::NoTls)
+            .await
+            .expect("postgres connection");
+        tokio::spawn(async move {
+            let _ = connection.await;
+        });
+
+        client
+            .batch_execute(
+                "CREATE TABLE IF NOT EXISTS schema_meta (
+                   key TEXT PRIMARY KEY,
+                   value TEXT NOT NULL
+                 )",
+            )
+            .await
+            .expect("schema meta");
+        db::apply_postgres_migrations(&client, &db::POSTGRES_MIGRATIONS[..25], 0)
+            .await
+            .expect("schema 25");
+        client
+            .batch_execute(
+                "INSERT INTO teams (id, name, description, created_at)
+                 VALUES ('snap-team', 'Snap team', '', '2020-01-01T00:00:00Z');
+                 INSERT INTO workflows (
+                    id, team_id, name, description, graph, created_at, admin_saved, version,
+                    notify_recipients, notify_events
+                 ) VALUES (
+                    'snap-wf', 'snap-team', 'Snap', '',
+                    '{\"nodes\":[{\"id\":\"a\",\"template_id\":\"t\",\"name\":\"A\"}],\"edges\":[]}',
+                    '2020-01-01T00:00:00Z', 1, 1, '[]', 'failed'
+                 );
+                 INSERT INTO workflows (
+                    id, team_id, name, description, graph, created_at, admin_saved, version,
+                    notify_recipients, notify_events
+                 ) VALUES (
+                    'snap-empty', 'snap-team', 'Empty', '', '{}',
+                    '2020-01-01T00:00:00Z', 1, 1, '[]', 'failed'
+                 );
+                 INSERT INTO workflow_jobs (
+                    id, workflow_id, team_id, name, status, extra_vars, launched_by, trigger,
+                    created_at, finished_at
+                 ) VALUES
+                    ('snap-run', 'snap-wf', 'snap-team', 'Snap', 'successful', '{}', 'admin',
+                     'manual', '2020-01-01T00:00:00Z', '2020-01-01T00:01:00Z'),
+                    ('snap-empty-run', 'snap-empty', 'snap-team', 'Empty', 'successful', '{}',
+                     'admin', 'manual', '2020-01-01T00:00:00Z', '2020-01-01T00:01:00Z'),
+                    ('snap-orphan', NULL, 'snap-team', 'Orphan', 'failed', '{}', 'admin',
+                     'manual', '2020-01-01T00:00:00Z', '2020-01-01T00:01:00Z');",
+            )
+            .await
+            .expect("old rows");
+        db::apply_postgres_migrations(&client, db::POSTGRES_MIGRATIONS, 25)
+            .await
+            .expect("schema 26");
+        assert_eq!(postgres_version(&client).await, db::SCHEMA_VERSION);
+        let graph: String = client
+            .query_one("SELECT graph FROM workflow_jobs WHERE id = 'snap-run'", &[])
+            .await
+            .expect("snap-run")
+            .get(0);
+        assert_eq!(
+            graph,
+            "{\"nodes\":[{\"id\":\"a\",\"template_id\":\"t\",\"name\":\"A\"}],\"edges\":[]}"
+        );
+        let empty: String = client
+            .query_one(
+                "SELECT graph FROM workflow_jobs WHERE id = 'snap-empty-run'",
+                &[],
+            )
+            .await
+            .expect("snap-empty-run")
+            .get(0);
+        assert_eq!(empty, "{\"nodes\":[],\"edges\":[]}");
+        let orphan: String = client
+            .query_one(
+                "SELECT graph FROM workflow_jobs WHERE id = 'snap-orphan'",
+                &[],
+            )
+            .await
+            .expect("snap-orphan")
+            .get(0);
+        assert_eq!(orphan, "{}");
 
         drop(client);
         admin

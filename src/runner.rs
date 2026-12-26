@@ -1609,6 +1609,12 @@ async fn materialize_job_project(
         Some(project) if project.source_type == "git" => project_credential_secret(state, project)?,
         _ => None,
     };
+    let _checkout = match &project {
+        Some(project) if project.source_type == "git" => {
+            Some(state.lock_project_checkout(&project.id).await)
+        }
+        _ => None,
+    };
     if let Some(project) = &project {
         let source = materialize_project(
             project,
@@ -3186,6 +3192,8 @@ fn store_project_commit(state: &Shared, job_id: &str, commit: &str) {
     }
 }
 
+/// Updates or opens the project tree. For a git project the caller holds the
+/// per-project checkout lock until it has finished copying.
 pub async fn materialize_project(
     project: &Project,
     data_dir: &Path,

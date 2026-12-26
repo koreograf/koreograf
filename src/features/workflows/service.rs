@@ -4,8 +4,10 @@ use std::time::Duration;
 use serde_json::{Map, Value};
 
 use super::model::{Convergence, Graph, GraphEdge, NodeOverrides, NodePhase, Step, When};
-use crate::error::AppResult;
+use crate::error::{ApiError, AppResult};
 use crate::{db, Shared};
+
+const EMPTY_RUN_GRAPH: &str = r#"{"nodes":[],"edges":[]}"#;
 
 /// Writes node overrides onto a parameter snapshot from `capture_parameters`.
 pub fn apply_overrides(params: &mut Map<String, Value>, overrides: &NodeOverrides) {
@@ -224,6 +226,37 @@ pub fn settled(graph: &Graph, phase: &HashMap<String, NodePhase>) -> bool {
             .unwrap_or(NodePhase::Pending)
             .is_terminal()
     })
+}
+
+/// The column default and the migration value for a run whose workflow is gone.
+fn snapshot_missing(graph: &str) -> bool {
+    graph == "{}"
+}
+
+/// Graph stored with the run. A run from before the snapshot uses the current
+/// workflow graph when that workflow still exists, otherwise an empty graph.
+/// An empty stored graph is still a snapshot and is not replaced.
+pub(crate) fn graph_text_for_run(
+    backend: &dyn crate::backend::Backend,
+    run: &db::WorkflowJob,
+) -> AppResult<String> {
+    if !snapshot_missing(&run.graph) {
+        return Ok(run.graph.clone());
+    }
+    if let Some(workflow_id) = run.workflow_id.as_deref().filter(|id| !id.is_empty()) {
+        if let Some(item) = backend.workflow(workflow_id)? {
+            return Ok(item.graph);
+        }
+    }
+    Ok(EMPTY_RUN_GRAPH.into())
+}
+
+pub(crate) fn parse_run_graph(
+    backend: &dyn crate::backend::Backend,
+    run: &db::WorkflowJob,
+) -> AppResult<Graph> {
+    let text = graph_text_for_run(backend, run)?;
+    serde_json::from_str(&text).map_err(|_| ApiError::bad("the_workflow_graph_is_invalid"))
 }
 
 /// Runs and nodes per database batch. The lock is released between batches so

@@ -1083,6 +1083,7 @@ async fn relaunch_of_a_workflow_snapshot_needs_that_workflow_release() {
                 trigger: "manual".into(),
                 created_at: db::now(),
                 finished_at: Some(db::now()),
+                graph: "{}".into(),
             },
         )
         .expect("workflow job");
