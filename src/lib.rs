@@ -173,6 +173,13 @@ pub fn release_schedule_start_gate() {
     features::schedules::release_start_gate();
 }
 
+/// Makes the next claimed schedule fire fail before it starts.
+#[cfg(feature = "test-helpers")]
+#[doc(hidden)]
+pub fn arm_schedule_claim_fail() {
+    features::schedules::arm_claim_fail();
+}
+
 /// Writes `next_run_at` only when it still equals `expected_next_run_at`.
 #[cfg(feature = "test-helpers")]
 #[doc(hidden)]

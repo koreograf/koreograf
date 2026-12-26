@@ -82,8 +82,24 @@ pub(crate) const CLEAR_MISSED: &str = "UPDATE schedules SET missed_at = NULL, up
 pub(crate) const RESTORE_MISSED: &str = "UPDATE schedules SET missed_at = ?3, updated_at = ?4
      WHERE id = ?1 AND team_id = ?2 AND missed_at IS NULL";
 
+pub(crate) const CLAIM_SCHEDULE: &str = "UPDATE schedules SET fire_claim = ?2, updated_at = ?3
+     WHERE id = ?1 AND next_run_at = ?2 AND enabled = 1 AND fire_claim IS NULL";
+
+pub(crate) const RELEASE_SCHEDULE_CLAIM: &str =
+    "UPDATE schedules SET fire_claim = NULL, updated_at = ?3
+     WHERE id = ?1 AND fire_claim = ?2";
+
+pub(crate) const CLEAR_SCHEDULE_CLAIMS: &str =
+    "UPDATE schedules SET fire_claim = NULL WHERE fire_claim IS NOT NULL";
+
+pub(crate) const FINISH_SCHEDULE_CLAIM: &str =
+    "UPDATE schedules SET next_run_at = ?2, occurrence_count = ?3, updated_at = ?4,
+            fire_claim = NULL
+     WHERE id = ?1 AND next_run_at = ?5 AND fire_claim = ?5";
+
 pub(crate) const ADVANCE_SCHEDULE: &str =
-    "UPDATE schedules SET next_run_at = ?2, occurrence_count = ?3, updated_at = ?4
+    "UPDATE schedules SET next_run_at = ?2, occurrence_count = ?3, updated_at = ?4,
+            fire_claim = NULL
      WHERE id = ?1 AND next_run_at = ?5 AND enabled = 1";
 
 pub(crate) const NOTE_MISS: &str =
@@ -251,6 +267,52 @@ pub(crate) fn set_schedule_enabled(
         return Err(ApiError::NotFound);
     }
     Ok(())
+}
+
+pub(crate) fn claim_schedule(
+    c: &Connection,
+    id: &str,
+    expected_next_run_at: &str,
+) -> AppResult<bool> {
+    let changed = c.execute(CLAIM_SCHEDULE, params![id, expected_next_run_at, db::now()])?;
+    Ok(changed == 1)
+}
+
+pub(crate) fn release_schedule_claim(
+    c: &Connection,
+    id: &str,
+    expected_next_run_at: &str,
+) -> AppResult<()> {
+    c.execute(
+        RELEASE_SCHEDULE_CLAIM,
+        params![id, expected_next_run_at, db::now()],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn clear_schedule_claims(c: &Connection) -> AppResult<()> {
+    c.execute(CLEAR_SCHEDULE_CLAIMS, [])?;
+    Ok(())
+}
+
+pub(crate) fn finish_schedule_claim(
+    c: &Connection,
+    id: &str,
+    expected_next_run_at: &str,
+    next_run_at: Option<&str>,
+    occurrence_count: i64,
+) -> AppResult<bool> {
+    let changed = c.execute(
+        FINISH_SCHEDULE_CLAIM,
+        params![
+            id,
+            next_run_at,
+            occurrence_count,
+            db::now(),
+            expected_next_run_at
+        ],
+    )?;
+    Ok(changed == 1)
 }
 
 pub(crate) fn advance_schedule(

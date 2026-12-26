@@ -612,6 +612,9 @@ pub(crate) async fn spawn(state: Shared) {
     };
     tokio::spawn(async move {
         let _lease = lease;
+        if let Err(err) = state.store().clear_schedule_claims() {
+            tracing::error!(error = %err, "schedule claim reset");
+        }
         if let Err(err) = pass(&state, true).await {
             tracing::error!(error = %err, "schedule startup");
         }
@@ -716,6 +719,35 @@ fn try_advance(state: &Shared, item: &Schedule, next: Option<&str>, count: i64) 
     db.advance_schedule(&item.id, expected, next, count)
 }
 
+fn try_claim(state: &Shared, item: &Schedule) -> AppResult<bool> {
+    let Some(expected) = item.next_run_at.as_deref() else {
+        return Ok(false);
+    };
+    let db = state.store();
+    db.claim_schedule(&item.id, expected)
+}
+
+fn try_finish_claim(
+    state: &Shared,
+    item: &Schedule,
+    next: Option<&str>,
+    count: i64,
+) -> AppResult<bool> {
+    let Some(expected) = item.next_run_at.as_deref() else {
+        return Ok(false);
+    };
+    let db = state.store();
+    db.finish_schedule_claim(&item.id, expected, next, count)
+}
+
+fn release_claim(state: &Shared, item: &Schedule) -> AppResult<()> {
+    let Some(expected) = item.next_run_at.as_deref() else {
+        return Ok(());
+    };
+    let db = state.store();
+    db.release_schedule_claim(&item.id, expected)
+}
+
 async fn fire(
     state: &Shared,
     item: &Schedule,
@@ -732,13 +764,41 @@ async fn fire(
     }
     let item = fresh;
     hold_before_start().await;
-    if !try_advance(state, &item, next, count)? {
+    if !try_claim(state, &item)? {
         return Ok(());
     }
-    let actor = launch_actor(&item);
-    let allowed = {
-        let db = state.store();
-        actor_may_launch(db, &item.team_id, actor)?
+    if let Err(err) = fail_after_claim() {
+        release_claim(state, &item)?;
+        return Err(err);
+    }
+    if !still_claimed_due(state, &item, now)? {
+        release_claim(state, &item)?;
+        return Ok(());
+    }
+    finish_claim(state, &item, next, count, at)
+}
+
+fn still_claimed_due(state: &Shared, item: &Schedule, now: Timestamp) -> AppResult<bool> {
+    let Some(fresh) = current_due(state, &item.id, now)? else {
+        return Ok(false);
+    };
+    Ok(fresh.next_run_at == item.next_run_at)
+}
+
+fn finish_claim(
+    state: &Shared,
+    item: &Schedule,
+    next: Option<&str>,
+    count: i64,
+    at: Timestamp,
+) -> AppResult<()> {
+    let actor = launch_actor(item);
+    let allowed = match launch_allowed(state, item, actor) {
+        Ok(value) => value,
+        Err(err) => {
+            release_claim(state, item)?;
+            return Err(err);
+        }
     };
     if !allowed {
         tracing::warn!(
@@ -748,7 +808,7 @@ async fn fire(
         );
     }
     let started = if allowed {
-        start(state, &item, actor)
+        start(state, item, actor)
     } else {
         Err(ApiError::bad("schedule_needs_a_new_owner"))
     };
@@ -757,8 +817,27 @@ async fn fire(
             tracing::warn!(schedule = %item.id, error = %err, "schedule did not start");
         }
     }
+    if !try_finish_claim(state, item, next, count)? {
+        release_claim(state, item)?;
+        return Ok(());
+    }
+    note_claim_result(state, item, at, allowed, started.is_err())
+}
+
+fn launch_allowed(state: &Shared, item: &Schedule, actor: &str) -> AppResult<bool> {
     let db = state.store();
-    if started.is_err() {
+    actor_may_launch(db, &item.team_id, actor)
+}
+
+fn note_claim_result(
+    state: &Shared,
+    item: &Schedule,
+    at: Timestamp,
+    allowed: bool,
+    missed: bool,
+) -> AppResult<()> {
+    let db = state.store();
+    if missed {
         db.note_miss(&item.id, Some(&format_utc(at)))?;
     }
     let block = if allowed {
@@ -780,6 +859,14 @@ async fn hold_after_due_load() {
 async fn hold_before_start() {
     #[cfg(any(test, feature = "test-helpers"))]
     hold_gate::before_start().hold_if_armed().await;
+}
+
+fn fail_after_claim() -> AppResult<()> {
+    #[cfg(any(test, feature = "test-helpers"))]
+    if claim_fail::take() {
+        return Err(ApiError::bad("schedule_has_no_occurrence"));
+    }
+    Ok(())
 }
 
 #[cfg(any(test, feature = "test-helpers"))]
@@ -869,6 +956,26 @@ pub(crate) async fn wait_start_gate() {
 #[cfg(any(test, feature = "test-helpers"))]
 pub(crate) fn release_start_gate() {
     hold_gate::before_start().release();
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+mod claim_fail {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static ARMED: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn arm() {
+        ARMED.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn take() -> bool {
+        ARMED.swap(false, Ordering::SeqCst)
+    }
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) fn arm_claim_fail() {
+    claim_fail::arm();
 }
 
 fn actor_may_launch(

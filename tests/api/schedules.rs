@@ -1005,6 +1005,50 @@ async fn a_pause_after_the_re_read_does_not_start_the_schedule() {
 
 #[cfg(feature = "test-helpers")]
 #[tokio::test(flavor = "multi_thread")]
+async fn a_failed_step_after_the_claim_leaves_the_occurrence_due() {
+    let _guard = due_gate_lock().lock().await;
+    let harness = TestApp::boot("schedule-claim-fail", Options::default());
+    let (cookie, team) = login_admin(&harness.app).await;
+    let template_id = shell_template(&harness.app, &cookie, &team, "Claim fail").await;
+    let (_, due_at) =
+        due_once_schedule(&harness, &cookie, &team, &template_id, "Claim window").await;
+
+    koreograf::arm_schedule_claim_fail();
+    koreograf::run_schedule_pass(&harness.state)
+        .await
+        .expect("schedule pass");
+
+    let (status, jobs, _) = call(
+        &harness.app,
+        "GET",
+        "/api/jobs",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{jobs}");
+    assert!(
+        scheduled_jobs(&jobs, &template_id).is_empty(),
+        "a failed step after the claim started a run: {jobs}"
+    );
+    let (status, listed, _) = call(
+        &harness.app,
+        "GET",
+        &format!("/api/templates/{template_id}/schedules"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed[0]["enabled"], true);
+    assert_eq!(listed[0]["next_run_at"], due_at);
+    assert!(listed[0]["missed_at"].is_null());
+}
+
+#[cfg(feature = "test-helpers")]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_edit_after_the_due_load_keeps_the_new_next_run() {
     let _guard = due_gate_lock().lock().await;
     let harness = TestApp::boot("schedule-stale-edit", Options::default());

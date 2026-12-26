@@ -532,6 +532,16 @@ pub(crate) trait Backend: Send + Sync {
     fn claim_missed(&self, id: &str, team_id: &str) -> AppResult<Option<String>>;
     fn restore_missed(&self, id: &str, team_id: &str, missed_at: &str) -> AppResult<()>;
     fn due_schedules(&self, now: &str) -> AppResult<Vec<Schedule>>;
+    fn claim_schedule(&self, id: &str, expected_next_run_at: &str) -> AppResult<bool>;
+    fn release_schedule_claim(&self, id: &str, expected_next_run_at: &str) -> AppResult<()>;
+    fn clear_schedule_claims(&self) -> AppResult<()>;
+    fn finish_schedule_claim(
+        &self,
+        id: &str,
+        expected_next_run_at: &str,
+        next_run_at: Option<&str>,
+        occurrence_count: i64,
+    ) -> AppResult<bool>;
     fn advance_schedule(
         &self,
         id: &str,
@@ -2141,6 +2151,46 @@ impl Backend for SqliteBackend {
 
     fn due_schedules(&self, now: &str) -> AppResult<Vec<Schedule>> {
         self.with_read(|conn| schedules::store::due_schedules(conn, now))
+    }
+
+    fn claim_schedule(&self, id: &str, expected_next_run_at: &str) -> AppResult<bool> {
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            schedules::store::claim_schedule(&conn, id, expected_next_run_at)
+        })
+    }
+
+    fn release_schedule_claim(&self, id: &str, expected_next_run_at: &str) -> AppResult<()> {
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            schedules::store::release_schedule_claim(&conn, id, expected_next_run_at)
+        })
+    }
+
+    fn clear_schedule_claims(&self) -> AppResult<()> {
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            schedules::store::clear_schedule_claims(&conn)
+        })
+    }
+
+    fn finish_schedule_claim(
+        &self,
+        id: &str,
+        expected_next_run_at: &str,
+        next_run_at: Option<&str>,
+        occurrence_count: i64,
+    ) -> AppResult<bool> {
+        blocking(|| {
+            let conn = lock(&self.conn)?;
+            schedules::store::finish_schedule_claim(
+                &conn,
+                id,
+                expected_next_run_at,
+                next_run_at,
+                occurrence_count,
+            )
+        })
     }
 
     fn advance_schedule(
@@ -6095,6 +6145,66 @@ impl Backend for PostgresBackend {
                 )
                 .await?;
             rows.iter().map(schedules::store::row_schedule).collect()
+        })
+    }
+
+    fn claim_schedule(&self, id: &str, expected_next_run_at: &str) -> AppResult<bool> {
+        self.with_client(|client| async move {
+            let changed = client
+                .execute(
+                    &store::sql::postgres(schedules::store::CLAIM_SCHEDULE),
+                    &[&id, &expected_next_run_at, &db::now()],
+                )
+                .await?;
+            Ok(changed == 1)
+        })
+    }
+
+    fn release_schedule_claim(&self, id: &str, expected_next_run_at: &str) -> AppResult<()> {
+        self.with_client(|client| async move {
+            client
+                .execute(
+                    &store::sql::postgres(schedules::store::RELEASE_SCHEDULE_CLAIM),
+                    &[&id, &expected_next_run_at, &db::now()],
+                )
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn clear_schedule_claims(&self) -> AppResult<()> {
+        self.with_client(|client| async move {
+            client
+                .execute(
+                    &store::sql::postgres(schedules::store::CLEAR_SCHEDULE_CLAIMS),
+                    &[],
+                )
+                .await?;
+            Ok(())
+        })
+    }
+
+    fn finish_schedule_claim(
+        &self,
+        id: &str,
+        expected_next_run_at: &str,
+        next_run_at: Option<&str>,
+        occurrence_count: i64,
+    ) -> AppResult<bool> {
+        self.with_client(|client| async move {
+            let changed = client
+                .execute(
+                    &store::sql::postgres(schedules::store::FINISH_SCHEDULE_CLAIM),
+                    &[
+                        &id,
+                        &next_run_at,
+                        &(occurrence_count as i32),
+                        &db::now(),
+                        &expected_next_run_at,
+                    ],
+                )
+                .await?;
+            Ok(changed == 1)
         })
     }
 

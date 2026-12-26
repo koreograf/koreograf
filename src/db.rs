@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::error::{ApiError, AppResult};
 
-pub(crate) const SCHEMA_VERSION: u32 = 26;
+pub(crate) const SCHEMA_VERSION: u32 = 27;
 const BASELINE_VERSION: u32 = 1;
 
 /// Stored timestamps keep the UTC RFC 3339 shape with second precision.
@@ -184,6 +184,11 @@ pub(crate) const SQLITE_MIGRATIONS: &[Migration] = &[
         name: "0026_workflow_run_graph",
         sql: include_str!("../migrations/sqlite/0026_workflow_run_graph.sql"),
     },
+    Migration {
+        version: 27,
+        name: "0027_schedule_fire_claim",
+        sql: include_str!("../migrations/sqlite/0027_schedule_fire_claim.sql"),
+    },
 ];
 
 pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -316,6 +321,11 @@ pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 26,
         name: "0026_workflow_run_graph",
         sql: include_str!("../migrations/postgres/0026_workflow_run_graph.sql"),
+    },
+    Migration {
+        version: 27,
+        name: "0027_schedule_fire_claim",
+        sql: include_str!("../migrations/postgres/0027_schedule_fire_claim.sql"),
     },
 ];
 
@@ -1556,6 +1566,8 @@ mod tests {
             .unwrap();
         conn.execute("ALTER TABLE workflow_jobs DROP COLUMN graph", [])
             .unwrap();
+        conn.execute("ALTER TABLE schedules DROP COLUMN fire_claim", [])
+            .unwrap();
         conn.pragma_update(None, "user_version", 11).unwrap();
         conn.execute("PRAGMA foreign_keys = OFF", []).unwrap();
         conn.execute(
@@ -1596,6 +1608,8 @@ mod tests {
         conn.execute("ALTER TABLE sessions DROP COLUMN source", [])
             .unwrap();
         conn.execute("ALTER TABLE workflow_jobs DROP COLUMN graph", [])
+            .unwrap();
+        conn.execute("ALTER TABLE schedules DROP COLUMN fire_claim", [])
             .unwrap();
         conn.execute_batch(
             "DROP INDEX IF EXISTS idx_template_groups_team_position;
