@@ -17,14 +17,24 @@ use crate::Shared;
 
 use super::model::{Dispatch, LaunchOverrides, LaunchRequest, RelaunchOverrides};
 
-pub fn launch(state: &Shared, req: LaunchRequest) -> AppResult<String> {
+fn refuse_maintenance(state: &Shared) -> AppResult<()> {
     if state.in_maintenance() {
         return Err(ApiError::bad("maintenance_mode_is_active"));
     }
-    let cache_guard = state
+    Ok(())
+}
+
+fn lock_starts(state: &Shared) -> AppResult<std::sync::MutexGuard<'_, ()>> {
+    state
         .cache
         .lock()
-        .map_err(|_| ApiError::Internal("cache lock is damaged".into()))?;
+        .map_err(|_| ApiError::Internal("cache lock is damaged".into()))
+}
+
+pub fn launch(state: &Shared, req: LaunchRequest) -> AppResult<String> {
+    refuse_maintenance(state)?;
+    let cache_guard = lock_starts(state)?;
+    refuse_maintenance(state)?;
     let settings = crate::features::operations::load(state)?;
     let id = Uuid::new_v4().to_string();
     let team_id = {
@@ -213,6 +223,7 @@ async fn run_queued(
     if admitted.await.is_err() {
         return;
     }
+    wait_while_maintenance(&state).await;
     // Releases the place even when the runner task panics.
     let _place = Place {
         state: state.clone(),
@@ -228,6 +239,12 @@ async fn run_queued(
         runner::execute(state.clone(), job_id).await;
     } else {
         runner::forget_queued(&state, &job_id);
+    }
+}
+
+async fn wait_while_maintenance(state: &Shared) {
+    while state.in_maintenance() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -1463,6 +1480,9 @@ pub fn launch_workflow(
     launched_by: &str,
     trigger: &str,
 ) -> AppResult<String> {
+    refuse_maintenance(state)?;
+    let cache_guard = lock_starts(state)?;
+    refuse_maintenance(state)?;
     let id = Uuid::new_v4().to_string();
     let launch = WorkflowLaunch {
         id: &id,
@@ -1476,6 +1496,7 @@ pub fn launch_workflow(
         let db = state.store();
         insert_workflow_run(state, db, &launch)?;
     }
+    drop(cache_guard);
     let shared = state.clone();
     let run_id = id.clone();
     tokio::spawn(async move {
@@ -1914,6 +1935,7 @@ pub fn accept_hook(
     payload: &Value,
     actor: Option<&str>,
 ) -> AppResult<Dispatch> {
+    refuse_maintenance(state)?;
     let events = hooks::parse_webhook(payload);
     let matched: Vec<&AlertEvent> = events
         .iter()
@@ -2138,6 +2160,36 @@ fn accepted_dispatch(
         job_id,
         workflow_job_id,
     })
+}
+
+#[cfg(feature = "test-helpers")]
+pub(crate) fn queue_pending_job_for_test(state: &Shared, team_id: &str) -> AppResult<String> {
+    let id = Uuid::new_v4().to_string();
+    let job = Job {
+        id: id.clone(),
+        team_id: team_id.to_string(),
+        template_id: None,
+        workflow_job_id: None,
+        workflow_node_id: None,
+        name: "queued".into(),
+        tool: "shell".into(),
+        status: "pending".into(),
+        extra_vars: "{}".into(),
+        launched_by: "admin".into(),
+        trigger: "manual".into(),
+        started_at: None,
+        finished_at: None,
+        created_at: db::now(),
+        parameters: "{}".into(),
+        failed_hosts: "[]".into(),
+    };
+    state.store().insert_job(&job)?;
+    let admitted = state.job_queue.enqueue(&id, team_id);
+    let shared = state.clone();
+    let job_id = id.clone();
+    let team = team_id.to_string();
+    tokio::spawn(run_queued(shared, job_id, team, admitted));
+    Ok(id)
 }
 
 fn truncate(value: &str, max: usize) -> String {

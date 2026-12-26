@@ -14,7 +14,7 @@ pub(crate) use service::{
 };
 
 #[cfg(feature = "test-helpers")]
-pub(crate) use service::settle;
+pub(crate) use service::{queue_pending_job_for_test, settle};
 
 #[cfg(test)]
 #[path = "prop.rs"]
