@@ -362,6 +362,7 @@ pub(crate) trait Backend: Send + Sync {
     fn hooks_using_template(&self, template_id: &str, team_id: &str) -> AppResult<Vec<String>>;
     fn hooks_using_workflow(&self, workflow_id: &str, team_id: &str) -> AppResult<Vec<String>>;
     fn list_credentials(&self, team_id: &str) -> AppResult<Vec<Credential>>;
+    fn list_credential_secrets(&self, team_id: &str) -> AppResult<Vec<Credential>>;
     fn credential(&self, id: &str) -> AppResult<Option<Credential>>;
     fn insert_credential(&self, item: &Credential) -> AppResult<()>;
     fn update_credential(&self, item: &Credential) -> AppResult<()>;
@@ -1522,6 +1523,10 @@ impl Backend for SqliteBackend {
 
     fn list_credentials(&self, team_id: &str) -> AppResult<Vec<Credential>> {
         self.with_read(|conn| credentials::store::list_credentials(conn, team_id))
+    }
+
+    fn list_credential_secrets(&self, team_id: &str) -> AppResult<Vec<Credential>> {
+        self.with_read(|conn| credentials::store::list_credential_secrets(conn, team_id))
     }
 
     fn credential(&self, id: &str) -> AppResult<Option<Credential>> {
@@ -4101,6 +4106,20 @@ impl Backend for PostgresBackend {
             let rows = client
                 .query(
                     &store::sql::postgres(credentials::store::LIST_CREDENTIALS),
+                    &[&team_id],
+                )
+                .await?;
+            rows.iter()
+                .map(credentials::store::row_credential)
+                .collect()
+        })
+    }
+
+    fn list_credential_secrets(&self, team_id: &str) -> AppResult<Vec<Credential>> {
+        self.with_client(|client| async move {
+            let rows = client
+                .query(
+                    &store::sql::postgres(credentials::store::LIST_CREDENTIAL_SECRETS),
                     &[&team_id],
                 )
                 .await?;

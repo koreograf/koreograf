@@ -1123,7 +1123,7 @@ pub(super) fn collect_secrets(
         secrets.add(&effective.llm_api_key);
     }
     for (team, _) in teams {
-        let Ok(credentials) = state.store().list_credentials(&team.id) else {
+        let Ok(credentials) = state.store().list_credential_secrets(&team.id) else {
             continue;
         };
         for item in credentials {

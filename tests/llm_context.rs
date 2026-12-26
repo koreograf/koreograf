@@ -301,6 +301,106 @@ async fn a_context_from_another_team_answers_404() {
     }
 }
 
+const VAULT_SECRET: &str = "orchidplainvalue91";
+
+async fn insert_job_with_output(app: &TestApp, id: &str, team: &str, line: &str) {
+    app.execute_sql(&format!(
+        "INSERT INTO jobs (
+            id, team_id, template_id, workflow_job_id, workflow_node_id, name, tool, status,
+            extra_vars, launched_by, trigger, started_at, finished_at, created_at,
+            parameters, failed_hosts
+         ) VALUES (
+            '{id}', '{team}', NULL, NULL, NULL, 'Vault job', 'ansible', 'failed',
+            '{{}}', 'admin', 'manual', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z',
+            '2026-01-01T00:00:00Z', '{{}}', '[]'
+         );
+         INSERT INTO job_events (job_id, ts, stream, line)
+         VALUES ('{id}', '2026-01-01T00:00:01Z', 'stdout', '{line}');"
+    ))
+    .await;
+}
+
+async fn stored_credential_secret_is_redacted(app: &TestApp) {
+    let admin = app.login("admin", common::ADMIN_PASSWORD).await;
+    let team = team(app, &admin).await;
+    let (status, created) = app
+        .call(
+            "POST",
+            "/api/credentials",
+            Some(&admin),
+            Some(&team),
+            Some(json!({
+                "name": "Plain vault",
+                "kind": "vault",
+                "secret": {"password": VAULT_SECRET}
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert!(
+        !created.to_string().contains(VAULT_SECRET),
+        "create echoed the secret: {created}"
+    );
+
+    let (status, listed) = app
+        .call("GET", "/api/credentials", Some(&admin), Some(&team), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let listed_text = listed.to_string();
+    assert!(
+        !listed_text.contains(VAULT_SECRET),
+        "list echoed the secret: {listed_text}"
+    );
+    assert!(
+        !listed_text.contains("secret_blob"),
+        "list returned secret_blob: {listed_text}"
+    );
+
+    insert_job_with_output(
+        app,
+        "vault-secret-job",
+        &team,
+        &format!("the play printed {VAULT_SECRET}"),
+    )
+    .await;
+
+    let (endpoint, server) = stub().await;
+    save_assistant(app, &admin, &endpoint).await;
+    let (status, body) = app
+        .call(
+            "POST",
+            "/api/assistant/chat",
+            Some(&admin),
+            Some(&team),
+            Some(json!({
+                "message": "Explain this job output.",
+                "context": {"type": "job", "id": "vault-secret-job"}
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let wire = server.await.unwrap();
+    let prompt = system_prompt(&wire);
+    assert!(
+        !prompt.contains(VAULT_SECRET),
+        "the stored credential secret reached the model: {prompt}"
+    );
+    assert!(
+        prompt.contains("[redacted]"),
+        "the stored credential secret was not redacted: {prompt}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stored_credential_secrets_are_redacted_in_assistant_requests() {
+    let app = TestApp::boot("llm-cred-secret", Options::default());
+    stored_credential_secret_is_redacted(&app).await;
+    drop(app);
+    if let Some(app) = TestApp::boot_postgres("llm-cred-secret-pg", Options::default()).await {
+        stored_credential_secret_is_redacted(&app).await;
+    }
+}
+
 #[tokio::test]
 async fn copied_page_text_is_not_accepted_as_context() {
     let app = TestApp::boot("llm-context-copied", Options::default());
