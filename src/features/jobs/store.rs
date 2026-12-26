@@ -49,6 +49,12 @@ pub(crate) const RESTARTED_BEFORE_FINISH: &str = "The server restarted before th
 pub(crate) const INTERRUPTED_JOBS: &str =
     "SELECT id FROM jobs WHERE status IN ('pending', 'running') ORDER BY id";
 
+/// Open jobs that belong to one workflow run. `drive` uses this after the run
+/// row is gone, because `workflow_nodes` is deleted with the run.
+pub(crate) const OPEN_JOBS_FOR_WORKFLOW_RUN: &str = "SELECT id FROM jobs
+     WHERE workflow_job_id = ?1 AND status IN ('pending', 'running')
+     ORDER BY id";
+
 pub(crate) const RECONCILE_JOB: &str = "UPDATE jobs SET status = 'failed', finished_at = ?2
      WHERE id = ?1 AND status IN ('pending', 'running')";
 
@@ -679,6 +685,15 @@ pub(crate) fn insert_job(c: &Connection, job: &Job) -> AppResult<()> {
 
 pub(crate) fn job(c: &Connection, id: &str) -> AppResult<Option<Job>> {
     sql::sqlite_opt(c, &job_by_id_sql(), [id], sqlite_row_job)
+}
+
+pub(crate) fn open_jobs_for_workflow_run(
+    c: &Connection,
+    workflow_job_id: &str,
+) -> AppResult<Vec<String>> {
+    sql::sqlite_all(c, OPEN_JOBS_FOR_WORKFLOW_RUN, [workflow_job_id], |row| {
+        SqlRow::get(row, 0)
+    })
 }
 
 pub(crate) fn list_jobs(

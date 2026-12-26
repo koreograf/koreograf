@@ -30,6 +30,11 @@ pub(crate) const DELETE_WORKFLOW_NODES_FOR_WORKFLOW: &str = "DELETE FROM workflo
 pub(crate) const DELETE_WORKFLOW_JOBS_FOR_WORKFLOW: &str =
     "DELETE FROM workflow_jobs WHERE workflow_id = ?1";
 
+pub(crate) const ACTIVE_WORKFLOW_RUNS: &str = "SELECT id FROM workflow_jobs
+     WHERE workflow_id = ?1 AND team_id = ?2
+       AND status IN ('pending', 'running')
+     ORDER BY id";
+
 /// Finished runs past the retention cutoff. A run without `finished_at` and a
 /// pending or running run never match.
 pub(crate) const FINISHED_WORKFLOW_RUNS_BEFORE: &str = "SELECT id FROM workflow_jobs
@@ -306,6 +311,19 @@ pub(crate) fn list_workflow_jobs(
         &list_workflow_jobs_sql(),
         params![team_id, workflow_id, limit.clamp(1, 1000)],
         sqlite_row_workflow_job,
+    )
+}
+
+pub(crate) fn active_workflow_runs(
+    c: &Connection,
+    workflow_id: &str,
+    team_id: &str,
+) -> AppResult<Vec<String>> {
+    sql::sqlite_all(
+        c,
+        ACTIVE_WORKFLOW_RUNS,
+        params![workflow_id, team_id],
+        |row| SqlRow::get(row, 0),
     )
 }
 

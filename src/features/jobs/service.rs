@@ -1455,6 +1455,19 @@ pub fn cancel_workflow(state: &Shared, run_id: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// Cancels every pending or running run of `workflow_id` and stops their node
+/// jobs. The delete route calls this before it removes the workflow rows.
+pub fn cancel_runs_of_workflow(state: &Shared, workflow_id: &str, team_id: &str) -> AppResult<()> {
+    let ids = state.store().active_workflow_runs(workflow_id, team_id)?;
+    for id in ids {
+        match cancel_workflow(state, &id) {
+            Ok(()) | Err(ApiError::NotFound) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
 pub fn launch_workflow(
     state: &Shared,
     team_id: &str,
@@ -1601,6 +1614,7 @@ async fn drive(state: Shared, wf_job_id: String) -> AppResult<()> {
     let mut idle = 0u64;
     loop {
         let Some(run) = state.store().workflow_job(&wf_job_id)? else {
+            stop_waiting(&state, &wf_job_id, None)?;
             return Ok(());
         };
         if workflow_finished(&run.status) {
@@ -1674,14 +1688,28 @@ fn stop_waiting(state: &Shared, wf_job_id: &str, reason: Option<&str>) -> AppRes
             continue;
         }
         if let Some(job_id) = row.job_id.as_deref() {
-            if let Some(reason) = reason {
-                db.insert_event(job_id, "system", reason)?;
-            }
-            cancel(state, job_id)?;
+            cancel_open_job(state, db, job_id, reason)?;
         }
         db.set_workflow_node(wf_job_id, &row.node_id, NodePhase::Failed.as_db(), None)?;
     }
+    // The run and its node rows may already be gone. The jobs table still
+    // names the run, so a missing run can still stop a live process.
+    for job_id in db.open_jobs_for_workflow_run(wf_job_id)? {
+        cancel_open_job(state, db, &job_id, reason)?;
+    }
     Ok(())
+}
+
+fn cancel_open_job(
+    state: &Shared,
+    db: &dyn crate::backend::Backend,
+    job_id: &str,
+    reason: Option<&str>,
+) -> AppResult<()> {
+    if let Some(reason) = reason {
+        db.insert_event(job_id, "system", reason)?;
+    }
+    cancel(state, job_id)
 }
 
 pub(crate) fn settle(state: &Shared, wf_job_id: &str, status: &str) -> AppResult<()> {

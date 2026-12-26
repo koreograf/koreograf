@@ -515,6 +515,63 @@ async fn shell_workflow(
     workflow["id"].as_str().unwrap().to_string()
 }
 
+async fn wait_for_running_node_job(
+    app: &axum::Router,
+    cookie: &str,
+    team: &str,
+    run_id: &str,
+) -> String {
+    for _ in 0..40 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (status, live, _) = call(
+            app,
+            "GET",
+            &format!("/api/workflow-jobs/{run_id}"),
+            Some(cookie),
+            Some(team),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{live}");
+        if live["nodes"][0]["phase"] == "running" {
+            if let Some(job_id) = live["nodes"][0]["job_id"].as_str() {
+                return job_id.to_string();
+            }
+        }
+    }
+    panic!("the workflow did not start its node job");
+}
+
+async fn wait_for_canceled_job(app: &axum::Router, cookie: &str, team: &str, job_id: &str) {
+    for _ in 0..40 {
+        let (status, child, _) = call(
+            app,
+            "GET",
+            &format!("/api/jobs/{job_id}"),
+            Some(cookie),
+            Some(team),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{child}");
+        if child["status"] == "canceled" {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("job {job_id} stayed open");
+}
+
+async fn open_jobs_for_run(harness: &TestApp, run_id: &str) -> i64 {
+    harness
+        .sql_i64(&format!(
+            "SELECT COUNT(*) FROM jobs
+             WHERE workflow_job_id = '{run_id}'
+               AND status IN ('pending', 'running')"
+        ))
+        .await
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_running_workflow_run_can_be_canceled() {
     let harness = TestApp::boot("workflow-cancel", Options::default());
@@ -1168,5 +1225,189 @@ async fn workflow_status_writes_skip_terminal_runs() {
     drop(harness);
     if let Some(harness) = TestApp::boot_postgres("wf-terminal-pg", Options::default()).await {
         assert_workflow_status_writes_skip_terminal_runs(&harness).await;
+    }
+}
+
+async fn assert_delete_cancels_a_running_node_job(harness: &TestApp) {
+    let app = harness.app.clone();
+    let (cookie, team) = harness.sign_in().await;
+    let workflow_id = shell_workflow(
+        &app,
+        &cookie,
+        &team,
+        "Workflow delete sleeper",
+        "sleep 30\n",
+    )
+    .await;
+
+    let (status, run, _) = call(
+        &app,
+        "POST",
+        &format!("/api/workflows/{workflow_id}/launch"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"extra_vars": {}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{run}");
+    let run_id = run["id"].as_str().unwrap().to_string();
+    let job_id = wait_for_running_node_job(&app, &cookie, &team, &run_id).await;
+
+    let (status, body, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/workflows/{workflow_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    wait_for_canceled_job(&app, &cookie, &team, &job_id).await;
+    assert_eq!(open_jobs_for_run(harness, &run_id).await, 0);
+
+    let (status, _) = {
+        let (status, body, _) = call(
+            &app,
+            "GET",
+            &format!("/api/workflows/{workflow_id}"),
+            Some(&cookie),
+            Some(&team),
+            None,
+        )
+        .await;
+        (status, body)
+    };
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_workflow_cancels_a_running_node_job() {
+    let harness = TestApp::boot("wf-delete-cancel", Options::default());
+    assert_delete_cancels_a_running_node_job(&harness).await;
+    drop(harness);
+    if let Some(harness) = TestApp::boot_postgres("wf-delete-cancel-pg", Options::default()).await {
+        assert_delete_cancels_a_running_node_job(&harness).await;
+    }
+}
+
+async fn assert_drive_cancels_when_the_run_is_gone(harness: &TestApp) {
+    let app = harness.app.clone();
+    let (cookie, team) = harness.sign_in().await;
+    let workflow_id =
+        shell_workflow(&app, &cookie, &team, "Workflow missing run", "sleep 30\n").await;
+
+    let (status, run, _) = call(
+        &app,
+        "POST",
+        &format!("/api/workflows/{workflow_id}/launch"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"extra_vars": {}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{run}");
+    let run_id = run["id"].as_str().unwrap().to_string();
+    let job_id = wait_for_running_node_job(&app, &cookie, &team, &run_id).await;
+
+    harness
+        .execute_sql(&format!(
+            "DELETE FROM workflow_nodes WHERE workflow_job_id = '{run_id}';
+             DELETE FROM workflow_jobs WHERE id = '{run_id}';"
+        ))
+        .await;
+
+    wait_for_canceled_job(&app, &cookie, &team, &job_id).await;
+    assert_eq!(open_jobs_for_run(harness, &run_id).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn drive_cancels_node_jobs_when_the_run_is_gone() {
+    let harness = TestApp::boot("wf-missing-run", Options::default());
+    assert_drive_cancels_when_the_run_is_gone(&harness).await;
+    drop(harness);
+    if let Some(harness) = TestApp::boot_postgres("wf-missing-run-pg", Options::default()).await {
+        assert_drive_cancels_when_the_run_is_gone(&harness).await;
+    }
+}
+
+async fn assert_hook_still_blocks_workflow_delete(harness: &TestApp) {
+    let app = harness.app.clone();
+    let (cookie, team) = harness.sign_in().await;
+    let workflow_id =
+        shell_workflow(&app, &cookie, &team, "Workflow hook sleeper", "sleep 30\n").await;
+
+    let (status, run, _) = call(
+        &app,
+        "POST",
+        &format!("/api/workflows/{workflow_id}/launch"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"extra_vars": {}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{run}");
+    let run_id = run["id"].as_str().unwrap().to_string();
+    let job_id = wait_for_running_node_job(&app, &cookie, &team, &run_id).await;
+
+    let (status, hook, _) = call(
+        &app,
+        "POST",
+        "/api/hooks",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Keeps workflow",
+            "match_alertname": "DiskSpaceLow",
+            "workflow_id": workflow_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{hook}");
+
+    let (status, refused, _) = call(
+        &app,
+        "DELETE",
+        &format!("/api/workflows/{workflow_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "workflow_is_in_use");
+
+    let (status, child, _) = call(
+        &app,
+        "GET",
+        &format!("/api/jobs/{job_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{child}");
+    assert_eq!(child["status"], "running", "{child}");
+
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        &format!("/api/workflow-jobs/{run_id}/cancel"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_still_blocks_deleting_a_workflow_with_a_running_job() {
+    let harness = TestApp::boot("wf-delete-hook", Options::default());
+    assert_hook_still_blocks_workflow_delete(&harness).await;
+    drop(harness);
+    if let Some(harness) = TestApp::boot_postgres("wf-delete-hook-pg", Options::default()).await {
+        assert_hook_still_blocks_workflow_delete(&harness).await;
     }
 }
