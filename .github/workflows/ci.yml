@@ -606,7 +606,7 @@ jobs:
           }
           trap cleanup EXIT
           docker run --rm -v koreograf-upgrade:/var/lib/koreograf "debian:bookworm-slim@${digest}" \
-            sh -c 'printf secret > /var/lib/koreograf/secret.key && chmod 600 /var/lib/koreograf/secret.key && chown 0:0 /var/lib/koreograf /var/lib/koreograf/secret.key'
+            sh -c 'printf 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef > /var/lib/koreograf/secret.key && chmod 600 /var/lib/koreograf/secret.key && chown 0:0 /var/lib/koreograf /var/lib/koreograf/secret.key'
           docker run -d --name koreograf-upgrade --user 0 -v koreograf-upgrade:/var/lib/koreograf koreograf:ci
           ok=0
           for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
