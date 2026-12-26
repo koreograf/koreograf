@@ -731,6 +731,10 @@ async fn fire(
         return Ok(());
     }
     let item = fresh;
+    hold_before_start().await;
+    if !try_advance(state, &item, next, count)? {
+        return Ok(());
+    }
     let actor = launch_actor(&item);
     let allowed = {
         let db = state.store();
@@ -753,9 +757,6 @@ async fn fire(
             tracing::warn!(schedule = %item.id, error = %err, "schedule did not start");
         }
     }
-    if !try_advance(state, &item, next, count)? {
-        return Ok(());
-    }
     let db = state.store();
     if started.is_err() {
         db.note_miss(&item.id, Some(&format_utc(at)))?;
@@ -773,70 +774,101 @@ async fn fire(
 
 async fn hold_after_due_load() {
     #[cfg(any(test, feature = "test-helpers"))]
-    due_gate::hold_if_armed().await;
+    hold_gate::due().hold_if_armed().await;
+}
+
+async fn hold_before_start() {
+    #[cfg(any(test, feature = "test-helpers"))]
+    hold_gate::before_start().hold_if_armed().await;
 }
 
 #[cfg(any(test, feature = "test-helpers"))]
-mod due_gate {
+mod hold_gate {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::OnceLock;
 
     use tokio::sync::Notify;
 
-    struct Gate {
+    pub(super) struct Gate {
         armed: AtomicBool,
         loaded: Notify,
         resume: Notify,
     }
 
-    fn gate() -> &'static Gate {
+    impl Gate {
+        fn new() -> Self {
+            Self {
+                armed: AtomicBool::new(false),
+                loaded: Notify::new(),
+                resume: Notify::new(),
+            }
+        }
+
+        pub(super) fn arm(&self) {
+            self.armed.store(true, Ordering::SeqCst);
+        }
+
+        pub(super) async fn wait_loaded(&self) {
+            self.loaded.notified().await;
+        }
+
+        pub(super) fn release(&self) {
+            self.armed.store(false, Ordering::SeqCst);
+            self.resume.notify_waiters();
+        }
+
+        pub(super) async fn hold_if_armed(&self) {
+            if !self.armed.load(Ordering::SeqCst) {
+                return;
+            }
+            let resume = self.resume.notified();
+            if !self.armed.load(Ordering::SeqCst) {
+                return;
+            }
+            self.loaded.notify_one();
+            resume.await;
+        }
+    }
+
+    pub(super) fn due() -> &'static Gate {
         static GATE: OnceLock<Gate> = OnceLock::new();
-        GATE.get_or_init(|| Gate {
-            armed: AtomicBool::new(false),
-            loaded: Notify::new(),
-            resume: Notify::new(),
-        })
+        GATE.get_or_init(Gate::new)
     }
 
-    pub(super) fn arm() {
-        gate().armed.store(true, Ordering::SeqCst);
-    }
-
-    pub(super) async fn wait_loaded() {
-        gate().loaded.notified().await;
-    }
-
-    pub(super) fn release() {
-        gate().armed.store(false, Ordering::SeqCst);
-        gate().resume.notify_waiters();
-    }
-
-    pub(super) async fn hold_if_armed() {
-        if !gate().armed.load(Ordering::SeqCst) {
-            return;
-        }
-        let resume = gate().resume.notified();
-        if !gate().armed.load(Ordering::SeqCst) {
-            return;
-        }
-        gate().loaded.notify_one();
-        resume.await;
+    pub(super) fn before_start() -> &'static Gate {
+        static GATE: OnceLock<Gate> = OnceLock::new();
+        GATE.get_or_init(Gate::new)
     }
 }
 
 #[cfg(any(test, feature = "test-helpers"))]
 pub(crate) fn arm_due_gate() {
-    due_gate::arm();
+    hold_gate::due().arm();
 }
 
 #[cfg(any(test, feature = "test-helpers"))]
 pub(crate) async fn wait_due_gate() {
-    due_gate::wait_loaded().await;
+    hold_gate::due().wait_loaded().await;
 }
 
 #[cfg(any(test, feature = "test-helpers"))]
 pub(crate) fn release_due_gate() {
-    due_gate::release();
+    hold_gate::due().release();
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) fn arm_start_gate() {
+    hold_gate::before_start().arm();
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) async fn wait_start_gate() {
+    hold_gate::before_start().wait_loaded().await;
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) fn release_start_gate() {
+    hold_gate::before_start().release();
 }
 
 fn actor_may_launch(

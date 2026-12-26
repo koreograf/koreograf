@@ -140,6 +140,27 @@ pub fn release_schedule_due_gate() {
     features::schedules::release_due_gate();
 }
 
+/// Holds the next schedule fire after it re-reads the due row.
+#[cfg(feature = "test-helpers")]
+#[doc(hidden)]
+pub fn arm_schedule_start_gate() {
+    features::schedules::arm_start_gate();
+}
+
+/// Waits until a schedule fire has re-read the row and is holding.
+#[cfg(feature = "test-helpers")]
+#[doc(hidden)]
+pub async fn wait_schedule_start_gate() {
+    features::schedules::wait_start_gate().await;
+}
+
+/// Lets a held schedule fire continue.
+#[cfg(feature = "test-helpers")]
+#[doc(hidden)]
+pub fn release_schedule_start_gate() {
+    features::schedules::release_start_gate();
+}
+
 /// Writes `next_run_at` only when it still equals `expected_next_run_at`.
 #[cfg(feature = "test-helpers")]
 #[doc(hidden)]

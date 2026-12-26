@@ -939,6 +939,72 @@ async fn a_pause_after_the_due_load_does_not_start_the_schedule() {
 
 #[cfg(feature = "test-helpers")]
 #[tokio::test(flavor = "multi_thread")]
+async fn a_pause_after_the_re_read_does_not_start_the_schedule() {
+    let _guard = due_gate_lock().lock().await;
+    let harness = TestApp::boot("schedule-stale-reread", Options::default());
+    let (cookie, team) = login_admin(&harness.app).await;
+    let template_id = shell_template(&harness.app, &cookie, &team, "Paused reread").await;
+    let (schedule_id, due_at) =
+        due_once_schedule(&harness, &cookie, &team, &template_id, "Reread window").await;
+
+    koreograf::arm_schedule_start_gate();
+    let state = harness.state.clone();
+    let pass = tokio::spawn(async move {
+        koreograf::run_schedule_pass(&state)
+            .await
+            .expect("schedule pass");
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        koreograf::wait_schedule_start_gate(),
+    )
+    .await
+    .expect("schedule fire reached the start gate");
+    let (status, paused, _) = call(
+        &harness.app,
+        "POST",
+        &format!("/api/schedules/{schedule_id}/enabled"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{paused}");
+    assert_eq!(paused["enabled"], false);
+    assert_eq!(paused["next_run_at"], due_at);
+    koreograf::release_schedule_start_gate();
+    pass.await.expect("held pass");
+
+    let (status, jobs, _) = call(
+        &harness.app,
+        "GET",
+        "/api/jobs",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{jobs}");
+    assert!(
+        scheduled_jobs(&jobs, &template_id).is_empty(),
+        "a pause after the re-read started a run: {jobs}"
+    );
+    let (status, listed, _) = call(
+        &harness.app,
+        "GET",
+        &format!("/api/templates/{template_id}/schedules"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed[0]["enabled"], false);
+    assert_eq!(listed[0]["next_run_at"], due_at);
+}
+
+#[cfg(feature = "test-helpers")]
+#[tokio::test(flavor = "multi_thread")]
 async fn an_edit_after_the_due_load_keeps_the_new_next_run() {
     let _guard = due_gate_lock().lock().await;
     let harness = TestApp::boot("schedule-stale-edit", Options::default());
