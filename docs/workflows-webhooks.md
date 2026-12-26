@@ -18,7 +18,7 @@ A run lists each node's status, start, end, and duration under the canvas. Each 
 
 The run links back to the workflow once. A running run can be canceled there, while a finished run can be relaunched as a whole. The workflow list shows the last run's status and time.
 
-A run keeps the graph it started with. Saving the workflow later does not change a run that is already going, and the run view shows that stored graph. A relaunch starts the current workflow. A run from before this snapshot uses the current workflow graph when that workflow still exists.
+A run keeps the graph it started with. Saving the workflow later does not change a run that is already going, and the run view shows that stored graph. An empty stored graph stays empty. A relaunch starts the current workflow. A run from before this snapshot uses the current workflow graph when that workflow still exists.
 
 A node can override the template's inventory, credential, extra variables, and the Ansible or OpenTofu options. Another credential replaces only the same kind, so a different SSH login keeps the vault passwords. Clearing the credential removes every credential for that node. Untouched fields keep the template value, so one template can patch a test inventory and then the production inventory. The Connections section lists each outgoing edge in its own row. Change its target there or remove it, and add another edge with a type, a target, and **Add edge**.
 

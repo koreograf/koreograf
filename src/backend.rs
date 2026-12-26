@@ -6609,12 +6609,21 @@ mod migration_tests {
                     '{\"nodes\":[{\"id\":\"a\",\"template_id\":\"t\",\"name\":\"A\"}],\"edges\":[]}',
                     '2020-01-01T00:00:00Z', 1, 1, '[]', 'failed'
                  );
+                 INSERT INTO workflows (
+                    id, team_id, name, description, graph, created_at, admin_saved, version,
+                    notify_recipients, notify_events
+                 ) VALUES (
+                    'snap-empty', 'snap-team', 'Empty', '', '{}',
+                    '2020-01-01T00:00:00Z', 1, 1, '[]', 'failed'
+                 );
                  INSERT INTO workflow_jobs (
                     id, workflow_id, team_id, name, status, extra_vars, launched_by, trigger,
                     created_at, finished_at
                  ) VALUES
                     ('snap-run', 'snap-wf', 'snap-team', 'Snap', 'successful', '{}', 'admin',
                      'manual', '2020-01-01T00:00:00Z', '2020-01-01T00:01:00Z'),
+                    ('snap-empty-run', 'snap-empty', 'snap-team', 'Empty', 'successful', '{}',
+                     'admin', 'manual', '2020-01-01T00:00:00Z', '2020-01-01T00:01:00Z'),
                     ('snap-orphan', NULL, 'snap-team', 'Orphan', 'failed', '{}', 'admin',
                      'manual', '2020-01-01T00:00:00Z', '2020-01-01T00:01:00Z');",
             )
@@ -6633,6 +6642,15 @@ mod migration_tests {
             graph,
             "{\"nodes\":[{\"id\":\"a\",\"template_id\":\"t\",\"name\":\"A\"}],\"edges\":[]}"
         );
+        let empty: String = client
+            .query_one(
+                "SELECT graph FROM workflow_jobs WHERE id = 'snap-empty-run'",
+                &[],
+            )
+            .await
+            .expect("snap-empty-run")
+            .get(0);
+        assert_eq!(empty, "{\"nodes\":[],\"edges\":[]}");
         let orphan: String = client
             .query_one(
                 "SELECT graph FROM workflow_jobs WHERE id = 'snap-orphan'",

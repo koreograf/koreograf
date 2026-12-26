@@ -1562,6 +1562,72 @@ async fn assert_legacy_run_without_snapshot_loads(harness: &TestApp) {
     assert_eq!(run["graph"], workflow["graph"], "{run}");
 }
 
+async fn insert_empty_snapshot_run(harness: &TestApp, workflow_id: &str, team: &str) {
+    harness
+        .execute_sql(&format!(
+            "INSERT INTO workflow_jobs (
+                id, workflow_id, team_id, name, status, extra_vars, launched_by, trigger,
+                created_at, finished_at, graph
+             ) VALUES (
+                'empty-snapshot-run', '{workflow_id}', '{team}', 'Empty snapshot', 'successful',
+                '{{}}', 'admin', 'manual', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z',
+                '{{\"nodes\":[],\"edges\":[]}}'
+             )"
+        ))
+        .await;
+}
+
+async fn assert_empty_stored_graph_stays_empty(harness: &TestApp) {
+    let app = harness.app.clone();
+    let (cookie, team) = login_admin(&app).await;
+    let first = shell_template(&app, &cookie, &team, "Empty A", "echo a\n").await;
+    let second = shell_template(&app, &cookie, &team, "Empty B", "echo b\n").await;
+    let (status, workflow, _) = call(
+        &app,
+        "POST",
+        "/api/workflows",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Empty snapshot",
+            "description": "",
+            "graph": {"nodes": [], "edges": []}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{workflow}");
+    let workflow_id = workflow["id"].as_str().unwrap().to_string();
+    let version = workflow["version"].as_u64().unwrap();
+    insert_empty_snapshot_run(harness, &workflow_id, &team).await;
+    let (status, updated, _) = call(
+        &app,
+        "PUT",
+        &format!("/api/workflows/{workflow_id}"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Empty snapshot",
+            "description": "",
+            "graph": two_node_graph(&first, &second),
+            "version": version
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    let (status, run, _) = call(
+        &app,
+        "GET",
+        "/api/workflow-jobs/empty-snapshot-run",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["graph"]["nodes"], json!([]), "{run}");
+    assert_eq!(run["graph"]["edges"], json!([]), "{run}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_workflow_run_keeps_the_graph_it_started_with() {
     let harness = TestApp::boot("wf-snapshot", Options::default());
@@ -1601,5 +1667,16 @@ async fn a_legacy_workflow_run_without_a_snapshot_still_loads() {
     drop(harness);
     if let Some(harness) = TestApp::boot_postgres("wf-legacy-graph-pg", Options::default()).await {
         assert_legacy_run_without_snapshot_loads(&harness).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_stored_run_graph_stays_empty_after_a_later_save() {
+    let harness = TestApp::boot("wf-empty-snapshot", Options::default());
+    assert_empty_stored_graph_stays_empty(&harness).await;
+    drop(harness);
+    if let Some(harness) = TestApp::boot_postgres("wf-empty-snapshot-pg", Options::default()).await
+    {
+        assert_empty_stored_graph_stays_empty(&harness).await;
     }
 }

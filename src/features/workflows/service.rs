@@ -228,17 +228,19 @@ pub fn settled(graph: &Graph, phase: &HashMap<String, NodePhase>) -> bool {
     })
 }
 
-fn snapshot_has_nodes(graph: &str) -> bool {
-    serde_json::from_str::<Graph>(graph).is_ok_and(|parsed| !parsed.nodes.is_empty())
+/// The column default and the migration value for a run whose workflow is gone.
+fn snapshot_missing(graph: &str) -> bool {
+    graph == "{}"
 }
 
 /// Graph stored with the run. A run from before the snapshot uses the current
 /// workflow graph when that workflow still exists, otherwise an empty graph.
+/// An empty stored graph is still a snapshot and is not replaced.
 pub(crate) fn graph_text_for_run(
     backend: &dyn crate::backend::Backend,
     run: &db::WorkflowJob,
 ) -> AppResult<String> {
-    if snapshot_has_nodes(&run.graph) {
+    if !snapshot_missing(&run.graph) {
         return Ok(run.graph.clone());
     }
     if let Some(workflow_id) = run.workflow_id.as_deref().filter(|id| !id.is_empty()) {
