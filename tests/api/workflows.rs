@@ -1484,6 +1484,7 @@ async fn assert_relaunch_uses_current_graph(harness: &TestApp) {
     assert_eq!(original_run["graph"], original, "{original_run}");
 }
 
+#[cfg(feature = "test-helpers")]
 async fn assert_missing_node_row_is_inserted(harness: &TestApp) {
     let team = harness
         .sql_text("SELECT id FROM teams ORDER BY id LIMIT 1")
