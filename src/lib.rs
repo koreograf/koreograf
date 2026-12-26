@@ -131,6 +131,70 @@ pub async fn run_schedule_pass(state: &Shared) -> anyhow::Result<()> {
         .map_err(|error| anyhow::anyhow!(error.to_string()))
 }
 
+/// Holds the next schedule pass after it loads the due rows.
+#[cfg(feature = "test-helpers")]
+#[doc(hidden)]
+pub fn arm_schedule_due_gate() {
+    features::schedules::arm_due_gate();
+}
+
+/// Waits until a schedule pass has loaded the due rows and is holding.
+#[cfg(feature = "test-helpers")]
+#[doc(hidden)]
+pub async fn wait_schedule_due_gate() {
+    features::schedules::wait_due_gate().await;
+}
+
+/// Lets a held schedule pass continue.
+#[cfg(feature = "test-helpers")]
+#[doc(hidden)]
+pub fn release_schedule_due_gate() {
+    features::schedules::release_due_gate();
+}
+
+/// Holds the next schedule fire after it re-reads the due row.
+#[cfg(feature = "test-helpers")]
+#[doc(hidden)]
+pub fn arm_schedule_start_gate() {
+    features::schedules::arm_start_gate();
+}
+
+/// Waits until a schedule fire has re-read the row and is holding.
+#[cfg(feature = "test-helpers")]
+#[doc(hidden)]
+pub async fn wait_schedule_start_gate() {
+    features::schedules::wait_start_gate().await;
+}
+
+/// Lets a held schedule fire continue.
+#[cfg(feature = "test-helpers")]
+#[doc(hidden)]
+pub fn release_schedule_start_gate() {
+    features::schedules::release_start_gate();
+}
+
+/// Makes the next claimed schedule fire fail before it starts.
+#[cfg(feature = "test-helpers")]
+#[doc(hidden)]
+pub fn arm_schedule_claim_fail() {
+    features::schedules::arm_claim_fail();
+}
+
+/// Writes `next_run_at` only when it still equals `expected_next_run_at`.
+#[cfg(feature = "test-helpers")]
+#[doc(hidden)]
+pub fn advance_schedule_for_test(
+    state: &Shared,
+    id: &str,
+    expected_next_run_at: &str,
+    next_run_at: Option<&str>,
+    occurrence_count: i64,
+) -> Result<bool, ApiError> {
+    state
+        .store()
+        .advance_schedule(id, expected_next_run_at, next_run_at, occurrence_count)
+}
+
 /// Shared process state. Cheap to clone because it is an `Arc`.
 pub struct AppState {
     pub(crate) backend: Box<dyn Backend>,

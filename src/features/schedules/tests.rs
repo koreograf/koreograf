@@ -406,7 +406,8 @@ async fn an_operator_schedule_does_not_start_an_admin_only_local_run() {
         assert!(missed.is_some(), "a refused run is kept as a miss");
         db.execute(
             "UPDATE schedules
-             SET occurrence_count = 0, missed_at = NULL, updated_by = 'admin'
+             SET occurrence_count = 0, missed_at = NULL, updated_by = 'admin',
+                 next_run_at = '2000-01-01T00:00:00Z'
              WHERE id = 'operator-schedule'",
             [],
         )
@@ -588,7 +589,8 @@ async fn a_removed_member_does_not_start_the_next_run() {
         .expect("viewer");
         db.execute(
             "UPDATE schedules
-             SET occurrence_count = 0, missed_at = NULL
+             SET occurrence_count = 0, missed_at = NULL,
+                 next_run_at = '2000-01-01T00:00:00Z'
              WHERE id = 'member-schedule'",
             [],
         )
@@ -609,7 +611,8 @@ async fn a_removed_member_does_not_start_the_next_run() {
         assert_eq!(jobs, 0, "a viewer still cannot start the scheduled run");
         db.execute(
             "UPDATE schedules
-             SET occurrence_count = 0, missed_at = NULL, updated_by = 'admin'
+             SET occurrence_count = 0, missed_at = NULL, updated_by = 'admin',
+                 next_run_at = '2000-01-01T00:00:00Z'
              WHERE id = 'member-schedule'",
             [],
         )
