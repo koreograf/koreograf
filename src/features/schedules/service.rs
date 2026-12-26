@@ -629,6 +629,9 @@ pub(crate) async fn run_pass(state: &Shared) -> AppResult<()> {
 }
 
 async fn pass(state: &Shared, startup: bool) -> AppResult<()> {
+    if state.in_maintenance() {
+        return Ok(());
+    }
     let now = Timestamp::now();
     let due = {
         let db = state.store();
@@ -765,6 +768,9 @@ fn launch_actor(item: &Schedule) -> &str {
 }
 
 pub(crate) fn start(state: &Shared, item: &Schedule, actor: &str) -> AppResult<()> {
+    if state.in_maintenance() {
+        return Err(ApiError::bad("maintenance_mode_is_active"));
+    }
     let actor = if actor.is_empty() { "schedule" } else { actor };
     match item.target_kind.as_str() {
         "template" => {

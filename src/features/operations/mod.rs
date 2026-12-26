@@ -15,6 +15,8 @@ pub(crate) use model::{
 };
 pub(crate) use routes::routes;
 #[cfg(test)]
+pub(crate) use routes::start_migration;
+#[cfg(test)]
 pub(crate) use service::{audit_entry, audit_line, export, parse_form_target, restore, target_url};
 pub(crate) use service::{
     busy, configured_mode, copy_database, job_labels, load, log_cache, pending_jobs, prepare,

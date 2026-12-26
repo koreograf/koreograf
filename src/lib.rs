@@ -112,6 +112,13 @@ pub fn clear_inventory_cache(state: &Shared) {
     state.inventory_cache.clear_static();
 }
 
+#[cfg(feature = "test-helpers")]
+pub fn set_maintenance_for_test(state: &Shared, active: bool) {
+    if let Ok(mut runtime) = state.migration.lock() {
+        runtime.maintenance_since = active.then(crate::db::now);
+    }
+}
+
 #[doc(hidden)]
 pub async fn run_schedule_pass(state: &Shared) -> anyhow::Result<()> {
     features::schedules::run_pass(state)

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -218,16 +218,39 @@ async fn run_queued(
         state: state.clone(),
         team_id,
     };
-    let pending = state
-        .store()
-        .job(&job_id)
-        .ok()
-        .flatten()
-        .is_some_and(|job| job.status == "pending");
-    if pending {
+    if wait_until_runnable(&state, &job_id).await {
         runner::execute(state.clone(), job_id).await;
     } else {
         runner::forget_queued(&state, &job_id);
+    }
+}
+
+fn job_is_pending(state: &Shared, job_id: &str) -> bool {
+    state
+        .store()
+        .job(job_id)
+        .ok()
+        .flatten()
+        .is_some_and(|job| job.status == "pending")
+}
+
+/// Holds a queued job until it can start. Maintenance keeps the place occupied
+/// so a failed copy can start the job afterwards; a job that left `pending`
+/// never starts.
+async fn wait_until_runnable(state: &Shared, job_id: &str) -> bool {
+    let limit = Duration::from_secs(state.cfg.job_timeout_secs.max(1));
+    let deadline = Instant::now() + limit;
+    loop {
+        if !job_is_pending(state, job_id) {
+            return false;
+        }
+        if !state.in_maintenance() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -1463,6 +1486,9 @@ pub fn launch_workflow(
     launched_by: &str,
     trigger: &str,
 ) -> AppResult<String> {
+    if state.in_maintenance() {
+        return Err(ApiError::bad("maintenance_mode_is_active"));
+    }
     let id = Uuid::new_v4().to_string();
     let launch = WorkflowLaunch {
         id: &id,

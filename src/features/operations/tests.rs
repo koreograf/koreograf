@@ -1206,6 +1206,119 @@ mod migration_tests {
         assert!(parse_path_map("old=/new").is_err());
         assert!(parse_path_map("/old=new").is_err());
     }
+
+    fn admin_user() -> crate::features::identity::AuthUser {
+        crate::features::identity::AuthUser {
+            id: "admin".into(),
+            username: "admin".into(),
+            display_name: "admin".into(),
+            auth_source: "local".into(),
+            email: None,
+            is_admin: true,
+        }
+    }
+
+    fn plant_check(state: &crate::Shared) {
+        let target = parse_form_target(
+            "db.example",
+            5432,
+            "koreograf",
+            "koreograf",
+            "pw",
+            "disable",
+            None,
+        )
+        .expect("target");
+        let mut runtime = state.migration.lock().expect("migration");
+        runtime.pending = Some(super::super::model::PendingTarget {
+            id: "check-1".into(),
+            config: target,
+        });
+    }
+
+    fn refuse_key(err: crate::error::ApiError) -> String {
+        match err {
+            crate::error::ApiError::Conflict(message) => message.key,
+            other => panic!("expected conflict, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_pending_job_refuses_the_postgresql_migration() {
+        let dir = temp_dir("migrate-pending-job");
+        let state = crate::boot(config(&dir)).expect("boot");
+        plant_check(&state);
+        let team: String = {
+            let db = state.db().expect("db");
+            db.query_row("SELECT id FROM teams LIMIT 1", [], |row| row.get(0))
+                .expect("team")
+        };
+        {
+            let db = state.db().expect("db");
+            db.execute(
+                "INSERT INTO jobs (
+                    id, team_id, name, tool, status, extra_vars, launched_by, trigger,
+                    created_at
+                 ) VALUES (
+                    'pending-migrate', ?1, 'Waiting', 'shell', 'pending', '{}', 'admin',
+                    'manual', '2026-01-01T00:00:00Z'
+                 )",
+                [&team],
+            )
+            .expect("pending job");
+        }
+        let err = start_migration(&state, &admin_user(), "check-1").expect_err("busy");
+        assert_eq!(refuse_key(err), "finish_or_cancel_running_jobs");
+        assert!(state.migration.lock().expect("migration").pending.is_some());
+        assert!(!state.in_maintenance());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_workflow_run_without_a_process_refuses_the_postgresql_migration() {
+        let dir = temp_dir("migrate-pending-run");
+        let state = crate::boot(config(&dir)).expect("boot");
+        plant_check(&state);
+        let team: String = {
+            let db = state.db().expect("db");
+            db.query_row("SELECT id FROM teams LIMIT 1", [], |row| row.get(0))
+                .expect("team")
+        };
+        {
+            let db = state.db().expect("db");
+            db.execute(
+                "INSERT INTO workflow_jobs (
+                    id, workflow_id, team_id, name, status, extra_vars, launched_by, trigger,
+                    created_at, finished_at
+                 ) VALUES (
+                    'run-waiting', NULL, ?1, 'Between nodes', 'running', '{}', 'admin',
+                    'manual', '2026-01-01T00:00:00Z', NULL
+                 )",
+                [&team],
+            )
+            .expect("workflow run");
+        }
+        assert!(state.procs.lock().expect("procs").is_empty());
+        let err = start_migration(&state, &admin_user(), "check-1").expect_err("busy");
+        assert_eq!(refuse_key(err), "finish_or_cancel_running_jobs");
+        assert!(state.migration.lock().expect("migration").pending.is_some());
+        assert!(!state.in_maintenance());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_busy_job_queue_refuses_the_postgresql_migration() {
+        let dir = temp_dir("migrate-busy-queue");
+        let state = crate::boot(config(&dir)).expect("boot");
+        plant_check(&state);
+        let _admitted = state.job_queue.enqueue("queued-migrate", "team");
+        assert!(!state.job_queue.is_empty());
+        let err = start_migration(&state, &admin_user(), "check-1").expect_err("busy");
+        assert_eq!(refuse_key(err), "finish_or_cancel_running_jobs");
+        assert!(state.migration.lock().expect("migration").pending.is_some());
+        assert!(!state.in_maintenance());
+        let _ = fs::remove_dir_all(dir);
+    }
 }
 
 mod dbmigrate_tests {
