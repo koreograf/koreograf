@@ -1281,6 +1281,202 @@ mod migration_tests {
         assert!(parse_path_map("old=/new").is_err());
         assert!(parse_path_map("/old=new").is_err());
     }
+
+    fn admin_user() -> crate::features::identity::AuthUser {
+        crate::features::identity::AuthUser {
+            id: "admin".into(),
+            username: "admin".into(),
+            display_name: "admin".into(),
+            auth_source: "local".into(),
+            email: None,
+            is_admin: true,
+        }
+    }
+
+    fn plant_check(state: &crate::Shared) {
+        let target = parse_form_target(
+            "db.example",
+            5432,
+            "koreograf",
+            "koreograf",
+            "pw",
+            "disable",
+            None,
+        )
+        .expect("target");
+        let mut runtime = state.migration.lock().expect("migration");
+        runtime.pending = Some(super::super::model::PendingTarget {
+            id: "check-1".into(),
+            config: target,
+        });
+    }
+
+    fn refuse_key(err: crate::error::ApiError) -> String {
+        match err {
+            crate::error::ApiError::Conflict(message) => message.key,
+            other => panic!("expected conflict, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_pending_job_refuses_the_postgresql_migration() {
+        let dir = temp_dir("migrate-pending-job");
+        let state = crate::boot(config(&dir)).expect("boot");
+        plant_check(&state);
+        let team: String = {
+            let db = state.db().expect("db");
+            db.query_row("SELECT id FROM teams LIMIT 1", [], |row| row.get(0))
+                .expect("team")
+        };
+        {
+            let db = state.db().expect("db");
+            db.execute(
+                "INSERT INTO jobs (
+                    id, team_id, name, tool, status, extra_vars, launched_by, trigger,
+                    created_at
+                 ) VALUES (
+                    'pending-migrate', ?1, 'Waiting', 'shell', 'pending', '{}', 'admin',
+                    'manual', '2026-01-01T00:00:00Z'
+                 )",
+                [&team],
+            )
+            .expect("pending job");
+        }
+        let err = start_migration(&state, &admin_user(), "check-1").expect_err("busy");
+        assert_eq!(refuse_key(err), "finish_or_cancel_running_jobs");
+        assert!(state.migration.lock().expect("migration").pending.is_some());
+        assert!(!state.in_maintenance());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_workflow_run_without_a_process_refuses_the_postgresql_migration() {
+        let dir = temp_dir("migrate-pending-run");
+        let state = crate::boot(config(&dir)).expect("boot");
+        plant_check(&state);
+        let team: String = {
+            let db = state.db().expect("db");
+            db.query_row("SELECT id FROM teams LIMIT 1", [], |row| row.get(0))
+                .expect("team")
+        };
+        {
+            let db = state.db().expect("db");
+            db.execute(
+                "INSERT INTO workflow_jobs (
+                    id, workflow_id, team_id, name, status, extra_vars, launched_by, trigger,
+                    created_at, finished_at
+                 ) VALUES (
+                    'run-waiting', NULL, ?1, 'Between nodes', 'running', '{}', 'admin',
+                    'manual', '2026-01-01T00:00:00Z', NULL
+                 )",
+                [&team],
+            )
+            .expect("workflow run");
+        }
+        assert!(state.procs.lock().expect("procs").is_empty());
+        let err = start_migration(&state, &admin_user(), "check-1").expect_err("busy");
+        assert_eq!(refuse_key(err), "finish_or_cancel_running_jobs");
+        assert!(state.migration.lock().expect("migration").pending.is_some());
+        assert!(!state.in_maintenance());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_busy_job_queue_refuses_the_postgresql_migration() {
+        let dir = temp_dir("migrate-busy-queue");
+        let state = crate::boot(config(&dir)).expect("boot");
+        plant_check(&state);
+        let _admitted = state.job_queue.enqueue("queued-migrate", "team");
+        assert!(!state.job_queue.is_empty());
+        let err = start_migration(&state, &admin_user(), "check-1").expect_err("busy");
+        assert_eq!(refuse_key(err), "finish_or_cancel_running_jobs");
+        assert!(state.migration.lock().expect("migration").pending.is_some());
+        assert!(!state.in_maintenance());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_launch_between_the_busy_check_and_maintenance_is_refused() {
+        let dir = temp_dir("migrate-launch-window");
+        let state = crate::boot(config(&dir)).expect("boot");
+        plant_check(&state);
+        let (template_id, team_id) = {
+            let db = state.db().expect("db");
+            db.query_row(
+                "SELECT id, team_id FROM templates WHERE name = 'Healthcheck'",
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .expect("template")
+        };
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        {
+            let mut runtime = state.migration.lock().expect("migration");
+            runtime.busy_window = Some(super::super::model::BusyWindow {
+                entered: entered_tx,
+                resume: resume_rx,
+            });
+        }
+        let migrate_state = state.clone();
+        let migrate = tokio::task::spawn_blocking(move || {
+            start_migration(&migrate_state, &admin_user(), "check-1")
+        });
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("busy check");
+        let handle = tokio::runtime::Handle::current();
+        let launch_state = state.clone();
+        let launch_thread = std::thread::spawn(move || {
+            let _enter = handle.enter();
+            crate::features::jobs::launch(
+                &launch_state,
+                crate::features::jobs::LaunchRequest {
+                    team_id,
+                    template_id,
+                    extra_vars: serde_json::json!({}),
+                    launched_by: "admin".into(),
+                    trigger: "manual".into(),
+                    workflow_job_id: None,
+                    workflow_node_id: None,
+                    parameters_override: None,
+                    overrides: crate::features::jobs::LaunchOverrides::default(),
+                },
+            )
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(
+            !launch_thread.is_finished(),
+            "launch finished between the busy check and maintenance"
+        );
+        {
+            let db = state.db().expect("db");
+            let count: i64 = db
+                .query_row("SELECT COUNT(*) FROM jobs", [], |row| row.get(0))
+                .expect("count");
+            assert_eq!(count, 0, "launch inserted a job in the migration window");
+        }
+        resume_tx.send(()).expect("resume");
+        migrate.await.expect("join").expect("migration start");
+        let err = launch_thread
+            .join()
+            .expect("launch thread")
+            .expect_err("maintenance");
+        match err {
+            crate::error::ApiError::BadRequest(message) => {
+                assert_eq!(message.key, "maintenance_mode_is_active");
+            }
+            other => panic!("expected bad request, got {other:?}"),
+        }
+        {
+            let db = state.db().expect("db");
+            let count: i64 = db
+                .query_row("SELECT COUNT(*) FROM jobs", [], |row| row.get(0))
+                .expect("count");
+            assert_eq!(count, 0);
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
 }
 
 mod dbmigrate_tests {

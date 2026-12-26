@@ -81,6 +81,12 @@ impl JobQueue {
         true
     }
 
+    /// True when no job waits for a slot and no admitted job still holds one.
+    pub(crate) fn is_empty(&self) -> bool {
+        let inner = self.lock();
+        inner.waiting.is_empty() && inner.running == 0
+    }
+
     /// Gives the slot of a finished job back and admits the next waiters.
     pub(crate) fn release(&self, team_id: &str) {
         let mut inner = self.lock();
@@ -219,6 +225,22 @@ mod tests {
         assert!(matches!(first.try_recv(), Ok(())));
         assert!(matches!(second.try_recv(), Ok(())));
         assert!(waiting(&mut third));
+    }
+
+    #[test]
+    fn the_queue_is_empty_only_when_no_job_waits_or_holds_a_slot() {
+        let queue = JobQueue::new(1, 1);
+        assert!(queue.is_empty());
+        let mut running = queue.enqueue("a1", "a");
+        let mut waiter = queue.enqueue("a2", "a");
+        assert!(matches!(running.try_recv(), Ok(())));
+        assert!(waiting(&mut waiter));
+        assert!(!queue.is_empty());
+        queue.release("a");
+        assert!(matches!(waiter.try_recv(), Ok(())));
+        assert!(!queue.is_empty());
+        queue.release("a");
+        assert!(queue.is_empty());
     }
 
     #[test]

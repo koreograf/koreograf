@@ -15,6 +15,8 @@ pub(crate) use model::{
 };
 pub(crate) use routes::routes;
 #[cfg(test)]
+pub(crate) use routes::start_migration;
+#[cfg(test)]
 pub(crate) use service::{
     audit_entry, audit_line, export, fail_next_restore_cipher_swap, fail_next_restore_install_key,
     parse_form_target, restore, target_url,

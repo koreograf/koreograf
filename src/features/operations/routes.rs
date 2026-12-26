@@ -1481,6 +1481,17 @@ fn admin(user: &AuthUser) -> AppResult<()> {
     }
 }
 
+fn work_blocks_migration(state: &Shared) -> AppResult<bool> {
+    if state.store().busy()? || !state.job_queue.is_empty() {
+        return Ok(true);
+    }
+    let procs = state
+        .procs
+        .lock()
+        .map_err(|_| ApiError::Internal("job state is damaged".into()))?;
+    Ok(!procs.is_empty())
+}
+
 fn migration_lock(state: &Shared) -> AppResult<std::sync::MutexGuard<'_, Runtime>> {
     state
         .migration
@@ -1580,7 +1591,11 @@ pub async fn database_migrate(
     ))
 }
 
-fn start_migration(state: &Shared, user: &AuthUser, id: &str) -> AppResult<crate::PostgresConfig> {
+pub(crate) fn start_migration(
+    state: &Shared,
+    user: &AuthUser,
+    id: &str,
+) -> AppResult<crate::PostgresConfig> {
     let mut runtime = migration_lock(state)?;
     if runtime.status.running || runtime.maintenance_since.is_some() {
         return Err(ApiError::conflict_vars(
@@ -1594,18 +1609,14 @@ fn start_migration(state: &Shared, user: &AuthUser, id: &str) -> AppResult<crate
     if pending.id != id {
         return Err(ApiError::bad("run_the_checks_again"));
     }
-    {
-        let procs = state
-            .procs
-            .lock()
-            .map_err(|_| ApiError::Internal("job state is damaged".into()))?;
-        if !procs.is_empty() {
-            return Err(ApiError::conflict_vars(
-                "finish_or_cancel_running_jobs",
-                [("field", "id")],
-            ));
-        }
+    if work_blocks_migration(state)? {
+        return Err(ApiError::conflict_vars(
+            "finish_or_cancel_running_jobs",
+            [("field", "id")],
+        ));
     }
+    #[cfg(test)]
+    hold_busy_window(&mut runtime);
     let target = match runtime.pending.take() {
         Some(pending) => pending.config,
         None => return Err(ApiError::bad("run_the_checks_again")),
@@ -1623,6 +1634,15 @@ fn start_migration(state: &Shared, user: &AuthUser, id: &str) -> AppResult<crate
     };
     runtime.maintenance_since = Some(started_at);
     Ok(target)
+}
+
+#[cfg(test)]
+fn hold_busy_window(runtime: &mut Runtime) {
+    let Some(window) = runtime.busy_window.take() else {
+        return;
+    };
+    let _ = window.entered.send(());
+    let _ = window.resume.recv();
 }
 
 async fn run_migration(state: Shared, target: crate::PostgresConfig, user: String) {

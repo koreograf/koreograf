@@ -112,6 +112,49 @@ pub fn clear_inventory_cache(state: &Shared) {
     state.inventory_cache.clear_static();
 }
 
+#[cfg(feature = "test-helpers")]
+pub fn set_maintenance_for_test(state: &Shared, active: bool) {
+    if let Ok(mut runtime) = state.migration.lock() {
+        runtime.maintenance_since = active.then(crate::db::now);
+    }
+}
+
+/// Pauses the next schedule start so a test can set maintenance mode after a
+/// pass has begun and before that schedule starts.
+#[cfg(feature = "test-helpers")]
+pub struct ScheduleStartGate {
+    entered: std::sync::mpsc::Sender<()>,
+    resume: std::sync::mpsc::Receiver<()>,
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn arm_schedule_start_gate_for_test(
+    state: &Shared,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+    if let Ok(mut slot) = state.schedule_start_gate.lock() {
+        *slot = Some(ScheduleStartGate {
+            entered: entered_tx,
+            resume: resume_rx,
+        });
+    }
+    (entered_rx, resume_tx)
+}
+
+#[cfg(feature = "test-helpers")]
+pub(crate) fn wait_schedule_start_gate(state: &Shared) {
+    let gate = state
+        .schedule_start_gate
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    if let Some(gate) = gate {
+        let _ = gate.entered.send(());
+        let _ = gate.resume.recv();
+    }
+}
+
 /// Makes the next restore fail while installing the backup key.
 #[cfg(feature = "test-helpers")]
 pub fn fail_next_restore_install_key(data_dir: &std::path::Path) {
@@ -139,6 +182,10 @@ pub struct AppState {
     pub(crate) metrics: features::operations::Metrics,
     /// One backup or restore at a time. Take this before the database lock.
     pub(crate) maintenance: Mutex<()>,
+    /// Serialises a launch with the start of a PostgreSQL migration. A launch
+    /// holds this from the maintenance check through the job insert, and
+    /// `start_migration` holds it from the busy check through the maintenance
+    /// flag.
     pub(crate) migration: Mutex<features::operations::Runtime>,
     /// Serialises a cache clear with the insertion of a new job, so the busy
     /// check cannot miss a launch that happens between the check and the
@@ -166,6 +213,8 @@ pub struct AppState {
     /// copy of that project take it, so one checkout is never updated while
     /// another task copies it. Different projects use different locks.
     pub(crate) checkout_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    #[cfg(feature = "test-helpers")]
+    pub(crate) schedule_start_gate: Mutex<Option<ScheduleStartGate>>,
 }
 
 const RUNTIME_TTL: Duration = Duration::from_secs(60);
@@ -405,6 +454,14 @@ impl AppState {
         self.maintenance_since().is_some()
     }
 
+    pub(crate) fn migration_runtime(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, features::operations::Runtime>, ApiError> {
+        self.migration
+            .lock()
+            .map_err(|_| ApiError::Internal("migration state is damaged".into()))
+    }
+
     /// Waits for exclusive access to one project's git checkout.
     ///
     /// The map lock is held only while the per-project mutex is looked up.
@@ -604,6 +661,8 @@ pub fn boot_with(mut cfg: Config, database: DatabaseConfig) -> anyhow::Result<Sh
         workflow_poll: Mutex::new(None),
         inventory_cache: features::inventories::InventoryCache::default(),
         checkout_locks: Mutex::new(HashMap::new()),
+        #[cfg(feature = "test-helpers")]
+        schedule_start_gate: Mutex::new(None),
     });
     // No runner exists before the port opens, so anything still pending or
     // running belongs to the previous process.

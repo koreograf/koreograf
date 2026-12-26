@@ -204,7 +204,7 @@ Sign in as an administrator and open **Settings → Database**.
 
 1. Enter host, port, database, user, password, TLS mode, and an optional CA file. The password is sent once for the checks and the migration. It is never stored in SQLite.
 2. Choose **Run checks**. Every result is listed with passed or failed and a reason. The start button stays disabled while one check fails.
-3. Choose **Start migration** after all checks pass. Koreograf enters maintenance mode: no new job starts, and every user sees a banner. Running jobs must finish or be canceled before the copy starts; the UI says so. Progress and the row count per table are shown. A failure keeps SQLite and leaves maintenance mode.
+3. Choose **Start migration** after all checks pass. The copy starts only when no job is `pending` or `running`, no workflow run is `pending` or `running`, and the job queue is empty. Otherwise Koreograf refuses with `finish_or_cancel_running_jobs`. The start and a launch share one lock, so a job cannot appear between that check and maintenance mode. After the start, Koreograf enters maintenance mode: no new job or workflow run starts, queued jobs wait until maintenance ends, a due schedule stays due and does not record a miss, and every user sees a banner. The UI says that running work must finish or be canceled first. Progress and the row count per table are shown. A failure keeps SQLite and leaves maintenance mode.
 4. On success the page shows the exact `.env` line for Docker Compose. It also shows the line for `/etc/koreograf/koreograf.env`. Koreograf does not rewrite either file.
 
 The action is written to the audit log with the user, the time, and the target host. The password is not part of that entry.
