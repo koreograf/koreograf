@@ -37,19 +37,26 @@ test("the maintenance banner follows the server state", async () => {
   state.setMaintenanceSince("2026-01-01T00:00:00Z");
   const banner = app.maintenanceBanner();
   assert.match(banner, /maintenance_mode_banner/);
+  assert.match(banner, /no_new_jobs_during_maintenance/);
   assert.match(banner, /2026-01-01T00:00:00Z/);
+  state.setMaintenanceReason("restore");
+  const restoreBanner = app.maintenanceBanner();
+  assert.match(restoreBanner, /restore_maintenance_banner/);
+  assert.match(restoreBanner, /no_new_jobs_during_restore/);
   const node = document.createElement("div");
   node.id = "maintenance-banner";
-  node.innerHTML = '<p class="small"></p>';
+  node.innerHTML = '<p></p><p class="small"></p>';
   document.body.appendChild(node);
   globalThis.fetch = async () => ({
     ok: true,
     status: 200,
-    text: async () => JSON.stringify({ active: true, since: "2026-01-01T00:00:00Z" }),
-    json: async () => ({ active: true, since: "2026-01-01T00:00:00Z" }),
+    text: async () => JSON.stringify({ active: true, since: "2026-01-01T00:00:00Z", reason: "restore" }),
+    json: async () => ({ active: true, since: "2026-01-01T00:00:00Z", reason: "restore" }),
   });
   await app.loadMaintenance();
   assert.equal(node.hidden, false);
+  assert.match(node.querySelector("p").innerHTML, /restore_maintenance_banner/);
+  assert.match(node.querySelector(".small").innerHTML, /no_new_jobs_during_restore/);
   assert.match(node.querySelector(".small").innerHTML, /2026-01-01T00:00:00Z/);
 });
 
@@ -67,6 +74,8 @@ test("the wizard strings are in both catalogs in order", () => {
       "step_4_switch",
       "maintenance_mode_banner",
       "no_new_jobs_during_maintenance",
+      "no_new_jobs_during_restore",
+      "restore_maintenance_banner",
       "database_migration_done",
       "database_migration_failed",
       "database_check_unreachable",

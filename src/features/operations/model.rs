@@ -150,6 +150,7 @@ pub(crate) struct Runtime {
     pub pending: Option<PendingTarget>,
     pub status: MigrationStatus,
     pub maintenance_since: Option<String>,
+    pub maintenance_reason: Option<&'static str>,
 }
 
 pub(crate) struct JobMeta<'a> {

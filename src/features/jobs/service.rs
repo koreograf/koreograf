@@ -24,6 +24,13 @@ fn refuse_maintenance(state: &Shared) -> AppResult<()> {
     Ok(())
 }
 
+pub(crate) fn maintenance_refused(err: &ApiError) -> bool {
+    matches!(
+        err,
+        ApiError::BadRequest(message) if message.key == "maintenance_mode_is_active"
+    )
+}
+
 fn lock_starts(state: &Shared) -> AppResult<std::sync::MutexGuard<'_, ()>> {
     state
         .cache
@@ -1635,6 +1642,11 @@ async fn drive(state: Shared, wf_job_id: String) -> AppResult<()> {
             return Ok(());
         }
         let steps = workflow::advance(&graph, &phase);
+        if launch_waits_for_maintenance(&state, &steps) {
+            idle = 0;
+            tokio::time::sleep(interval).await;
+            continue;
+        }
         if !steps.is_empty() {
             for step in steps {
                 apply_step(&state, &wf_job_id, &graph, &team_id, &extra, step)?;
@@ -1682,6 +1694,13 @@ fn idle_limit(job_timeout_secs: u64, interval: Duration) -> u64 {
     u64::try_from(budget.as_millis() / step)
         .unwrap_or(u64::MAX)
         .max(1)
+}
+
+fn launch_waits_for_maintenance(state: &Shared, steps: &[workflow::Step]) -> bool {
+    state.in_maintenance()
+        && steps
+            .iter()
+            .any(|step| matches!(step, workflow::Step::Launch(_)))
 }
 
 fn workflow_finished(status: &str) -> bool {
@@ -1853,6 +1872,7 @@ fn record_launched_node(
             };
             db.set_workflow_node(wf_job_id, node_id, phase.as_db(), Some(&job_id))?;
         }
+        Err(err) if maintenance_refused(&err) => {}
         Err(_) => {
             db.set_workflow_node(wf_job_id, node_id, NodePhase::Failed.as_db(), None)?;
         }

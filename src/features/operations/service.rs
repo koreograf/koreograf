@@ -1044,6 +1044,7 @@ impl Drop for RestoreMaintenance<'_> {
 }
 
 fn restore_under_maintenance(state: &Shared, bytes: &[u8]) -> AppResult<()> {
+    state.restore_enter_pause.pause_after_busy();
     let incoming = prepare_incoming(&state.cfg.data_dir, bytes)?;
     let current_key = read_key(&state.cfg.data_dir)?;
     wait_for_inflight_starts(state)?;

@@ -130,6 +130,23 @@ pub fn release_restore_pause_for_test(state: &Shared) {
 }
 
 #[cfg(feature = "test-helpers")]
+pub fn arm_restore_enter_pause_for_test(state: &Shared) {
+    state.restore_enter_pause.arm();
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn wait_restore_enter_paused_for_test(state: &Shared) -> bool {
+    state
+        .restore_enter_pause
+        .wait_until_paused(Duration::from_secs(10))
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn release_restore_enter_pause_for_test(state: &Shared) {
+    state.restore_enter_pause.release();
+}
+
+#[cfg(feature = "test-helpers")]
 pub fn queue_pending_job_for_test(state: &Shared, team_id: &str) -> Result<String, ApiError> {
     features::jobs::queue_pending_job_for_test(state, team_id)
 }
@@ -157,6 +174,8 @@ pub struct AppState {
     pub(crate) migration: Mutex<features::operations::Runtime>,
     /// Test pause after the restore busy check. Production leaves it idle.
     pub(crate) restore_pause: RestorePause,
+    /// Test pause after restore enters maintenance. Production leaves it idle.
+    pub(crate) restore_enter_pause: RestorePause,
     /// Serialises a cache clear with the insertion of a new job, so the busy
     /// check cannot miss a launch that happens between the check and the
     /// delete.
@@ -498,13 +517,22 @@ impl AppState {
             return Err(ApiError::bad("maintenance_mode_is_active"));
         }
         runtime.maintenance_since = Some(db::now());
+        runtime.maintenance_reason = Some("restore");
         Ok(())
     }
 
     pub(crate) fn end_maintenance(&self) {
         if let Ok(mut runtime) = self.migration.lock() {
             runtime.maintenance_since = None;
+            runtime.maintenance_reason = None;
         }
+    }
+
+    pub(crate) fn maintenance_reason(&self) -> Option<&'static str> {
+        self.migration.lock().ok().and_then(|runtime| {
+            runtime.maintenance_since.as_ref()?;
+            runtime.maintenance_reason
+        })
     }
 
     pub(crate) fn set_preflight_report(&self, report: preflight::Report) {
@@ -654,6 +682,7 @@ pub fn boot_with(mut cfg: Config, database: DatabaseConfig) -> anyhow::Result<Sh
         maintenance: Mutex::new(()),
         migration: Mutex::new(features::operations::Runtime::default()),
         restore_pause: RestorePause::default(),
+        restore_enter_pause: RestorePause::default(),
         cache: Mutex::new(()),
         procs: Mutex::new(HashMap::new()),
         dropped_events: Mutex::new(HashMap::new()),
