@@ -23,7 +23,7 @@ use crate::runner;
 use crate::Shared;
 
 use super::model::{Graph, GraphNode};
-use super::service::{apply_overrides, validate};
+use super::service::{apply_overrides, graph_text_for_run, validate};
 
 pub(crate) fn routes() -> Router<Shared> {
     Router::new()
@@ -44,13 +44,6 @@ pub(crate) fn routes() -> Router<Shared> {
         .route("/hooks/{id}", delete(delete_hook).put(update_hook))
         .route("/hooks/{id}/test", post(test_hook))
         .route("/hooks/{id}/deliveries", get(list_deliveries))
-}
-
-fn empty_graph() -> Value {
-    let mut graph = serde_json::Map::new();
-    graph.insert("nodes".into(), Value::Array(Vec::new()));
-    graph.insert("edges".into(), Value::Array(Vec::new()));
-    Value::Object(graph)
 }
 
 #[derive(Deserialize)]
@@ -185,12 +178,7 @@ pub(super) struct WorkflowJobResponse {
 
 impl WorkflowJobResponse {
     fn new(db: &dyn crate::backend::Backend, run: &db::WorkflowJob) -> AppResult<Self> {
-        let graph = run
-            .workflow_id
-            .as_deref()
-            .and_then(|id| db.workflow(id).ok().flatten())
-            .map(|item| db::json_object(&item.graph))
-            .unwrap_or_else(empty_graph);
+        let graph = db::json_object(&graph_text_for_run(db, run)?);
         let nodes = db
             .workflow_nodes(&run.id)?
             .iter()

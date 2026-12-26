@@ -8,6 +8,8 @@ The roles are `viewer`, `operator`, and `owner`. The local administrator bypasse
 
 Koreograf does not re-check an LDAP session against the directory while the session lives. A user removed from the directory or from a group stays signed in until the session expires. The next sign-in and the next directory sync see the change. Revoking the session ends it immediately.
 
+An API token of an LDAP account is different. Each request with that token looks the user up in the directory with the service account. If the directory no longer has the user, Koreograf rejects the token with 401 `sign_in_is_required` and removes that user's LDAP memberships. If the user is still present, Koreograf updates the LDAP memberships from the current groups before the request continues. A manual membership stays. Local accounts, including the administrator, do not contact the directory. A directory outage answers 503 `directory_is_unreachable` for an LDAP token and does not block a local administrator.
+
 ## Sign-in throttling
 
 Five failed sign-ins for the same normalized username and source address within one minute lock that pair for one minute. The next `POST /api/login` answers `429` with a `Retry-After` header and does not contact the directory. The body keeps `invalid_username_or_password`, so the browser still shows the generic sign-in failure. A correct password from another source still signs in. A successful sign-in clears the counter for its pair. The counters live in memory, are bounded, and reset on restart.
@@ -104,7 +106,7 @@ The secret starts with `koro_` and is stored only as a hash. Send it as `Authori
 
 Team routes still need `X-Team-Id`. A disabled or deleted user cannot use a token. Deleting a user deletes the tokens. Revoking a token does not delete the sessions. A password change ends the user's other sessions but keeps every personal token valid. Revoke a token when it must also stop.
 
-A `read` token may use `GET`, `HEAD`, and `OPTIONS`. Every other method answers 403 `token_is_read_only` before the route and without updating `last_used_at`. `POST /mcp` follows the same rule as `koreograf mcp` over stdio. A read token may initialize, list the tools, and call read tools. A write tool reaches the API guard, answers 403 `token_is_read_only`, and changes nothing. A read token's `initialize` and `tools/list` calls do not update `last_used_at`.
+A `read` token may use `GET`, `HEAD`, and `OPTIONS`. Every other method answers 403 `token_is_read_only` before the route and without updating `last_used_at`. `POST /mcp` follows the same rule as `koreograf mcp` over stdio. A read token may initialize, list the tools, and call read tools. A write tool reaches the API guard, answers 403 `token_is_read_only`, and changes nothing. A read token's `initialize` and `tools/list` calls do not update `last_used_at`. An LDAP account's token still re-checks the directory on those calls.
 
 The first accepted tool call does. A safe route with a protected side effect rejects the read token too. `GET /api/admin/backup` would return `secret.key` and the database. `GET /api/runner/preflight` refreshes the cached report. Both answer the same 403 key even for an administrator. A `write` token keeps the user's full permissions.
 

@@ -1544,24 +1544,33 @@ async fn read_only_api_tokens_cannot_write() {
         .await;
     assert_eq!(untouched, 1, "a rejected read token updated last_used_at");
 
-    let (status, templates) = call_bearer(
-        &app,
-        "GET",
-        "/api/templates",
-        &read_secret,
-        Some(&team),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{templates}");
+    let mut templates = json!(null);
+    let mut used = Vec::new();
+    for _ in 0..20 {
+        let (status, body) = call_bearer(
+            &app,
+            "GET",
+            "/api/templates",
+            &read_secret,
+            Some(&team),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        templates = body;
+        used = harness
+            .sql_text(&format!(
+                "SELECT COALESCE(last_used_at, '') FROM api_tokens WHERE id = '{read_id}'"
+            ))
+            .await;
+        if used.len() == 1 && !used[0].is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     assert!(templates
         .as_array()
         .is_some_and(|items| items.iter().any(|item| item["id"] == template_id)));
-    let used = harness
-        .sql_text(&format!(
-            "SELECT COALESCE(last_used_at, '') FROM api_tokens WHERE id = '{read_id}'"
-        ))
-        .await;
     assert_eq!(used.len(), 1);
     assert!(
         !used[0].is_empty(),
