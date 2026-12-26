@@ -575,7 +575,7 @@ pub fn boot_with(mut cfg: Config, database: DatabaseConfig) -> anyhow::Result<Sh
     runner::scrub_job_dirs(&cfg.data_dir);
     let catalogs = i18n::load(&cfg.web_dir)?;
     let backend = backend::open(&database, &cfg.data_dir)?;
-    let cipher = crypto::load_cipher(&cfg.data_dir)?;
+    let cipher = crypto::load_cipher(&cfg.data_dir, backend.has_encrypted_secrets()?)?;
     seed::seed(backend.as_ref(), &cfg)?;
     cfg.admin_password = None;
     let global_slots = config::effective_max_concurrent_jobs(cfg.max_concurrent_jobs);

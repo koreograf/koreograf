@@ -1544,6 +1544,7 @@ async fn read_only_api_tokens_cannot_write() {
         .await;
     assert_eq!(untouched, 1, "a rejected read token updated last_used_at");
 
+    wait_for_job(&app, &cookie, &team, &relaunch_id).await;
     let mut templates = json!(null);
     let mut used = Vec::new();
     for _ in 0..20 {
