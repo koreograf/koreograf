@@ -10,6 +10,9 @@ pub(crate) const INSERT_CREDENTIAL: &str =
 pub(crate) const LIST_CREDENTIALS: &str =
     "SELECT id, team_id, name, kind, '' AS secret_blob, created_at, auto, disabled
      FROM credentials WHERE team_id = ?1 AND disabled = 0 ORDER BY name";
+pub(crate) const LIST_CREDENTIAL_SECRETS: &str =
+    "SELECT id, team_id, name, kind, secret_blob, created_at, auto, disabled
+     FROM credentials WHERE team_id = ?1 ORDER BY name";
 pub(crate) const NETBOX_CREDENTIALS: &str =
     "SELECT id, team_id, name, kind, secret_blob, created_at, auto, disabled
      FROM credentials WHERE kind = 'netbox'";
@@ -71,6 +74,12 @@ pub(crate) fn insert_credential(c: &Connection, item: &Credential) -> AppResult<
 
 pub(crate) fn list_credentials(c: &Connection, team_id: &str) -> AppResult<Vec<Credential>> {
     sql::sqlite_all(c, LIST_CREDENTIALS, [team_id], |row| row_credential(row))
+}
+
+pub(crate) fn list_credential_secrets(c: &Connection, team_id: &str) -> AppResult<Vec<Credential>> {
+    sql::sqlite_all(c, LIST_CREDENTIAL_SECRETS, [team_id], |row| {
+        row_credential(row)
+    })
 }
 
 pub(crate) fn netbox_credentials(c: &Connection) -> AppResult<Vec<Credential>> {
