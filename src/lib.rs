@@ -162,6 +162,10 @@ pub struct AppState {
     pub(crate) catalogs: i18n::Catalogs,
     pub(crate) workflow_poll: Mutex<Option<(Duration, u64)>>,
     pub(crate) inventory_cache: features::inventories::InventoryCache,
+    /// Exclusive lock per git project id. Sync, checkout discard, and the job
+    /// copy of that project take it, so one checkout is never updated while
+    /// another task copies it. Different projects use different locks.
+    pub(crate) checkout_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 const RUNTIME_TTL: Duration = Duration::from_secs(60);
@@ -401,6 +405,27 @@ impl AppState {
         self.maintenance_since().is_some()
     }
 
+    /// Waits for exclusive access to one project's git checkout.
+    ///
+    /// The map lock is held only while the per-project mutex is looked up.
+    /// A poisoned map still yields the stored mutexes.
+    pub(crate) async fn lock_project_checkout(
+        &self,
+        project_id: &str,
+    ) -> tokio::sync::OwnedMutexGuard<()> {
+        let slot = {
+            let mut locks = match self.checkout_locks.lock() {
+                Ok(locks) => locks,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            locks
+                .entry(project_id.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+                .clone()
+        };
+        slot.lock_owned().await
+    }
+
     pub(crate) fn maintenance_since(&self) -> Option<String> {
         self.migration
             .lock()
@@ -566,6 +591,7 @@ pub fn boot_with(mut cfg: Config, database: DatabaseConfig) -> anyhow::Result<Sh
         catalogs,
         workflow_poll: Mutex::new(None),
         inventory_cache: features::inventories::InventoryCache::default(),
+        checkout_locks: Mutex::new(HashMap::new()),
     });
     // No runner exists before the port opens, so anything still pending or
     // running belongs to the previous process.
