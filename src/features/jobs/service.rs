@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -18,7 +18,8 @@ use crate::Shared;
 use super::model::{Dispatch, LaunchOverrides, LaunchRequest, RelaunchOverrides};
 
 pub fn launch(state: &Shared, req: LaunchRequest) -> AppResult<String> {
-    if state.in_maintenance() {
+    let runtime = state.migration_runtime()?;
+    if runtime.maintenance_since.is_some() {
         return Err(ApiError::bad("maintenance_mode_is_active"));
     }
     let cache_guard = state
@@ -32,9 +33,11 @@ pub fn launch(state: &Shared, req: LaunchRequest) -> AppResult<String> {
         insert_launch_job(state, db, &id, &req, &settings)?
     };
     // Enqueue while the launch still holds the cache lock, so the queue order
-    // matches the order in which the rows were inserted.
+    // matches the order in which the rows were inserted. The migration lock
+    // stays held through the insert and the enqueue.
     let admitted = state.job_queue.enqueue(&id, &team_id);
     drop(cache_guard);
+    drop(runtime);
     let shared = state.clone();
     let job_id = id.clone();
     tokio::spawn(run_queued(shared, job_id, team_id, admitted));
@@ -236,19 +239,14 @@ fn job_is_pending(state: &Shared, job_id: &str) -> bool {
 
 /// Holds a queued job until it can start. Maintenance keeps the place occupied
 /// so a failed copy can start the job afterwards; a job that left `pending`
-/// never starts.
+/// never starts. The wait lasts while maintenance mode is active.
 async fn wait_until_runnable(state: &Shared, job_id: &str) -> bool {
-    let limit = Duration::from_secs(state.cfg.job_timeout_secs.max(1));
-    let deadline = Instant::now() + limit;
     loop {
         if !job_is_pending(state, job_id) {
             return false;
         }
         if !state.in_maintenance() {
             return true;
-        }
-        if Instant::now() >= deadline {
-            return false;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -1486,7 +1484,8 @@ pub fn launch_workflow(
     launched_by: &str,
     trigger: &str,
 ) -> AppResult<String> {
-    if state.in_maintenance() {
+    let runtime = state.migration_runtime()?;
+    if runtime.maintenance_since.is_some() {
         return Err(ApiError::bad("maintenance_mode_is_active"));
     }
     let id = Uuid::new_v4().to_string();
@@ -1502,6 +1501,7 @@ pub fn launch_workflow(
         let db = state.store();
         insert_workflow_run(state, db, &launch)?;
     }
+    drop(runtime);
     let shared = state.clone();
     let run_id = id.clone();
     tokio::spawn(async move {

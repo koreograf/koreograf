@@ -134,6 +134,10 @@ pub struct AppState {
     pub(crate) metrics: features::operations::Metrics,
     /// One backup or restore at a time. Take this before the database lock.
     pub(crate) maintenance: Mutex<()>,
+    /// Serialises a launch with the start of a PostgreSQL migration. A launch
+    /// holds this from the maintenance check through the job insert, and
+    /// `start_migration` holds it from the busy check through the maintenance
+    /// flag.
     pub(crate) migration: Mutex<features::operations::Runtime>,
     /// Serialises a cache clear with the insertion of a new job, so the busy
     /// check cannot miss a launch that happens between the check and the
@@ -394,6 +398,14 @@ impl AppState {
 
     pub(crate) fn in_maintenance(&self) -> bool {
         self.maintenance_since().is_some()
+    }
+
+    pub(crate) fn migration_runtime(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, features::operations::Runtime>, ApiError> {
+        self.migration
+            .lock()
+            .map_err(|_| ApiError::Internal("migration state is damaged".into()))
     }
 
     pub(crate) fn maintenance_since(&self) -> Option<String> {

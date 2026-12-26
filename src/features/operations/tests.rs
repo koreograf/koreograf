@@ -1319,6 +1319,89 @@ mod migration_tests {
         assert!(!state.in_maintenance());
         let _ = fs::remove_dir_all(dir);
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_launch_between_the_busy_check_and_maintenance_is_refused() {
+        let dir = temp_dir("migrate-launch-window");
+        let state = crate::boot(config(&dir)).expect("boot");
+        plant_check(&state);
+        let (template_id, team_id) = {
+            let db = state.db().expect("db");
+            db.query_row(
+                "SELECT id, team_id FROM templates WHERE name = 'Healthcheck'",
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+            )
+            .expect("template")
+        };
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+        {
+            let mut runtime = state.migration.lock().expect("migration");
+            runtime.busy_window = Some(super::super::model::BusyWindow {
+                entered: entered_tx,
+                resume: resume_rx,
+            });
+        }
+        let migrate_state = state.clone();
+        let migrate = tokio::task::spawn_blocking(move || {
+            start_migration(&migrate_state, &admin_user(), "check-1")
+        });
+        entered_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("busy check");
+        let handle = tokio::runtime::Handle::current();
+        let launch_state = state.clone();
+        let launch_thread = std::thread::spawn(move || {
+            let _enter = handle.enter();
+            crate::features::jobs::launch(
+                &launch_state,
+                crate::features::jobs::LaunchRequest {
+                    team_id,
+                    template_id,
+                    extra_vars: serde_json::json!({}),
+                    launched_by: "admin".into(),
+                    trigger: "manual".into(),
+                    workflow_job_id: None,
+                    workflow_node_id: None,
+                    parameters_override: None,
+                    overrides: crate::features::jobs::LaunchOverrides::default(),
+                },
+            )
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(
+            !launch_thread.is_finished(),
+            "launch finished between the busy check and maintenance"
+        );
+        {
+            let db = state.db().expect("db");
+            let count: i64 = db
+                .query_row("SELECT COUNT(*) FROM jobs", [], |row| row.get(0))
+                .expect("count");
+            assert_eq!(count, 0, "launch inserted a job in the migration window");
+        }
+        resume_tx.send(()).expect("resume");
+        migrate.await.expect("join").expect("migration start");
+        let err = launch_thread
+            .join()
+            .expect("launch thread")
+            .expect_err("maintenance");
+        match err {
+            crate::error::ApiError::BadRequest(message) => {
+                assert_eq!(message.key, "maintenance_mode_is_active");
+            }
+            other => panic!("expected bad request, got {other:?}"),
+        }
+        {
+            let db = state.db().expect("db");
+            let count: i64 = db
+                .query_row("SELECT COUNT(*) FROM jobs", [], |row| row.get(0))
+                .expect("count");
+            assert_eq!(count, 0);
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
 }
 
 mod dbmigrate_tests {

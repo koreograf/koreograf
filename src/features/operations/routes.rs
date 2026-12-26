@@ -1615,6 +1615,8 @@ pub(crate) fn start_migration(
             [("field", "id")],
         ));
     }
+    #[cfg(test)]
+    hold_busy_window(&mut runtime);
     let target = match runtime.pending.take() {
         Some(pending) => pending.config,
         None => return Err(ApiError::bad("run_the_checks_again")),
@@ -1632,6 +1634,15 @@ pub(crate) fn start_migration(
     };
     runtime.maintenance_since = Some(started_at);
     Ok(target)
+}
+
+#[cfg(test)]
+fn hold_busy_window(runtime: &mut Runtime) {
+    let Some(window) = runtime.busy_window.take() else {
+        return;
+    };
+    let _ = window.entered.send(());
+    let _ = window.resume.recv();
 }
 
 async fn run_migration(state: Shared, target: crate::PostgresConfig, user: String) {

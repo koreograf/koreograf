@@ -2143,3 +2143,118 @@ async fn a_queued_job_does_not_start_during_maintenance() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_job_starts_after_maintenance_longer_than_the_job_timeout() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("koreograf-queue-timeout-{nanos}"));
+    std::fs::create_dir_all(&dir).expect("dir");
+    let mut cfg = config(&dir);
+    cfg.max_concurrent_jobs = 1;
+    cfg.max_concurrent_jobs_per_team = 1;
+    cfg.job_timeout_secs = 1;
+    let state = crate::boot(cfg).expect("boot");
+    let team_id = team_of(&state);
+    let release = dir.join("release");
+    let started = dir.join("started");
+    let template_id = {
+        let db = state.db().expect("db");
+        let script = format!(
+            "touch '{}'\nwhile [ ! -f '{}' ]; do sleep 1; done\n",
+            started.display(),
+            release.display()
+        );
+        insert_shell(&db, &team_id, None, &script)
+    };
+    let first = launch(
+        &state,
+        LaunchRequest {
+            team_id: team_id.clone(),
+            template_id: template_id.clone(),
+            extra_vars: json!({}),
+            launched_by: "admin".into(),
+            trigger: "manual".into(),
+            workflow_job_id: None,
+            workflow_node_id: None,
+            parameters_override: None,
+            overrides: LaunchOverrides::default(),
+        },
+    )
+    .expect("first");
+    for _ in 0..50 {
+        if started.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(started.exists(), "the first job must start");
+    let second = launch(
+        &state,
+        LaunchRequest {
+            team_id,
+            template_id,
+            extra_vars: json!({}),
+            launched_by: "admin".into(),
+            trigger: "manual".into(),
+            workflow_job_id: None,
+            workflow_node_id: None,
+            parameters_override: None,
+            overrides: LaunchOverrides::default(),
+        },
+    )
+    .expect("second");
+    enter_maintenance(&state);
+    std::fs::write(&release, "go").expect("release");
+    for _ in 0..80 {
+        let status = {
+            let db = state.db().expect("db");
+            crate::features::jobs::store::job(&db, &first)
+                .expect("read")
+                .expect("job")
+                .status
+        };
+        if status != "pending" && status != "running" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(1_300)).await;
+    {
+        let db = state.db().expect("db");
+        let job = crate::features::jobs::store::job(&db, &second)
+            .expect("read")
+            .expect("job");
+        assert_eq!(
+            job.status, "pending",
+            "queued job left pending after the job timeout"
+        );
+    }
+    leave_maintenance(&state);
+    for _ in 0..80 {
+        let status = {
+            let db = state.db().expect("db");
+            crate::features::jobs::store::job(&db, &second)
+                .expect("read")
+                .expect("job")
+                .status
+        };
+        if status != "pending" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    {
+        let db = state.db().expect("db");
+        let job = crate::features::jobs::store::job(&db, &second)
+            .expect("read")
+            .expect("job");
+        assert_ne!(
+            job.status, "pending",
+            "queued job stayed pending after maintenance"
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
