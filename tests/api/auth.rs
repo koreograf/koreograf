@@ -1476,6 +1476,8 @@ async fn read_only_api_tokens_cannot_write() {
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{launched}");
     let relaunch_id = launched["id"].as_str().unwrap().to_string();
+    let finished = wait_for_job(&app, &cookie, &team, &relaunch_id).await;
+    assert_eq!(finished["status"], "successful", "{finished}");
     let (status, denied) = call_bearer(
         &app,
         "POST",
