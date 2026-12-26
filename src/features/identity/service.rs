@@ -30,14 +30,74 @@ pub fn bearer_token(headers: &HeaderMap) -> Option<String> {
         })
 }
 
-pub fn api_token_user(state: &Shared, token: &str) -> AppResult<Option<AuthUser>> {
+pub async fn api_token_user(state: &Shared, token: &str) -> AppResult<Option<AuthUser>> {
     let Some(user) = state.store().user_by_api_token(&hash_api_token(token))? else {
         return Ok(None);
     };
     if user.disabled {
         return Ok(None);
     }
+    revalidate_ldap_token(state, &user).await?;
     Ok(Some(user.into()))
+}
+
+/// Check an LDAP token against the directory without updating `last_used_at`.
+/// MCP read calls use this so `initialize` stays a non-touching request.
+pub async fn revalidate_api_token(state: &Shared, token: &str) -> AppResult<()> {
+    let Some(user) = state
+        .store()
+        .user_by_api_token_peek(&hash_api_token(token))?
+    else {
+        return Err(ApiError::Unauthorized);
+    };
+    if user.disabled {
+        return Err(ApiError::Unauthorized);
+    }
+    revalidate_ldap_token(state, &user).await
+}
+
+async fn revalidate_ldap_token(state: &Shared, user: &User) -> AppResult<()> {
+    if user.auth_source != "ldap" {
+        return Ok(());
+    }
+    let Some(cfg) = crate::features::operations::load(state)?
+        .directory()
+        .cloned()
+    else {
+        sync_ldap_teams(state.store(), &user.id, &[])?;
+        return Err(ApiError::Unauthorized);
+    };
+    match lookup(&cfg, &user.username).await {
+        Ok(Some(identity)) => {
+            sync_ldap_teams(state.store(), &user.id, &identity.groups)?;
+            Ok(())
+        }
+        Ok(None) => {
+            sync_ldap_teams(state.store(), &user.id, &[])?;
+            tracing::warn!(
+                username = %user.username,
+                "LDAP token rejected because the directory no longer has the user"
+            );
+            Err(ApiError::Unauthorized)
+        }
+        Err(err) => ldap_token_lookup_error(&user.username, &err),
+    }
+}
+
+fn ldap_token_lookup_error(username: &str, err: &str) -> AppResult<()> {
+    tracing::warn!(
+        username = %username,
+        error = %err,
+        hint = ldap_failure_hint(err),
+        "LDAP token directory check failed"
+    );
+    if err == "the_ldap_filter_is_invalid" {
+        return Err(ApiError::unavailable("the_ldap_filter_is_invalid"));
+    }
+    if directory_unreachable(err) || err == "ldap_is_not_fully_configured" {
+        return Err(ApiError::DirectoryUnavailable);
+    }
+    Err(ApiError::Unauthorized)
 }
 
 /// True for a live read-only token. Invalid, expired, and disabled accounts
@@ -822,17 +882,7 @@ pub async fn authenticate(
     password: &str,
 ) -> Result<LdapIdentity, String> {
     let filter = validated_filter(cfg, username, password)?;
-    let settings = match connection_settings(cfg) {
-        Ok(settings) => settings,
-        Err(error) => {
-            tracing::warn!(url = %cfg.url, %error, "LDAP TLS setup failed");
-            return Err(format!("ldap tls setup: {error}"));
-        }
-    };
-    let (conn, mut ldap) = LdapConnAsync::with_settings(settings, &cfg.url)
-        .await
-        .map_err(|e| format!("LDAP connection: {e}"))?;
-    ldap3::drive!(conn);
+    let mut ldap = open_directory(cfg).await?;
     service_bind(&mut ldap, cfg).await?;
     let entry = find_user(&mut ldap, cfg, &filter).await?;
     let identity = identify(&mut ldap, cfg, &entry, username, password).await?;
@@ -840,10 +890,46 @@ pub async fn authenticate(
     Ok(identity)
 }
 
+/// Look a user up with the service account. No password bind, so an API
+/// token can re-check the directory after sign-in.
+pub async fn lookup(cfg: &LdapConfig, username: &str) -> Result<Option<LdapIdentity>, String> {
+    let filter = configured_filter(cfg, username)?;
+    let mut ldap = open_directory(cfg).await?;
+    service_bind(&mut ldap, cfg).await?;
+    match find_user(&mut ldap, cfg, &filter).await {
+        Ok(entry) => {
+            let identity = identity_from_entry(&mut ldap, cfg, &entry, username).await;
+            let _ = ldap.unbind().await;
+            Ok(Some(identity))
+        }
+        Err(err) if err == "the_user_was_not_found_uniquely" => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+async fn open_directory(cfg: &LdapConfig) -> Result<ldap3::Ldap, String> {
+    let settings = match connection_settings(cfg) {
+        Ok(settings) => settings,
+        Err(error) => {
+            tracing::warn!(url = %cfg.url, %error, "LDAP TLS setup failed");
+            return Err(format!("ldap tls setup: {error}"));
+        }
+    };
+    let (conn, ldap) = LdapConnAsync::with_settings(settings, &cfg.url)
+        .await
+        .map_err(|e| format!("LDAP connection: {e}"))?;
+    ldap3::drive!(conn);
+    Ok(ldap)
+}
+
 fn validated_filter(cfg: &LdapConfig, username: &str, password: &str) -> Result<String, String> {
     if password.is_empty() {
         return Err("empty_password".into());
     }
+    configured_filter(cfg, username)
+}
+
+fn configured_filter(cfg: &LdapConfig, username: &str) -> Result<String, String> {
     // An empty service password is an unauthenticated bind. Some directories
     // accept it and then search as anonymous.
     if cfg.bind_dn.is_empty() || cfg.user_base.is_empty() || cfg.bind_password.is_empty() {
@@ -904,39 +990,45 @@ async fn identify(
     username: &str,
     password: &str,
 ) -> Result<LdapIdentity, String> {
-    let user_dn = entry.dn.clone();
+    ldap.simple_bind(&entry.dn, password)
+        .await
+        .map_err(|e| format!("LDAP bind failed: {e}"))?
+        .success()
+        .map_err(|_| "ldap_rejected_the_password".to_string())?;
+    // The user bind only checks the password. Group entries are often
+    // readable by the service account alone, so search as that account.
+    Ok(identity_from_entry(ldap, cfg, entry, username).await)
+}
+
+async fn identity_from_entry(
+    ldap: &mut ldap3::Ldap,
+    cfg: &LdapConfig,
+    entry: &SearchEntry,
+    username: &str,
+) -> LdapIdentity {
     let mut groups = attr_values(entry, &cfg.group_attr);
     if groups.is_empty() && !cfg.group_attr.eq_ignore_ascii_case("memberOf") {
         groups = attr_values(entry, "memberOf");
     }
     let (account, from_directory) = directory_username(entry, &cfg.username_attr, username);
-    let display = first_attr(entry, "displayName")
-        .or_else(|| first_attr(entry, "cn"))
-        .unwrap_or_else(|| account.clone());
-
-    ldap.simple_bind(&user_dn, password)
-        .await
-        .map_err(|e| format!("LDAP bind failed: {e}"))?
-        .success()
-        .map_err(|_| "ldap_rejected_the_password".to_string())?;
     if !from_directory {
         tracing::warn!(
             attribute = %cfg.username_attr,
             "LDAP username attribute is missing, so the entered login is the account name"
         );
     }
-
-    // The user bind only checks the password. Group entries are often
-    // readable by the service account alone, so search as that account.
+    let display = first_attr(entry, "displayName")
+        .or_else(|| first_attr(entry, "cn"))
+        .unwrap_or_else(|| account.clone());
     if groups.is_empty() {
-        groups = groups_as_service(ldap, cfg, &user_dn, &account).await;
+        groups = groups_as_service(ldap, cfg, &entry.dn, &account).await;
     }
-    Ok(LdapIdentity {
+    LdapIdentity {
         username: account,
         display_name: display,
         email: first_attr(entry, "mail"),
         groups,
-    })
+    }
 }
 
 fn connection_settings(cfg: &LdapConfig) -> Result<LdapConnSettings, String> {

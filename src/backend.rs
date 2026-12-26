@@ -156,6 +156,7 @@ pub(crate) trait Backend: Send + Sync {
     fn user_by_username(&self, username: &str) -> AppResult<Option<User>>;
     fn user_by_session(&self, token: &str) -> AppResult<Option<User>>;
     fn user_by_api_token(&self, token_hash: &str) -> AppResult<Option<User>>;
+    fn user_by_api_token_peek(&self, token_hash: &str) -> AppResult<Option<User>>;
     fn api_token_read_only(&self, token_hash: &str) -> AppResult<bool>;
     fn create_session(
         &self,
@@ -826,6 +827,18 @@ impl Backend for SqliteBackend {
             self.try_with_write(|conn| {
                 identity_store::touch_api_token(conn, &found.token_id, &now)
             })?;
+        }
+        Ok(Some(found.user))
+    }
+
+    fn user_by_api_token_peek(&self, token_hash: &str) -> AppResult<Option<User>> {
+        let Some(found) =
+            self.with_read(|conn| identity_store::api_token_lookup(conn, token_hash))?
+        else {
+            return Ok(None);
+        };
+        if db::has_expired(found.expires_at.as_deref()) {
+            return Err(ApiError::TokenExpired);
         }
         Ok(Some(found.user))
     }
@@ -2609,6 +2622,26 @@ impl Backend for PostgresBackend {
                     .await
                     .map_err(ApiError::from)
             })?;
+        }
+        Ok(Some(identity_store::row_user(&row)?))
+    }
+
+    fn user_by_api_token_peek(&self, token_hash: &str) -> AppResult<Option<User>> {
+        let row = self.with_client(|client| async move {
+            client
+                .query_opt(
+                    &store::sql::postgres(identity_store::USER_BY_API_TOKEN),
+                    &[&token_hash],
+                )
+                .await
+                .map_err(ApiError::from)
+        })?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let expires_at: Option<String> = row.try_get(10)?;
+        if db::has_expired(expires_at.as_deref()) {
+            return Err(ApiError::TokenExpired);
         }
         Ok(Some(identity_store::row_user(&row)?))
     }
