@@ -1347,13 +1347,17 @@ pub struct DownloadQuery {
 pub(super) struct MaintenanceResponse {
     active: bool,
     since: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'static str>,
 }
 
 impl MaintenanceResponse {
-    fn new(since: Option<String>) -> Self {
+    fn new(since: Option<String>, reason: Option<&'static str>) -> Self {
+        let active = since.is_some();
         Self {
-            active: since.is_some(),
+            active,
             since,
+            reason: if active { reason } else { None },
         }
     }
 }
@@ -1489,7 +1493,10 @@ fn migration_lock(state: &Shared) -> AppResult<std::sync::MutexGuard<'_, Runtime
 }
 
 pub async fn maintenance_status(State(state): State<Shared>) -> Json<MaintenanceResponse> {
-    Json(MaintenanceResponse::new(state.maintenance_since()))
+    Json(MaintenanceResponse::new(
+        state.maintenance_since(),
+        state.maintenance_reason(),
+    ))
 }
 
 pub async fn database_status(
@@ -1501,7 +1508,10 @@ pub async fn database_status(
     Ok(Json(DatabaseStatusResponse {
         engine: state.engine(),
         supported: state.engine() == "sqlite",
-        maintenance: MaintenanceResponse::new(runtime.maintenance_since.clone()),
+        maintenance: MaintenanceResponse::new(
+            runtime.maintenance_since.clone(),
+            runtime.maintenance_reason,
+        ),
         migration: runtime.status.clone(),
     }))
 }
@@ -1622,6 +1632,7 @@ fn start_migration(state: &Shared, user: &AuthUser, id: &str) -> AppResult<crate
         ..MigrationStatus::default()
     };
     runtime.maintenance_since = Some(started_at);
+    runtime.maintenance_reason = Some("migration");
     Ok(target)
 }
 
@@ -1697,6 +1708,7 @@ fn fail_migration(state: &Shared, user: &str, host: &str) {
         runtime.status.finished_at = Some(db::now());
         runtime.status.error = Some("database_migration_failed");
         runtime.maintenance_since = None;
+        runtime.maintenance_reason = None;
     }
     tracing::error!(
         user = %user,

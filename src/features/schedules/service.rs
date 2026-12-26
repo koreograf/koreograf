@@ -688,6 +688,9 @@ async fn fire(
     count: i64,
     at: Timestamp,
 ) -> AppResult<()> {
+    if state.in_maintenance() {
+        return Ok(());
+    }
     let actor = launch_actor(item);
     let allowed = {
         let db = state.store();
@@ -706,6 +709,10 @@ async fn fire(
         Err(ApiError::bad("schedule_needs_a_new_owner"))
     };
     if let Err(err) = &started {
+        if jobs::maintenance_refused(err) {
+            tracing::warn!(schedule = %item.id, error = %err, "schedule did not start");
+            return Ok(());
+        }
         if allowed {
             tracing::warn!(schedule = %item.id, error = %err, "schedule did not start");
         }

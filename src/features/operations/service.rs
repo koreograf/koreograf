@@ -1031,21 +1031,69 @@ impl Drop for StagedKey {
 }
 
 pub(crate) fn restore(state: &Shared, bytes: &[u8]) -> AppResult<()> {
-    let _maintenance = lock_maintenance(state)?;
+    let _lock = lock_maintenance(state)?;
+    let _mode = RestoreMaintenance::begin(state)?;
+    restore_under_maintenance(state, bytes)
+}
+
+struct RestoreMaintenance<'a> {
+    state: &'a Shared,
+}
+
+impl RestoreMaintenance<'_> {
+    fn begin(state: &Shared) -> AppResult<RestoreMaintenance<'_>> {
+        state.begin_maintenance()?;
+        Ok(RestoreMaintenance { state })
+    }
+}
+
+impl Drop for RestoreMaintenance<'_> {
+    fn drop(&mut self) {
+        self.state.end_maintenance();
+    }
+}
+
+fn restore_under_maintenance(state: &Shared, bytes: &[u8]) -> AppResult<()> {
+    state.restore_enter_pause.pause_after_busy();
     let incoming = prepare_incoming(&state.cfg.data_dir, bytes)?;
     let current_key = read_key(&state.cfg.data_dir)?;
-    if state.store().busy()? {
+    wait_for_inflight_starts(state)?;
+    if restore_blocked(state)? {
         return Err(ApiError::bad("backup.still_running"));
     }
+    state.restore_pause.pause_after_busy();
+    replace_from_backup(state, &incoming, &current_key)
+}
+
+fn wait_for_inflight_starts(state: &Shared) -> AppResult<()> {
+    let _starts = state
+        .cache
+        .lock()
+        .map_err(|_| ApiError::Internal("cache lock is damaged".into()))?;
+    Ok(())
+}
+
+fn restore_blocked(state: &Shared) -> AppResult<bool> {
+    if state.store().busy()? {
+        return Ok(true);
+    }
+    let procs = state
+        .procs
+        .lock()
+        .map_err(|_| ApiError::Internal("job state is damaged".into()))?;
+    Ok(!procs.is_empty())
+}
+
+fn replace_from_backup(state: &Shared, incoming: &Incoming, current_key: &[u8]) -> AppResult<()> {
     let snapshot = state
         .cfg
         .data_dir
         .join(format!("backup-{}.db", Uuid::new_v4()));
     let _cleanup = TempPath(snapshot.clone());
     state.store().export_sqlite(&snapshot)?;
-    let previous = snapshot_zip_from_file(&snapshot, &current_key, &state.cfg.data_dir, false)?;
+    let previous = snapshot_zip_from_file(&snapshot, current_key, &state.cfg.data_dir, false)?;
     write_private(&state.cfg.data_dir.join("restore-previous.zip"), &previous)?;
-    apply_restore(state, &incoming, &snapshot, &current_key)
+    apply_restore(state, incoming, &snapshot, current_key)
 }
 
 fn apply_restore(

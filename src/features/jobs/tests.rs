@@ -1990,3 +1990,65 @@ fn the_workflow_idle_limit_follows_the_job_timeout() {
     assert_eq!(idle_limit(60, interval), 300);
     assert_eq!(idle_limit(60, Duration::from_millis(10)), 12_000);
 }
+
+#[test]
+fn maintenance_refuses_template_and_workflow_launches() {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("koreograf-maint-launch-{nanos}"));
+    let state = crate::boot(config(&dir)).expect("boot");
+    let team_id = team_of(&state);
+    let (template_id, workflow_id) = {
+        let db = state.db().expect("db");
+        let template_id: String = db
+            .query_row(
+                "SELECT id FROM templates WHERE name = 'Healthcheck'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("template");
+        let workflow_id: String = db
+            .query_row(
+                "SELECT id FROM workflows WHERE name = 'Self-Heal Ablauf'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("workflow");
+        (template_id, workflow_id)
+    };
+    state.begin_maintenance().expect("maintenance");
+    let launch_err = launch(
+        &state,
+        LaunchRequest {
+            team_id: team_id.clone(),
+            template_id,
+            extra_vars: json!({}),
+            launched_by: "admin".into(),
+            trigger: "manual".into(),
+            workflow_job_id: None,
+            workflow_node_id: None,
+            parameters_override: None,
+            overrides: LaunchOverrides::default(),
+        },
+    )
+    .expect_err("template launch");
+    assert!(
+        launch_err
+            .to_string()
+            .contains("maintenance_mode_is_active"),
+        "{launch_err}"
+    );
+    let workflow_err =
+        launch_workflow(&state, &team_id, &workflow_id, json!({}), "admin", "manual")
+            .expect_err("workflow launch");
+    assert!(
+        workflow_err
+            .to_string()
+            .contains("maintenance_mode_is_active"),
+        "{workflow_err}"
+    );
+    state.end_maintenance();
+    let _ = std::fs::remove_dir_all(dir);
+}

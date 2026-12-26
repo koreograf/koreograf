@@ -46,7 +46,7 @@ mod tls;
 mod tofu_events;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
@@ -112,6 +112,50 @@ pub fn clear_inventory_cache(state: &Shared) {
     state.inventory_cache.clear_static();
 }
 
+#[cfg(feature = "test-helpers")]
+pub fn arm_restore_pause_for_test(state: &Shared) {
+    state.restore_pause.arm();
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn wait_restore_paused_for_test(state: &Shared) -> bool {
+    state
+        .restore_pause
+        .wait_until_paused(Duration::from_secs(10))
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn release_restore_pause_for_test(state: &Shared) {
+    state.restore_pause.release();
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn arm_restore_enter_pause_for_test(state: &Shared) {
+    state.restore_enter_pause.arm();
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn wait_restore_enter_paused_for_test(state: &Shared) -> bool {
+    state
+        .restore_enter_pause
+        .wait_until_paused(Duration::from_secs(10))
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn release_restore_enter_pause_for_test(state: &Shared) {
+    state.restore_enter_pause.release();
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn queue_pending_job_for_test(state: &Shared, team_id: &str) -> Result<String, ApiError> {
+    features::jobs::queue_pending_job_for_test(state, team_id)
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn job_status_for_test(state: &Shared, job_id: &str) -> Result<Option<String>, ApiError> {
+    Ok(state.store().job(job_id)?.map(|job| job.status))
+}
+
 /// Makes the next restore fail while installing the backup key.
 #[cfg(feature = "test-helpers")]
 pub fn fail_next_restore_install_key(data_dir: &std::path::Path) {
@@ -140,6 +184,10 @@ pub struct AppState {
     /// One backup or restore at a time. Take this before the database lock.
     pub(crate) maintenance: Mutex<()>,
     pub(crate) migration: Mutex<features::operations::Runtime>,
+    /// Test pause after the restore busy check. Production leaves it idle.
+    pub(crate) restore_pause: RestorePause,
+    /// Test pause after restore enters maintenance. Production leaves it idle.
+    pub(crate) restore_enter_pause: RestorePause,
     /// Serialises a cache clear with the insertion of a new job, so the busy
     /// check cannot miss a launch that happens between the check and the
     /// delete.
@@ -166,6 +214,70 @@ pub struct AppState {
     /// copy of that project take it, so one checkout is never updated while
     /// another task copies it. Different projects use different locks.
     pub(crate) checkout_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+/// Holds a restore after its busy check so a test can race a launch.
+#[derive(Default)]
+pub(crate) struct RestorePause {
+    state: Mutex<RestorePauseState>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct RestorePauseState {
+    armed: bool,
+    paused: bool,
+    released: bool,
+}
+
+impl RestorePause {
+    pub(crate) fn pause_after_busy(&self) {
+        let Ok(mut guard) = self.state.lock() else {
+            return;
+        };
+        if !guard.armed {
+            return;
+        }
+        guard.paused = true;
+        self.ready.notify_all();
+        while !guard.released {
+            let Ok(next) = self.ready.wait(guard) else {
+                return;
+            };
+            guard = next;
+        }
+        *guard = RestorePauseState::default();
+    }
+
+    #[cfg(any(test, feature = "test-helpers"))]
+    fn arm(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            *guard = RestorePauseState {
+                armed: true,
+                paused: false,
+                released: false,
+            };
+        }
+    }
+
+    #[cfg(any(test, feature = "test-helpers"))]
+    fn wait_until_paused(&self, timeout: Duration) -> bool {
+        let Ok(guard) = self.state.lock() else {
+            return false;
+        };
+        let waited = self
+            .ready
+            .wait_timeout_while(guard, timeout, |state| !state.paused);
+        waited.is_ok_and(|(state, _)| state.paused)
+    }
+
+    #[cfg(any(test, feature = "test-helpers"))]
+    fn release(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.released = true;
+            self.ready.notify_all();
+        }
+    }
 }
 
 const RUNTIME_TTL: Duration = Duration::from_secs(60);
@@ -433,6 +545,33 @@ impl AppState {
             .and_then(|runtime| runtime.maintenance_since.clone())
     }
 
+    pub(crate) fn begin_maintenance(&self) -> Result<(), ApiError> {
+        let mut runtime = self
+            .migration
+            .lock()
+            .map_err(|_| ApiError::Internal("migration state is damaged".into()))?;
+        if runtime.maintenance_since.is_some() {
+            return Err(ApiError::bad("maintenance_mode_is_active"));
+        }
+        runtime.maintenance_since = Some(db::now());
+        runtime.maintenance_reason = Some("restore");
+        Ok(())
+    }
+
+    pub(crate) fn end_maintenance(&self) {
+        if let Ok(mut runtime) = self.migration.lock() {
+            runtime.maintenance_since = None;
+            runtime.maintenance_reason = None;
+        }
+    }
+
+    pub(crate) fn maintenance_reason(&self) -> Option<&'static str> {
+        self.migration.lock().ok().and_then(|runtime| {
+            runtime.maintenance_since.as_ref()?;
+            runtime.maintenance_reason
+        })
+    }
+
     pub(crate) fn set_preflight_report(&self, report: preflight::Report) {
         let runtime = if report.runtime.responding {
             report.runtime.binary.clone()
@@ -591,6 +730,8 @@ pub fn boot_with(mut cfg: Config, database: DatabaseConfig) -> anyhow::Result<Sh
         metrics: features::operations::Metrics::new(),
         maintenance: Mutex::new(()),
         migration: Mutex::new(features::operations::Runtime::default()),
+        restore_pause: RestorePause::default(),
+        restore_enter_pause: RestorePause::default(),
         cache: Mutex::new(()),
         procs: Mutex::new(HashMap::new()),
         dropped_events: Mutex::new(HashMap::new()),

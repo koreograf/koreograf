@@ -331,6 +331,516 @@ async fn restore_refuses_a_corrupt_database_with_a_specific_error() {
     assert!(!std::path::Path::new(&dir)
         .join("restore-previous.zip")
         .exists());
+    let (status, maintenance, _) = call(&app, "GET", "/api/v1/maintenance", None, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{maintenance}");
+    assert_eq!(maintenance["active"], false);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(feature = "test-helpers")]
+struct RestorePauseRelease(koreograf::Shared);
+
+#[cfg(feature = "test-helpers")]
+impl Drop for RestorePauseRelease {
+    fn drop(&mut self) {
+        koreograf::release_restore_pause_for_test(&self.0);
+    }
+}
+
+#[cfg(feature = "test-helpers")]
+#[tokio::test(flavor = "multi_thread")]
+async fn restore_refuses_starts_after_the_busy_check() {
+    let harness = TestApp::boot("backup-restore-race", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+    let state = harness.state.clone();
+
+    let (status, me, cookie) = call(
+        &app,
+        "POST",
+        "/api/v1/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().expect("team").to_string();
+
+    let (status, templates, _) = call(
+        &app,
+        "GET",
+        "/api/templates",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{templates}");
+    let template_id = templates
+        .as_array()
+        .expect("templates")
+        .iter()
+        .find(|item| item["name"] == "Healthcheck")
+        .expect("healthcheck")["id"]
+        .as_str()
+        .expect("template id")
+        .to_string();
+
+    let (status, workflows, _) = call(
+        &app,
+        "GET",
+        "/api/workflows",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{workflows}");
+    let workflow_id = workflows
+        .as_array()
+        .expect("workflows")
+        .iter()
+        .find(|item| item["name"] == "Self-Heal Ablauf")
+        .expect("workflow")["id"]
+        .as_str()
+        .expect("workflow id")
+        .to_string();
+
+    let (status, hooks, _) =
+        call(&app, "GET", "/api/hooks", Some(&cookie), Some(&team), None).await;
+    assert_eq!(status, StatusCode::OK, "{hooks}");
+    let hook = hooks
+        .as_array()
+        .expect("hooks")
+        .iter()
+        .find(|item| item["name"] == "DiskSpaceLow")
+        .expect("hook");
+    let hook_id = hook["id"].as_str().expect("hook id").to_string();
+    let token = hook["token"].as_str().expect("hook token").to_string();
+
+    let (status, archive, _) = call_raw(
+        &app,
+        "GET",
+        "/api/v1/admin/backup",
+        Some(&cookie),
+        &[],
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    koreograf::arm_restore_pause_for_test(&state);
+    let _release = RestorePauseRelease(state.clone());
+    let restore_app = app.clone();
+    let restore_cookie = cookie.clone();
+    let restore = tokio::spawn(async move {
+        call_raw(
+            &restore_app,
+            "POST",
+            "/api/v1/admin/backup",
+            Some(&restore_cookie),
+            &[("x-restore-confirm", "ERSETZEN")],
+            Some(archive),
+        )
+        .await
+    });
+    let pause_state = state.clone();
+    let paused =
+        tokio::task::spawn_blocking(move || koreograf::wait_restore_paused_for_test(&pause_state))
+            .await
+            .expect("pause wait");
+    assert!(paused, "restore did not pause after the busy check");
+
+    let (status, maintenance, _) = call(&app, "GET", "/api/v1/maintenance", None, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{maintenance}");
+    assert_eq!(maintenance["active"], true);
+
+    let (status, launched, _) = call(
+        &app,
+        "POST",
+        &format!("/api/templates/{template_id}/launch"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{launched}");
+    assert_eq!(launched["error"], "maintenance_mode_is_active");
+
+    let (status, workflow, _) = call(
+        &app,
+        "POST",
+        &format!("/api/workflows/{workflow_id}/launch"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"extra_vars": {}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{workflow}");
+    assert_eq!(workflow["error"], "maintenance_mode_is_active");
+
+    let (status, delivered, _) = call(
+        &app,
+        "POST",
+        &format!("/hooks/{hook_id}/{token}"),
+        None,
+        None,
+        Some(json!({
+            "alerts": [{
+                "status": "firing",
+                "labels": {"alertname": "DiskSpaceLow"}
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{delivered}");
+    assert_eq!(delivered["error"], "maintenance_mode_is_active");
+
+    let queued = koreograf::queue_pending_job_for_test(&state, &team).expect("queue");
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    assert_eq!(
+        koreograf::job_status_for_test(&state, &queued)
+            .expect("status")
+            .as_deref(),
+        Some("pending")
+    );
+
+    drop(_release);
+    let (status, restored, _) = restore.await.expect("restore task");
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&restored)
+    );
+    let (status, maintenance, _) = call(&app, "GET", "/api/v1/maintenance", None, None, None).await;
+    assert_eq!(status, StatusCode::OK, "{maintenance}");
+    assert_eq!(maintenance["active"], false);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(feature = "test-helpers")]
+struct RestoreEnterPauseRelease(koreograf::Shared);
+
+#[cfg(feature = "test-helpers")]
+impl Drop for RestoreEnterPauseRelease {
+    fn drop(&mut self) {
+        koreograf::release_restore_enter_pause_for_test(&self.0);
+    }
+}
+
+#[cfg(feature = "test-helpers")]
+async fn login_admin(app: &axum::Router) -> (String, String) {
+    let (status, me, cookie) = call(
+        app,
+        "POST",
+        "/api/v1/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().expect("team").to_string();
+    (cookie, team)
+}
+
+#[cfg(feature = "test-helpers")]
+async fn shell_template(
+    app: &axum::Router,
+    cookie: &str,
+    team: &str,
+    name: &str,
+    script: &str,
+) -> String {
+    let (status, template, _) = call(
+        app,
+        "POST",
+        "/api/templates",
+        Some(cookie),
+        Some(team),
+        Some(json!({
+            "name": name,
+            "tool": "shell",
+            "entrypoint": "",
+            "spec": {"script": script}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{template}");
+    template["id"].as_str().expect("template id").to_string()
+}
+
+#[cfg(feature = "test-helpers")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_restore_does_not_fail_a_running_workflow() {
+    let harness = TestApp::boot("backup-restore-workflow", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+    let state = harness.state.clone();
+    let (cookie, team) = login_admin(&app).await;
+    let first = shell_template(&app, &cookie, &team, "First node", "sleep 2\n").await;
+    let second = shell_template(&app, &cookie, &team, "Second node", "true\n").await;
+    let (status, workflow, _) = call(
+        &app,
+        "POST",
+        "/api/workflows",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Two node run",
+            "description": "",
+            "graph": {
+                "nodes": [
+                    {"id": "first", "template_id": first, "name": "first"},
+                    {"id": "second", "template_id": second, "name": "second"}
+                ],
+                "edges": [{"from": "first", "to": "second", "when": "success"}]
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{workflow}");
+    let workflow_id = workflow["id"].as_str().expect("workflow id").to_string();
+    let (status, run, _) = call(
+        &app,
+        "POST",
+        &format!("/api/workflows/{workflow_id}/launch"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"extra_vars": {}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{run}");
+    let run_id = run["id"].as_str().expect("run id").to_string();
+    let archive = download_backup(&app, &cookie).await;
+
+    koreograf::arm_restore_enter_pause_for_test(&state);
+    let _release = RestoreEnterPauseRelease(state.clone());
+    let restore_app = app.clone();
+    let restore_cookie = cookie.clone();
+    let restore = tokio::spawn(async move {
+        call_raw(
+            &restore_app,
+            "POST",
+            "/api/v1/admin/backup",
+            Some(&restore_cookie),
+            &[("x-restore-confirm", "ERSETZEN")],
+            Some(archive),
+        )
+        .await
+    });
+    let pause_state = state.clone();
+    let paused = tokio::task::spawn_blocking(move || {
+        koreograf::wait_restore_enter_paused_for_test(&pause_state)
+    })
+    .await
+    .expect("pause wait");
+    assert!(paused, "restore did not pause after entering maintenance");
+
+    let mut first_done = false;
+    for _ in 0..40 {
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        let (status, live, _) = call(
+            &app,
+            "GET",
+            &format!("/api/workflow-jobs/{run_id}"),
+            Some(&cookie),
+            Some(&team),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{live}");
+        assert_ne!(live["status"], "failed", "{live}");
+        let first_phase = live["nodes"]
+            .as_array()
+            .and_then(|nodes| nodes.iter().find(|node| node["node_id"] == "first"))
+            .map(|node| node["phase"].as_str().unwrap_or(""))
+            .unwrap_or("");
+        if first_phase == "successful" {
+            first_done = true;
+            break;
+        }
+    }
+    assert!(first_done, "the first workflow node did not finish");
+    tokio::time::sleep(std::time::Duration::from_millis(900)).await;
+    let (status, live, _) = call(
+        &app,
+        "GET",
+        &format!("/api/workflow-jobs/{run_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{live}");
+    assert_eq!(live["status"], "running", "{live}");
+    let second_node = live["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|node| node["node_id"] == "second")
+        .expect("second node");
+    assert_ne!(second_node["phase"], "failed", "{live}");
+    assert!(second_node["job_id"].is_null(), "{live}");
+
+    drop(_release);
+    let (status, refused, _) = restore.await.expect("restore task");
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        String::from_utf8_lossy(&refused)
+    );
+    let refused: serde_json::Value = serde_json::from_slice(&refused).expect("error body");
+    assert_eq!(refused["error"], "backup.still_running");
+    let finished = wait_for_workflow(&app, &cookie, &team, &run_id).await;
+    assert_eq!(finished["status"], "successful", "{finished}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(feature = "test-helpers")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_due_schedule_is_kept_during_a_refused_restore() {
+    let harness = TestApp::boot("backup-restore-schedule", Options::default());
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+    let state = harness.state.clone();
+    let (cookie, team) = login_admin(&app).await;
+    let busy = shell_template(&app, &cookie, &team, "Busy job", "sleep 30\n").await;
+    let scheduled = shell_template(&app, &cookie, &team, "Scheduled job", "echo scheduled\n").await;
+    let (status, launched, _) = call(
+        &app,
+        "POST",
+        &format!("/api/templates/{busy}/launch"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{launched}");
+    let busy_id = launched["id"].as_str().expect("job id").to_string();
+    let tomorrow = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24))
+        .strftime("%Y-%m-%d")
+        .to_string();
+    let (status, created, _) = call(
+        &app,
+        "POST",
+        &format!("/api/templates/{scheduled}/schedules"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Due now",
+            "timezone": "UTC",
+            "start_date": tomorrow,
+            "start_time": "00:00",
+            "frequency": "once",
+            "end_kind": "never"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let schedule_id = created["id"].as_str().expect("schedule id").to_string();
+    let yesterday = (jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24))
+        .strftime("%Y-%m-%d")
+        .to_string();
+    let due_at = format!("{yesterday}T00:00:00Z");
+    harness
+        .execute_sql(&format!(
+            "UPDATE schedules SET start_date = '{yesterday}', start_time = '00:00', \
+             next_run_at = '{due_at}', occurrence_count = 0 WHERE id = '{schedule_id}'"
+        ))
+        .await;
+    let archive = download_backup(&app, &cookie).await;
+
+    koreograf::arm_restore_enter_pause_for_test(&state);
+    let _release = RestoreEnterPauseRelease(state.clone());
+    let restore_app = app.clone();
+    let restore_cookie = cookie.clone();
+    let restore = tokio::spawn(async move {
+        call_raw(
+            &restore_app,
+            "POST",
+            "/api/v1/admin/backup",
+            Some(&restore_cookie),
+            &[("x-restore-confirm", "ERSETZEN")],
+            Some(archive),
+        )
+        .await
+    });
+    let pause_state = state.clone();
+    let paused = tokio::task::spawn_blocking(move || {
+        koreograf::wait_restore_enter_paused_for_test(&pause_state)
+    })
+    .await
+    .expect("pause wait");
+    assert!(paused, "restore did not pause after entering maintenance");
+
+    koreograf::run_schedule_pass(&state)
+        .await
+        .expect("schedule pass");
+    let (status, listed, _) = call(
+        &app,
+        "GET",
+        &format!("/api/templates/{scheduled}/schedules"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let row = listed
+        .as_array()
+        .expect("schedules")
+        .iter()
+        .find(|item| item["id"] == schedule_id)
+        .expect("schedule");
+    assert_eq!(row["next_run_at"], due_at, "{listed}");
+    assert!(row["missed_at"].is_null(), "{listed}");
+    let (status, jobs, _) = call(&app, "GET", "/api/jobs", Some(&cookie), Some(&team), None).await;
+    assert_eq!(status, StatusCode::OK, "{jobs}");
+    assert!(scheduled_jobs(&jobs, &scheduled).is_empty(), "{jobs}");
+
+    drop(_release);
+    let (status, refused, _) = restore.await.expect("restore task");
+    assert_eq!(
+        status,
+        StatusCode::BAD_REQUEST,
+        "{}",
+        String::from_utf8_lossy(&refused)
+    );
+    let refused: serde_json::Value = serde_json::from_slice(&refused).expect("error body");
+    assert_eq!(refused["error"], "backup.still_running");
+
+    koreograf::run_schedule_pass(&state)
+        .await
+        .expect("schedule pass after restore");
+    let (status, jobs, _) = call(&app, "GET", "/api/jobs", Some(&cookie), Some(&team), None).await;
+    assert_eq!(status, StatusCode::OK, "{jobs}");
+    let started = scheduled_jobs(&jobs, &scheduled);
+    assert_eq!(started.len(), 1, "{jobs}");
+    let job_id = started[0]["id"]
+        .as_str()
+        .expect("scheduled job")
+        .to_string();
+    let finished = wait_for_job(&app, &cookie, &team, &job_id).await;
+    assert_eq!(finished["status"], "successful", "{finished}");
+    let (status, canceled, _) = call(
+        &app,
+        "POST",
+        &format!("/api/jobs/{busy_id}/cancel"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{canceled}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
