@@ -507,6 +507,18 @@ impl AppState {
     }
 
     #[cfg(feature = "test-helpers")]
+    pub fn set_workflow_node_for_test(
+        &self,
+        workflow_job_id: &str,
+        node_id: &str,
+        phase: &str,
+        job_id: Option<&str>,
+    ) -> Result<(), ApiError> {
+        self.store()
+            .set_workflow_node(workflow_job_id, node_id, phase, job_id)
+    }
+
+    #[cfg(feature = "test-helpers")]
     pub fn set_workflow_poll_for_test(&self, interval: Duration, limit: u64) {
         if let Ok(mut poll) = self.workflow_poll.lock() {
             *poll = Some((interval, limit));

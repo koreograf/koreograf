@@ -1170,3 +1170,513 @@ async fn workflow_status_writes_skip_terminal_runs() {
         assert_workflow_status_writes_skip_terminal_runs(&harness).await;
     }
 }
+
+async fn login_admin(app: &axum::Router) -> (String, String) {
+    let (status, me, cookie) = call(
+        app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().unwrap().to_string();
+    (cookie, team)
+}
+
+async fn shell_template(
+    app: &axum::Router,
+    cookie: &str,
+    team: &str,
+    name: &str,
+    script: &str,
+) -> String {
+    let (status, template, _) = call(
+        app,
+        "POST",
+        "/api/templates",
+        Some(cookie),
+        Some(team),
+        Some(json!({
+            "name": name,
+            "tool": "shell",
+            "no_environment": true,
+            "spec": {"script": script}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{template}");
+    template["id"].as_str().unwrap().to_string()
+}
+
+fn two_node_graph(first: &str, second: &str) -> serde_json::Value {
+    json!({
+        "nodes": [
+            {"id": "a", "template_id": first, "name": "A"},
+            {"id": "b", "template_id": second, "name": "B"}
+        ],
+        "edges": [{"from": "a", "to": "b", "when": "success"}]
+    })
+}
+
+fn three_node_graph(first: &str, second: &str, third: &str) -> serde_json::Value {
+    json!({
+        "nodes": [
+            {"id": "a", "template_id": first, "name": "A"},
+            {"id": "b", "template_id": second, "name": "B"},
+            {"id": "c", "template_id": third, "name": "C"}
+        ],
+        "edges": [
+            {"from": "a", "to": "b", "when": "success"},
+            {"from": "b", "to": "c", "when": "success"}
+        ]
+    })
+}
+
+async fn wait_until_node_running(
+    app: &axum::Router,
+    cookie: &str,
+    team: &str,
+    run_id: &str,
+    node_id: &str,
+) {
+    for _ in 0..80 {
+        let (status, body, _) = call(
+            app,
+            "GET",
+            &format!("/api/workflow-jobs/{run_id}"),
+            Some(cookie),
+            Some(team),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let running = body["nodes"].as_array().into_iter().flatten().any(|node| {
+            node["node_id"] == node_id
+                && matches!(node["phase"].as_str(), Some("running" | "pending"))
+        });
+        if running
+            || matches!(
+                body["status"].as_str(),
+                Some("successful" | "failed" | "canceled")
+            )
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("node {node_id} of run {run_id} did not start");
+}
+
+async fn wait_for_run(
+    app: &axum::Router,
+    cookie: &str,
+    team: &str,
+    run_id: &str,
+) -> serde_json::Value {
+    for _ in 0..80 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let (status, body, _) = call(
+            app,
+            "GET",
+            &format!("/api/workflow-jobs/{run_id}"),
+            Some(cookie),
+            Some(team),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        if matches!(
+            body["status"].as_str(),
+            Some("successful" | "failed" | "canceled")
+        ) {
+            return body;
+        }
+    }
+    panic!("workflow job {run_id} did not finish");
+}
+
+async fn assert_run_keeps_launch_graph(harness: &TestApp) {
+    let app = harness.app.clone();
+    let (cookie, team) = login_admin(&app).await;
+    let slow = shell_template(&app, &cookie, &team, "Snap A", "sleep 2\necho a\n").await;
+    let fast = shell_template(&app, &cookie, &team, "Snap B", "echo b\n").await;
+    let extra = shell_template(&app, &cookie, &team, "Snap C", "echo c\n").await;
+    let original = two_node_graph(&slow, &fast);
+
+    let (status, workflow, _) = call(
+        &app,
+        "POST",
+        "/api/workflows",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Snapshot run",
+            "description": "",
+            "graph": original
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{workflow}");
+    let workflow_id = workflow["id"].as_str().unwrap().to_string();
+    let launched_graph = workflow["graph"].clone();
+
+    let (status, run, _) = call(
+        &app,
+        "POST",
+        &format!("/api/workflows/{workflow_id}/launch"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{run}");
+    let run_id = run["id"].as_str().unwrap().to_string();
+    assert_eq!(run["graph"], launched_graph, "{run}");
+
+    wait_until_node_running(&app, &cookie, &team, &run_id, "a").await;
+    let (status, saved, _) = call(
+        &app,
+        "PUT",
+        &format!("/api/workflows/{workflow_id}"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Snapshot run",
+            "description": "",
+            "graph": three_node_graph(&slow, &fast, &extra),
+            "version": workflow["version"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+
+    let (status, during, _) = call(
+        &app,
+        "GET",
+        &format!("/api/workflow-jobs/{run_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{during}");
+    assert_eq!(during["graph"], launched_graph, "{during}");
+
+    let finished = wait_for_run(&app, &cookie, &team, &run_id).await;
+    assert_eq!(finished["status"], "successful", "{finished}");
+    assert_eq!(finished["graph"], launched_graph, "{finished}");
+    let node_ids: Vec<&str> = finished["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|node| node["node_id"].as_str())
+        .collect();
+    assert_eq!(node_ids, vec!["a", "b"], "{finished}");
+    assert!(
+        finished["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|node| node["node_id"] != "c"),
+        "{finished}"
+    );
+    let extra_jobs = harness
+        .sql_i64(&format!(
+            "SELECT COUNT(*) FROM jobs WHERE template_id = '{extra}'"
+        ))
+        .await;
+    assert_eq!(extra_jobs, 0);
+}
+
+async fn assert_relaunch_uses_current_graph(harness: &TestApp) {
+    let app = harness.app.clone();
+    let (cookie, team) = login_admin(&app).await;
+    let first = shell_template(&app, &cookie, &team, "Relaunch A", "echo a\n").await;
+    let second = shell_template(&app, &cookie, &team, "Relaunch B", "echo b\n").await;
+    let extra = shell_template(&app, &cookie, &team, "Relaunch C", "echo c\n").await;
+
+    let (status, workflow, _) = call(
+        &app,
+        "POST",
+        "/api/workflows",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Relaunch graph",
+            "description": "",
+            "graph": two_node_graph(&first, &second)
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{workflow}");
+    let workflow_id = workflow["id"].as_str().unwrap().to_string();
+    let original = workflow["graph"].clone();
+
+    let (status, run, _) = call(
+        &app,
+        "POST",
+        &format!("/api/workflows/{workflow_id}/launch"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{run}");
+    let run_id = run["id"].as_str().unwrap().to_string();
+    let finished = wait_for_run(&app, &cookie, &team, &run_id).await;
+    assert_eq!(finished["status"], "successful", "{finished}");
+    assert_eq!(finished["graph"], original, "{finished}");
+
+    let (status, saved, _) = call(
+        &app,
+        "PUT",
+        &format!("/api/workflows/{workflow_id}"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Relaunch graph",
+            "description": "",
+            "graph": three_node_graph(&first, &second, &extra),
+            "version": workflow["version"]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let current = saved["graph"].clone();
+
+    let (status, relaunched, _) = call(
+        &app,
+        "POST",
+        &format!("/api/workflow-jobs/{run_id}/relaunch"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{relaunched}");
+    assert_eq!(relaunched["graph"], current, "{relaunched}");
+    let copy_id = relaunched["id"].as_str().unwrap().to_string();
+    let copy = wait_for_run(&app, &cookie, &team, &copy_id).await;
+    assert_eq!(copy["status"], "successful", "{copy}");
+    assert_eq!(copy["graph"], current, "{copy}");
+    let copy_nodes: Vec<&str> = copy["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|node| node["node_id"].as_str())
+        .collect();
+    assert_eq!(copy_nodes, vec!["a", "b", "c"], "{copy}");
+
+    let (status, original_run, _) = call(
+        &app,
+        "GET",
+        &format!("/api/workflow-jobs/{run_id}"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{original_run}");
+    assert_eq!(original_run["graph"], original, "{original_run}");
+}
+
+#[cfg(feature = "test-helpers")]
+async fn assert_missing_node_row_is_inserted(harness: &TestApp) {
+    let team = harness
+        .sql_text("SELECT id FROM teams ORDER BY id LIMIT 1")
+        .await
+        .remove(0);
+    harness
+        .execute_sql(&format!(
+            "INSERT INTO workflow_jobs (
+                id, workflow_id, team_id, name, status, extra_vars, launched_by, trigger,
+                created_at, finished_at, graph
+             ) VALUES (
+                'missing-node-run', NULL, '{team}', 'Missing', 'successful', '{{}}', 'admin',
+                'manual', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', '{{}}'
+             )"
+        ))
+        .await;
+    harness
+        .state
+        .set_workflow_node_for_test("missing-node-run", "ghost", "failed", None)
+        .expect("missing node row");
+    assert_eq!(
+        harness
+            .sql_text(
+                "SELECT phase FROM workflow_nodes
+                 WHERE workflow_job_id = 'missing-node-run' AND node_id = 'ghost'"
+            )
+            .await,
+        vec!["failed".to_string()]
+    );
+}
+
+async fn assert_legacy_run_without_snapshot_loads(harness: &TestApp) {
+    let app = harness.app.clone();
+    let (cookie, team) = login_admin(&app).await;
+    let first = shell_template(&app, &cookie, &team, "Legacy A", "echo a\n").await;
+    let second = shell_template(&app, &cookie, &team, "Legacy B", "echo b\n").await;
+    let (status, workflow, _) = call(
+        &app,
+        "POST",
+        "/api/workflows",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Legacy snapshot",
+            "description": "",
+            "graph": two_node_graph(&first, &second)
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{workflow}");
+    let workflow_id = workflow["id"].as_str().unwrap().to_string();
+    harness
+        .execute_sql(&format!(
+            "INSERT INTO workflow_jobs (
+                id, workflow_id, team_id, name, status, extra_vars, launched_by, trigger,
+                created_at, finished_at, graph
+             ) VALUES (
+                'legacy-run', '{workflow_id}', '{team}', 'Legacy snapshot', 'successful', '{{}}',
+                'admin', 'manual', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z', '{{}}'
+             );
+             INSERT INTO workflow_nodes (workflow_job_id, node_id, phase, job_id)
+             VALUES ('legacy-run', 'a', 'successful', NULL), ('legacy-run', 'b', 'successful', NULL);"
+        ))
+        .await;
+    let (status, run, _) = call(
+        &app,
+        "GET",
+        "/api/workflow-jobs/legacy-run",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["graph"], workflow["graph"], "{run}");
+}
+
+async fn insert_empty_snapshot_run(harness: &TestApp, workflow_id: &str, team: &str) {
+    harness
+        .execute_sql(&format!(
+            "INSERT INTO workflow_jobs (
+                id, workflow_id, team_id, name, status, extra_vars, launched_by, trigger,
+                created_at, finished_at, graph
+             ) VALUES (
+                'empty-snapshot-run', '{workflow_id}', '{team}', 'Empty snapshot', 'successful',
+                '{{}}', 'admin', 'manual', '2026-01-01T00:00:00Z', '2026-01-01T00:01:00Z',
+                '{{\"nodes\":[],\"edges\":[]}}'
+             )"
+        ))
+        .await;
+}
+
+async fn assert_empty_stored_graph_stays_empty(harness: &TestApp) {
+    let app = harness.app.clone();
+    let (cookie, team) = login_admin(&app).await;
+    let first = shell_template(&app, &cookie, &team, "Empty A", "echo a\n").await;
+    let second = shell_template(&app, &cookie, &team, "Empty B", "echo b\n").await;
+    let (status, workflow, _) = call(
+        &app,
+        "POST",
+        "/api/workflows",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Empty snapshot",
+            "description": "",
+            "graph": {"nodes": [], "edges": []}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{workflow}");
+    let workflow_id = workflow["id"].as_str().unwrap().to_string();
+    let version = workflow["version"].as_u64().unwrap();
+    insert_empty_snapshot_run(harness, &workflow_id, &team).await;
+    let (status, updated, _) = call(
+        &app,
+        "PUT",
+        &format!("/api/workflows/{workflow_id}"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Empty snapshot",
+            "description": "",
+            "graph": two_node_graph(&first, &second),
+            "version": version
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    let (status, run, _) = call(
+        &app,
+        "GET",
+        "/api/workflow-jobs/empty-snapshot-run",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{run}");
+    assert_eq!(run["graph"]["nodes"], json!([]), "{run}");
+    assert_eq!(run["graph"]["edges"], json!([]), "{run}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workflow_run_keeps_the_graph_it_started_with() {
+    let harness = TestApp::boot("wf-snapshot", Options::default());
+    assert_run_keeps_launch_graph(&harness).await;
+    drop(harness);
+    if let Some(harness) = TestApp::boot_postgres("wf-snapshot-pg", Options::default()).await {
+        assert_run_keeps_launch_graph(&harness).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_workflow_relaunch_uses_the_current_graph() {
+    let harness = TestApp::boot("wf-relaunch-graph", Options::default());
+    assert_relaunch_uses_current_graph(&harness).await;
+    drop(harness);
+    if let Some(harness) = TestApp::boot_postgres("wf-relaunch-graph-pg", Options::default()).await
+    {
+        assert_relaunch_uses_current_graph(&harness).await;
+    }
+}
+
+#[cfg(feature = "test-helpers")]
+#[tokio::test(flavor = "multi_thread")]
+async fn set_workflow_node_inserts_a_missing_row() {
+    let harness = TestApp::boot("wf-missing-node", Options::default());
+    assert_missing_node_row_is_inserted(&harness).await;
+    drop(harness);
+    if let Some(harness) = TestApp::boot_postgres("wf-missing-node-pg", Options::default()).await {
+        assert_missing_node_row_is_inserted(&harness).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_legacy_workflow_run_without_a_snapshot_still_loads() {
+    let harness = TestApp::boot("wf-legacy-graph", Options::default());
+    assert_legacy_run_without_snapshot_loads(&harness).await;
+    drop(harness);
+    if let Some(harness) = TestApp::boot_postgres("wf-legacy-graph-pg", Options::default()).await {
+        assert_legacy_run_without_snapshot_loads(&harness).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_stored_run_graph_stays_empty_after_a_later_save() {
+    let harness = TestApp::boot("wf-empty-snapshot", Options::default());
+    assert_empty_stored_graph_stays_empty(&harness).await;
+    drop(harness);
+    if let Some(harness) = TestApp::boot_postgres("wf-empty-snapshot-pg", Options::default()).await
+    {
+        assert_empty_stored_graph_stays_empty(&harness).await;
+    }
+}
