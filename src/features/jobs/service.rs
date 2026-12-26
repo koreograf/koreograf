@@ -1529,6 +1529,7 @@ fn insert_workflow_run(
         trigger: launch.trigger.to_string(),
         created_at: db::now(),
         finished_at: None,
+        graph: item.graph.clone(),
     };
     db.insert_workflow_job(&run)?;
     for node in &graph.nodes {
@@ -1590,11 +1591,7 @@ async fn drive(state: Shared, wf_job_id: String) -> AppResult<()> {
     let (graph, team_id, extra) = {
         let db = state.store();
         let run = db.workflow_job(&wf_job_id)?.ok_or(ApiError::NotFound)?;
-        let item = db
-            .workflow(run.workflow_id.as_deref().unwrap_or(""))?
-            .ok_or(ApiError::NotFound)?;
-        let graph: workflow::Graph = serde_json::from_str(&item.graph)
-            .map_err(|_| ApiError::bad("the_workflow_graph_is_invalid"))?;
+        let graph = workflow::parse_run_graph(db, &run)?;
         (graph, run.team_id, db::json_object(&run.extra_vars))
     };
     let (interval, idle_limit) = poll_settings(&state);

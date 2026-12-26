@@ -433,6 +433,7 @@ fn apply_run_op(
                 trigger: "manual".into(),
                 created_at: crate::db::now(),
                 finished_at: None,
+                graph: "{}".into(),
             })?;
             let count = 1 + usize::from(nodes % 3);
             let mut rows = Vec::with_capacity(count);
