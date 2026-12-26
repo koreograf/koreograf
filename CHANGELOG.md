@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.1.0-alpha.23](https://github.com/koreograf/koreograf/compare/v0.1.0-alpha.22...v0.1.0-alpha.23) (2026-12-26)
+
+
+### Bug Fixes
+
+* bind a workflow run to the graph it started with ([#988](https://github.com/koreograf/koreograf/issues/988)) ([610a1b3](https://github.com/koreograf/koreograf/commit/610a1b3d6429cf92f50ca91b64a040498bf98618))
+* lock the project checkout during sync and copy ([#984](https://github.com/koreograf/koreograf/issues/984)) ([edfbcaa](https://github.com/koreograf/koreograf/commit/edfbcaa9bd588bdd60158eb09c76a0afca628f66))
+* redact stored credential secrets in assistant requests ([#989](https://github.com/koreograf/koreograf/issues/989)) ([edf0378](https://github.com/koreograf/koreograf/commit/edf0378b4ee05ab338046ba9f112a1d1651279b1))
+* refuse postgresql migration while jobs or runs wait ([#987](https://github.com/koreograf/koreograf/issues/987)) ([ecadb29](https://github.com/koreograf/koreograf/commit/ecadb293e7a0b4005ef7cffe6654884c45433e6c))
+* refuse startup when an existing secret.key is invalid ([#985](https://github.com/koreograf/koreograf/issues/985)) ([81a66c0](https://github.com/koreograf/koreograf/commit/81a66c056158cca740a0c907739981fccc3d6fb1))
+* revalidate ldap api tokens against the directory ([#983](https://github.com/koreograf/koreograf/issues/983)) ([97a7537](https://github.com/koreograf/koreograf/commit/97a7537e3838370707eb72b9b7dcc9b2d143aaa6))
+* roll back restore when the secret key swap fails ([#982](https://github.com/koreograf/koreograf/issues/982)) ([fe14c4e](https://github.com/koreograf/koreograf/commit/fe14c4e08194c0d08da344c8f88e2ef00d2b71ee))
+
 ## [0.1.0-alpha.22](https://github.com/koreograf/koreograf/compare/v0.1.0-alpha.21...v0.1.0-alpha.22) (2026-12-17)
 
 
