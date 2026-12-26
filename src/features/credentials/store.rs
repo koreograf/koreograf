@@ -12,7 +12,7 @@ pub(crate) const LIST_CREDENTIALS: &str =
      FROM credentials WHERE team_id = ?1 AND disabled = 0 ORDER BY name";
 pub(crate) const LIST_CREDENTIAL_SECRETS: &str =
     "SELECT id, team_id, name, kind, secret_blob, created_at, auto, disabled
-     FROM credentials WHERE team_id = ?1 AND disabled = 0 ORDER BY name";
+     FROM credentials WHERE team_id = ?1 ORDER BY name";
 pub(crate) const NETBOX_CREDENTIALS: &str =
     "SELECT id, team_id, name, kind, secret_blob, created_at, auto, disabled
      FROM credentials WHERE kind = 'netbox'";

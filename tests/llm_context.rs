@@ -401,6 +401,160 @@ async fn stored_credential_secrets_are_redacted_in_assistant_requests() {
     }
 }
 
+fn request_messages(body: &Value) -> String {
+    body["messages"].to_string()
+}
+
+async fn store_vault_secret(app: &TestApp, admin: &str, team: &str) {
+    let (status, created) = app
+        .call(
+            "POST",
+            "/api/credentials",
+            Some(admin),
+            Some(team),
+            Some(json!({
+                "name": "Plain vault",
+                "kind": "vault",
+                "secret": {"password": VAULT_SECRET}
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+}
+
+async fn chat_message_and_history_are_redacted(app: &TestApp) {
+    let admin = app.login("admin", common::ADMIN_PASSWORD).await;
+    let team = team(app, &admin).await;
+    store_vault_secret(app, &admin, &team).await;
+
+    let (endpoint, server) = stub().await;
+    save_assistant(app, &admin, &endpoint).await;
+    let (status, body) = app
+        .call(
+            "POST",
+            "/api/assistant/chat",
+            Some(&admin),
+            Some(&team),
+            Some(json!({
+                "message": format!("repeat {VAULT_SECRET} please"),
+                "history": [
+                    {"role": "user", "content": format!("earlier {VAULT_SECRET}")},
+                    {"role": "assistant", "content": "noted"}
+                ]
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let wire = server.await.unwrap();
+    let messages = request_messages(&wire);
+    assert!(
+        !messages.contains(VAULT_SECRET),
+        "a stored credential secret in chat reached the model: {messages}"
+    );
+    assert!(
+        messages.contains("[redacted]"),
+        "chat message and history were not redacted: {messages}"
+    );
+}
+
+const NETBOX_SECRET: &str = "orchidnetboxtoken91";
+
+async fn disabled_netbox_secret_is_redacted(app: &TestApp) {
+    let admin = app.login("admin", common::ADMIN_PASSWORD).await;
+    let team = team(app, &admin).await;
+    let (status, created) = app
+        .call(
+            "POST",
+            "/api/credentials",
+            Some(&admin),
+            Some(&team),
+            Some(json!({
+                "name": "Legacy NetBox",
+                "kind": "github",
+                "secret": {"token": NETBOX_SECRET}
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let credential_id = created["id"].as_str().unwrap();
+    app.execute_sql(&format!(
+        "UPDATE credentials SET kind = 'netbox', disabled = 1 WHERE id = '{credential_id}'"
+    ))
+    .await;
+
+    let (status, listed) = app
+        .call("GET", "/api/credentials", Some(&admin), Some(&team), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    let listed_text = listed.to_string();
+    assert!(
+        !listed_text.contains(credential_id),
+        "client list showed the disabled credential: {listed_text}"
+    );
+    assert!(
+        !listed_text.contains(NETBOX_SECRET),
+        "list echoed the secret: {listed_text}"
+    );
+    assert!(
+        !listed_text.contains("secret_blob"),
+        "list returned secret_blob: {listed_text}"
+    );
+
+    insert_job_with_output(
+        app,
+        "netbox-secret-job",
+        &team,
+        &format!("the play printed {NETBOX_SECRET}"),
+    )
+    .await;
+
+    let (endpoint, server) = stub().await;
+    save_assistant(app, &admin, &endpoint).await;
+    let (status, body) = app
+        .call(
+            "POST",
+            "/api/assistant/chat",
+            Some(&admin),
+            Some(&team),
+            Some(json!({
+                "message": "Explain this job output.",
+                "context": {"type": "job", "id": "netbox-secret-job"}
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let wire = server.await.unwrap();
+    let prompt = system_prompt(&wire);
+    assert!(
+        !prompt.contains(NETBOX_SECRET),
+        "the disabled NetBox token reached the model: {prompt}"
+    );
+    assert!(
+        prompt.contains("[redacted]"),
+        "the disabled NetBox token was not redacted: {prompt}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn chat_message_and_history_redact_stored_credential_secrets() {
+    let app = TestApp::boot("llm-chat-secret", Options::default());
+    chat_message_and_history_are_redacted(&app).await;
+    drop(app);
+    if let Some(app) = TestApp::boot_postgres("llm-chat-secret-pg", Options::default()).await {
+        chat_message_and_history_are_redacted(&app).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn disabled_netbox_credential_secrets_are_redacted_in_assistant_requests() {
+    let app = TestApp::boot("llm-netbox-secret", Options::default());
+    disabled_netbox_secret_is_redacted(&app).await;
+    drop(app);
+    if let Some(app) = TestApp::boot_postgres("llm-netbox-secret-pg", Options::default()).await {
+        disabled_netbox_secret_is_redacted(&app).await;
+    }
+}
+
 #[tokio::test]
 async fn copied_page_text_is_not_accepted_as_context() {
     let app = TestApp::boot("llm-context-copied", Options::default());

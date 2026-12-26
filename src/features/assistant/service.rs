@@ -315,10 +315,7 @@ pub(super) async fn run_tools(
     messages: Vec<ChatMessage>,
     secrets: &SecretSet,
 ) -> Result<ToolOutcome, RunError> {
-    let mut wire = messages
-        .iter()
-        .map(|message| json!({"role": message.role, "content": message.content}))
-        .collect::<Vec<_>>();
+    let mut wire = redacted_messages(&messages, secrets);
     let tools = tool_specs();
     for _ in 0..MAX_TOOL_ROUNDS {
         let reply = request_chat(config, &wire, Some(&tools))
@@ -366,6 +363,18 @@ pub(super) async fn run_tools(
         StatusCode::BAD_GATEWAY,
         "assistant_tool_limit_reached",
     ))
+}
+
+fn redacted_messages(messages: &[ChatMessage], secrets: &SecretSet) -> Vec<Value> {
+    messages
+        .iter()
+        .map(|message| {
+            json!({
+                "role": message.role,
+                "content": redact_text(&message.content, secrets),
+            })
+        })
+        .collect()
 }
 
 fn ensure_single_write(calls: &[ToolCall]) -> Result<(), RunError> {
