@@ -15,6 +15,7 @@ mod backup;
 mod cache;
 mod catalog;
 mod catalogs;
+mod checkout_lock;
 #[path = "../common/mod.rs"]
 mod common;
 mod concurrency;
