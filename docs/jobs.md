@@ -346,6 +346,8 @@ Token access uses a **Source control** credential, not the GitHub or GitLab toke
 
 A template updates its git project on every launch. Turn **Update the project on launch** off to run the checkout from the last sync. The checkout then also runs when the remote cannot be reached. A revision pinned on the project stays as it is on disk until the next sync. In the German UI the checkbox is **Projekt vor dem Start aktualisieren**. The project still needs one successful sync.
 
+One git project has one checkout under `data/checkouts/<project-id>`. Sync, a source or revision change that discards that checkout, and the copy into a job work directory take an exclusive lock for that project id. A second job or a sync of the same project waits until the current update or copy finishes, so the copied tree matches one commit. The lock is released when that step succeeds or fails. Jobs of different projects do not wait on each other.
+
 Changing the type, source, or revision on the project page discards the old checkout and syncs again. A failed sync keeps the new settings and shows the error. The page also shows the time, commit, and status of the last sync. The Sync button stays available.
 
 Inventory files are named `hosts` or `inventory`, or they live in `inventory/` and `inventories/`. A relative `inventory=` entry under `[defaults]` in `ansible.cfg` is included. `POST /api/inventories/import` stores the file text. INI and the usual YAML inventory show up in the host list. Ansible receives the same text.

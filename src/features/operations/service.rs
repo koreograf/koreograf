@@ -1020,6 +1020,16 @@ pub(crate) fn export(state: &Shared, include_tofu_state: bool) -> AppResult<Vec<
     snapshot_zip_from_file(&snapshot, &key, &state.cfg.data_dir, include_tofu_state)
 }
 
+const RESTORE_ROLLED_BACK: &str = "the_restore_failed_and_the_previous_state_is_in_place";
+
+struct StagedKey(PathBuf);
+
+impl Drop for StagedKey {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
 pub(crate) fn restore(state: &Shared, bytes: &[u8]) -> AppResult<()> {
     let _maintenance = lock_maintenance(state)?;
     let incoming = prepare_incoming(&state.cfg.data_dir, bytes)?;
@@ -1035,10 +1045,30 @@ pub(crate) fn restore(state: &Shared, bytes: &[u8]) -> AppResult<()> {
     state.store().export_sqlite(&snapshot)?;
     let previous = snapshot_zip_from_file(&snapshot, &current_key, &state.cfg.data_dir, false)?;
     write_private(&state.cfg.data_dir.join("restore-previous.zip"), &previous)?;
-    let engine = state.engine();
+    apply_restore(state, &incoming, &snapshot, &current_key)
+}
+
+fn apply_restore(
+    state: &Shared,
+    incoming: &Incoming,
+    snapshot: &Path,
+    current_key: &[u8],
+) -> AppResult<()> {
+    let staged = crypto::stage_key(&state.cfg.data_dir, &incoming.key)?;
+    let _staged = StagedKey(staged.clone());
+    replace_database(state, incoming, snapshot)?;
+    if let Err(err) = finish_key_swap(state, incoming, &staged) {
+        return fail_after_swap(state, snapshot, current_key, err);
+    }
+    restore_included_state(state, incoming)?;
+    tracing::info!("backup restored");
+    Ok(())
+}
+
+fn replace_database(state: &Shared, incoming: &Incoming, snapshot: &Path) -> AppResult<()> {
     if let Err(err) = state.store().restore_sqlite(&incoming.path) {
-        if engine == "sqlite" {
-            if let Err(rollback) = state.store().restore_sqlite(&snapshot) {
+        if state.engine() == "sqlite" {
+            if let Err(rollback) = state.store().restore_sqlite(snapshot) {
                 tracing::error!(
                     error = %rollback,
                     "backup rollback failed"
@@ -1047,8 +1077,18 @@ pub(crate) fn restore(state: &Shared, bytes: &[u8]) -> AppResult<()> {
         }
         return Err(err);
     }
-    let cipher = crypto::install_key(&state.cfg.data_dir, &incoming.key)?;
-    state.replace_cipher(cipher)?;
+    Ok(())
+}
+
+fn finish_key_swap(state: &Shared, incoming: &Incoming, staged: &Path) -> AppResult<()> {
+    fail_restore_step(state, RestoreFail::InstallKey)?;
+    crypto::commit_staged_key(&state.cfg.data_dir, staged)?;
+    let cipher = crypto::cipher_from_raw(&incoming.key)?;
+    fail_restore_step(state, RestoreFail::ReplaceCipher)?;
+    state.replace_cipher(cipher)
+}
+
+fn restore_included_state(state: &Shared, incoming: &Incoming) -> AppResult<()> {
     if incoming
         .includes
         .iter()
@@ -1057,8 +1097,112 @@ pub(crate) fn restore(state: &Shared, bytes: &[u8]) -> AppResult<()> {
         clear_state_dirs(&state.cfg.data_dir)?;
         write_extra_files(&state.cfg.data_dir, &incoming.files)?;
     }
-    tracing::info!("backup restored");
     Ok(())
+}
+
+fn fail_after_swap(
+    state: &Shared,
+    snapshot: &Path,
+    current_key: &[u8],
+    err: ApiError,
+) -> AppResult<()> {
+    tracing::error!(
+        error = %err,
+        "backup restore failed after the database swap"
+    );
+    if rollback_restore(state, snapshot, current_key) {
+        Err(ApiError::bad(RESTORE_ROLLED_BACK))
+    } else {
+        Err(ApiError::Internal(
+            "backup restore failed and the previous state could not be restored".into(),
+        ))
+    }
+}
+
+fn rollback_restore(state: &Shared, snapshot: &Path, current_key: &[u8]) -> bool {
+    let mut ok = true;
+    if let Err(rollback) = state.store().restore_sqlite(snapshot) {
+        tracing::error!(
+            error = %rollback,
+            "backup rollback failed"
+        );
+        ok = false;
+    }
+    if let Err(rollback) = restore_previous_key(state, current_key) {
+        tracing::error!(
+            error = %rollback,
+            "key rollback failed"
+        );
+        ok = false;
+    }
+    ok
+}
+
+fn restore_previous_key(state: &Shared, current_key: &[u8]) -> AppResult<()> {
+    let staged = crypto::stage_key(&state.cfg.data_dir, current_key)?;
+    let _staged = StagedKey(staged.clone());
+    crypto::commit_staged_key(&state.cfg.data_dir, &staged)?;
+    let cipher = crypto::cipher_from_raw(current_key)?;
+    state.replace_cipher(cipher)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RestoreFail {
+    InstallKey,
+    ReplaceCipher,
+}
+
+#[cfg(not(any(test, feature = "test-helpers")))]
+fn fail_restore_step(_state: &Shared, _step: RestoreFail) -> AppResult<()> {
+    Ok(())
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+mod restore_inject {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex};
+
+    use super::RestoreFail;
+
+    static FAILS: LazyLock<Mutex<HashMap<PathBuf, RestoreFail>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+
+    pub(super) fn set(data_dir: &Path, step: RestoreFail) {
+        if let Ok(mut fails) = FAILS.lock() {
+            fails.insert(data_dir.to_path_buf(), step);
+        }
+    }
+
+    pub(super) fn take_if(data_dir: &Path, step: RestoreFail) -> bool {
+        let Ok(mut fails) = FAILS.lock() else {
+            return false;
+        };
+        if fails.get(data_dir) == Some(&step) {
+            fails.remove(data_dir);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+fn fail_restore_step(state: &Shared, step: RestoreFail) -> AppResult<()> {
+    if restore_inject::take_if(&state.cfg.data_dir, step) {
+        return Err(ApiError::Internal("injected restore failure".into()));
+    }
+    Ok(())
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) fn fail_next_restore_install_key(data_dir: &Path) {
+    restore_inject::set(data_dir, RestoreFail::InstallKey);
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) fn fail_next_restore_cipher_swap(data_dir: &Path) {
+    restore_inject::set(data_dir, RestoreFail::ReplaceCipher);
 }
 
 pub(crate) fn restore_startup(
@@ -1110,6 +1254,7 @@ pub(crate) fn new_staging(data_dir: &Path, prefix: &str) -> PathBuf {
 }
 
 pub(crate) fn remove_stale_staging(data_dir: &Path) {
+    let _ = fs::remove_file(crypto::staged_key_path(data_dir));
     let Ok(entries) = fs::read_dir(data_dir) else {
         return;
     };

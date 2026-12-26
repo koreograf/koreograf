@@ -277,11 +277,16 @@ async fn mcp_auth(
     // Do not touch `last_used_at` here for a read token, so a refused write
     // leaves the row unchanged; an accepted API call touches it.
     match auth::api_token_read_only(&state, &token) {
-        Ok(true) => return next.run(request).await,
+        Ok(true) => {
+            return match auth::revalidate_api_token(&state, &token).await {
+                Ok(()) => next.run(request).await,
+                Err(error) => error.into_response(),
+            };
+        }
         Ok(false) => {}
         Err(error) => return error.into_response(),
     }
-    match auth::api_token_user(&state, &token) {
+    match auth::api_token_user(&state, &token).await {
         Ok(Some(_)) => next.run(request).await,
         Ok(None) => ApiError::Unauthorized.into_response(),
         Err(error) => error.into_response(),

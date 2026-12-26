@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::error::{ApiError, AppResult};
 
-pub(crate) const SCHEMA_VERSION: u32 = 25;
+pub(crate) const SCHEMA_VERSION: u32 = 26;
 const BASELINE_VERSION: u32 = 1;
 
 /// Stored timestamps keep the UTC RFC 3339 shape with second precision.
@@ -179,6 +179,11 @@ pub(crate) const SQLITE_MIGRATIONS: &[Migration] = &[
         name: "0025_mail_notifications",
         sql: include_str!("../migrations/sqlite/0025_mail_notifications.sql"),
     },
+    Migration {
+        version: 26,
+        name: "0026_workflow_run_graph",
+        sql: include_str!("../migrations/sqlite/0026_workflow_run_graph.sql"),
+    },
 ];
 
 pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
@@ -306,6 +311,11 @@ pub(crate) const POSTGRES_MIGRATIONS: &[Migration] = &[
         version: 25,
         name: "0025_mail_notifications",
         sql: include_str!("../migrations/postgres/0025_mail_notifications.sql"),
+    },
+    Migration {
+        version: 26,
+        name: "0026_workflow_run_graph",
+        sql: include_str!("../migrations/postgres/0026_workflow_run_graph.sql"),
     },
 ];
 
@@ -934,6 +944,8 @@ pub struct WorkflowJob {
     pub trigger: String,
     pub created_at: String,
     pub finished_at: Option<String>,
+    /// Graph stored at launch. `'{}'` marks a run from before the snapshot.
+    pub graph: String,
 }
 
 #[derive(Clone, Debug)]
@@ -1542,6 +1554,8 @@ mod tests {
             .unwrap();
         conn.execute("ALTER TABLE sessions DROP COLUMN source", [])
             .unwrap();
+        conn.execute("ALTER TABLE workflow_jobs DROP COLUMN graph", [])
+            .unwrap();
         conn.pragma_update(None, "user_version", 11).unwrap();
         conn.execute("PRAGMA foreign_keys = OFF", []).unwrap();
         conn.execute(
@@ -1580,6 +1594,8 @@ mod tests {
         conn.execute("ALTER TABLE sessions DROP COLUMN user_agent", [])
             .unwrap();
         conn.execute("ALTER TABLE sessions DROP COLUMN source", [])
+            .unwrap();
+        conn.execute("ALTER TABLE workflow_jobs DROP COLUMN graph", [])
             .unwrap();
         conn.execute_batch(
             "DROP INDEX IF EXISTS idx_template_groups_team_position;
@@ -1709,6 +1725,72 @@ mod tests {
             .map(|row| row.unwrap())
             .collect();
         assert_eq!(positions, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn the_workflow_run_graph_migration_copies_the_current_workflow_graph() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(META_TABLE).unwrap();
+        apply_sqlite_migrations(&conn, &SQLITE_MIGRATIONS[..25]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO teams (id, name, description, created_at)
+             VALUES ('snap-team', 'Snap team', '', '2020-01-01T00:00:00Z');
+             INSERT INTO workflows (
+                id, team_id, name, description, graph, created_at, admin_saved, version,
+                notify_recipients, notify_events
+             ) VALUES (
+                'snap-wf', 'snap-team', 'Snap', '',
+                '{\"nodes\":[{\"id\":\"a\",\"template_id\":\"t\",\"name\":\"A\"}],\"edges\":[]}',
+                '2020-01-01T00:00:00Z', 1, 1, '[]', 'failed'
+             );
+             INSERT INTO workflows (
+                id, team_id, name, description, graph, created_at, admin_saved, version,
+                notify_recipients, notify_events
+             ) VALUES (
+                'snap-empty', 'snap-team', 'Empty', '', '{}',
+                '2020-01-01T00:00:00Z', 1, 1, '[]', 'failed'
+             );
+             INSERT INTO workflow_jobs (
+                id, workflow_id, team_id, name, status, extra_vars, launched_by, trigger,
+                created_at, finished_at
+             ) VALUES
+                ('snap-run', 'snap-wf', 'snap-team', 'Snap', 'successful', '{}', 'admin',
+                 'manual', '2020-01-01T00:00:00Z', '2020-01-01T00:01:00Z'),
+                ('snap-empty-run', 'snap-empty', 'snap-team', 'Empty', 'successful', '{}',
+                 'admin', 'manual', '2020-01-01T00:00:00Z', '2020-01-01T00:01:00Z'),
+                ('snap-orphan', NULL, 'snap-team', 'Orphan', 'failed', '{}', 'admin',
+                 'manual', '2020-01-01T00:00:00Z', '2020-01-01T00:01:00Z');",
+        )
+        .unwrap();
+        apply_sqlite_migrations(&conn, SQLITE_MIGRATIONS).unwrap();
+        assert_eq!(schema_version(&conn).unwrap(), SCHEMA_VERSION);
+        let graph: String = conn
+            .query_row(
+                "SELECT graph FROM workflow_jobs WHERE id = 'snap-run'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            graph,
+            "{\"nodes\":[{\"id\":\"a\",\"template_id\":\"t\",\"name\":\"A\"}],\"edges\":[]}"
+        );
+        let empty: String = conn
+            .query_row(
+                "SELECT graph FROM workflow_jobs WHERE id = 'snap-empty-run'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(empty, "{\"nodes\":[],\"edges\":[]}");
+        let orphan: String = conn
+            .query_row(
+                "SELECT graph FROM workflow_jobs WHERE id = 'snap-orphan'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(orphan, "{}");
     }
 
     #[test]

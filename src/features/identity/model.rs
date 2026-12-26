@@ -71,7 +71,9 @@ impl FromRequestParts<Shared> for AuthUser {
             if token.is_empty() {
                 return Err(ApiError::Unauthorized);
             }
-            return api_token_user(state, &token)?.ok_or(ApiError::Unauthorized);
+            return api_token_user(state, &token)
+                .await?
+                .ok_or(ApiError::Unauthorized);
         }
         let token =
             read_cookie(&parts.headers, "koreograf_session").ok_or(ApiError::Unauthorized)?;

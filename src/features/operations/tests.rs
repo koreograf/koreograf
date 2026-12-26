@@ -377,8 +377,9 @@ mod backup_tests {
     use crate::config::{Config, CookieSecure, LocalJobs, RunnerMode};
     use crate::crypto;
     use crate::features::operations::service::{
-        has_table, pack, restore_startup, unpack, write_extra_files, Manifest, DATABASE, MANIFEST,
-        MAX_BYTES, SECRET,
+        fail_next_restore_cipher_swap, fail_next_restore_install_key, has_table, pack,
+        restore_startup, unpack, write_extra_files, Manifest, DATABASE, MANIFEST, MAX_BYTES,
+        SECRET,
     };
     use crate::features::operations::*;
 
@@ -446,6 +447,80 @@ mod backup_tests {
             .expect("org");
         assert_eq!(name, "Plattform");
         assert!(dir.join("restore-previous.zip").is_file());
+        assert!(!dir.join("secret.key.next").exists());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    fn prepare_changed_installation(dir: &Path) -> (crate::Shared, Vec<u8>, Vec<u8>, String) {
+        let state = crate::boot(config(dir)).expect("boot");
+        let archive = export(&state, false).expect("export");
+        {
+            let db = state.db().expect("db");
+            db.execute(
+                "UPDATE organizations SET name = 'Anders' WHERE name = 'Plattform'",
+                [],
+            )
+            .expect("rename");
+        }
+        let replacement = crypto::install_key(dir, &[7u8; 32]).expect("new key");
+        state.replace_cipher(replacement).expect("swap");
+        let live_key = fs::read(dir.join(SECRET)).expect("live key");
+        let live_blob = state.encrypt("bleibt-lesbar").expect("encrypt live");
+        (state, archive, live_key, live_blob)
+    }
+
+    fn assert_previous_restore_state(
+        state: &crate::Shared,
+        dir: &Path,
+        previous_key: &[u8],
+        live_blob: &str,
+    ) {
+        assert_eq!(
+            fs::read(dir.join(SECRET)).expect("key"),
+            previous_key,
+            "secret.key must stay the previous key"
+        );
+        assert!(!dir.join("secret.key.next").exists());
+        assert_eq!(state.decrypt(live_blob).expect("decrypt"), "bleibt-lesbar");
+        let name: String = state
+            .db()
+            .expect("db")
+            .query_row(
+                "SELECT name FROM organizations WHERE name = 'Anders'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("org");
+        assert_eq!(name, "Anders");
+    }
+
+    #[test]
+    fn restore_rolls_back_when_install_key_fails_after_the_database_swap() {
+        let dir = temp_dir("backup-key-fail");
+        let (state, archive, live_key, live_blob) = prepare_changed_installation(&dir);
+        fail_next_restore_install_key(&state.cfg.data_dir);
+        let err = restore(&state, &archive).expect_err("install_key");
+        assert!(
+            err.to_string()
+                .contains("the_restore_failed_and_the_previous_state_is_in_place"),
+            "{err}"
+        );
+        assert_previous_restore_state(&state, &dir, &live_key, &live_blob);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn restore_rolls_back_when_replace_cipher_fails_after_the_database_swap() {
+        let dir = temp_dir("backup-cipher-fail");
+        let (state, archive, live_key, live_blob) = prepare_changed_installation(&dir);
+        fail_next_restore_cipher_swap(&state.cfg.data_dir);
+        let err = restore(&state, &archive).expect_err("replace_cipher");
+        assert!(
+            err.to_string()
+                .contains("the_restore_failed_and_the_previous_state_is_in_place"),
+            "{err}"
+        );
+        assert_previous_restore_state(&state, &dir, &live_key, &live_blob);
         let _ = fs::remove_dir_all(dir);
     }
 
