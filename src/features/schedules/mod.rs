@@ -4,4 +4,6 @@ pub(crate) mod service;
 pub(crate) mod store;
 
 pub(crate) use routes::routes;
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) use service::{arm_due_gate, release_due_gate, wait_due_gate};
 pub(crate) use service::{run_pass, spawn};

@@ -634,6 +634,7 @@ async fn pass(state: &Shared, startup: bool) -> AppResult<()> {
         let db = state.store();
         db.due_schedules(&format_utc(now))?
     };
+    hold_after_due_load().await;
     for item in due {
         if let Err(err) = one(state, &item, now, startup).await {
             tracing::error!(schedule = %item.id, error = %err, "schedule");
@@ -643,7 +644,10 @@ async fn pass(state: &Shared, startup: bool) -> AppResult<()> {
 }
 
 async fn one(state: &Shared, item: &Schedule, now: Timestamp, startup: bool) -> AppResult<()> {
-    let rule = rule_from(item).map_err(ApiError::bad)?;
+    let Some(item) = current_due(state, &item.id, now)? else {
+        return Ok(());
+    };
+    let rule = rule_from(&item).map_err(ApiError::bad)?;
     let count = u32::try_from(item.occurrence_count).unwrap_or(0);
     let decided = step_blocking(rule, count, now, startup)
         .await
@@ -654,16 +658,37 @@ async fn one(state: &Shared, item: &Schedule, now: Timestamp, startup: bool) -> 
     }
     let count = i64::from(decided.occurrence_count);
     match decided.action {
-        Action::Idle => advance_idle(state, item, next.as_deref(), count),
-        Action::Miss(at) => record_miss(state, item, next.as_deref(), count, at),
-        Action::Fire(at) => fire(state, item, next.as_deref(), count, at).await,
+        Action::Idle => advance_idle(state, &item, next.as_deref(), count),
+        Action::Miss(at) => record_miss(state, &item, next.as_deref(), count, at),
+        Action::Fire(at) => fire(state, &item, next.as_deref(), count, at, now).await,
     }
+}
+
+fn current_due(state: &Shared, id: &str, now: Timestamp) -> AppResult<Option<Schedule>> {
+    let db = state.store();
+    let Some(item) = db.schedule(id)? else {
+        return Ok(None);
+    };
+    if still_due(&item, now) {
+        Ok(Some(item))
+    } else {
+        Ok(None)
+    }
+}
+
+fn still_due(item: &Schedule, now: Timestamp) -> bool {
+    if !item.enabled {
+        return false;
+    }
+    let Some(next) = item.next_run_at.as_deref() else {
+        return false;
+    };
+    next <= format_utc(now).as_str()
 }
 
 fn advance_idle(state: &Shared, item: &Schedule, next: Option<&str>, count: i64) -> AppResult<()> {
     if item.next_run_at.as_deref() != next || item.occurrence_count != count {
-        let db = state.store();
-        db.advance_schedule(&item.id, next, count)?;
+        try_advance(state, item, next, count)?;
     }
     Ok(())
 }
@@ -675,10 +700,20 @@ fn record_miss(
     count: i64,
     at: Timestamp,
 ) -> AppResult<()> {
+    if !try_advance(state, item, next, count)? {
+        return Ok(());
+    }
     let db = state.store();
-    db.advance_schedule(&item.id, next, count)?;
     db.note_miss(&item.id, Some(&format_utc(at)))?;
     Ok(())
+}
+
+fn try_advance(state: &Shared, item: &Schedule, next: Option<&str>, count: i64) -> AppResult<bool> {
+    let Some(expected) = item.next_run_at.as_deref() else {
+        return Ok(false);
+    };
+    let db = state.store();
+    db.advance_schedule(&item.id, expected, next, count)
 }
 
 async fn fire(
@@ -687,8 +722,16 @@ async fn fire(
     next: Option<&str>,
     count: i64,
     at: Timestamp,
+    now: Timestamp,
 ) -> AppResult<()> {
-    let actor = launch_actor(item);
+    let Some(fresh) = current_due(state, &item.id, now)? else {
+        return Ok(());
+    };
+    if fresh.next_run_at != item.next_run_at {
+        return Ok(());
+    }
+    let item = fresh;
+    let actor = launch_actor(&item);
     let allowed = {
         let db = state.store();
         actor_may_launch(db, &item.team_id, actor)?
@@ -701,7 +744,7 @@ async fn fire(
         );
     }
     let started = if allowed {
-        start(state, item, actor)
+        start(state, &item, actor)
     } else {
         Err(ApiError::bad("schedule_needs_a_new_owner"))
     };
@@ -710,8 +753,10 @@ async fn fire(
             tracing::warn!(schedule = %item.id, error = %err, "schedule did not start");
         }
     }
+    if !try_advance(state, &item, next, count)? {
+        return Ok(());
+    }
     let db = state.store();
-    db.advance_schedule(&item.id, next, count)?;
     if started.is_err() {
         db.note_miss(&item.id, Some(&format_utc(at)))?;
     }
@@ -724,6 +769,74 @@ async fn fire(
         db.set_launch_block(&item.id, block)?;
     }
     Ok(())
+}
+
+async fn hold_after_due_load() {
+    #[cfg(any(test, feature = "test-helpers"))]
+    due_gate::hold_if_armed().await;
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+mod due_gate {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::OnceLock;
+
+    use tokio::sync::Notify;
+
+    struct Gate {
+        armed: AtomicBool,
+        loaded: Notify,
+        resume: Notify,
+    }
+
+    fn gate() -> &'static Gate {
+        static GATE: OnceLock<Gate> = OnceLock::new();
+        GATE.get_or_init(|| Gate {
+            armed: AtomicBool::new(false),
+            loaded: Notify::new(),
+            resume: Notify::new(),
+        })
+    }
+
+    pub(super) fn arm() {
+        gate().armed.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) async fn wait_loaded() {
+        gate().loaded.notified().await;
+    }
+
+    pub(super) fn release() {
+        gate().armed.store(false, Ordering::SeqCst);
+        gate().resume.notify_waiters();
+    }
+
+    pub(super) async fn hold_if_armed() {
+        if !gate().armed.load(Ordering::SeqCst) {
+            return;
+        }
+        let resume = gate().resume.notified();
+        if !gate().armed.load(Ordering::SeqCst) {
+            return;
+        }
+        gate().loaded.notify_one();
+        resume.await;
+    }
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) fn arm_due_gate() {
+    due_gate::arm();
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) async fn wait_due_gate() {
+    due_gate::wait_loaded().await;
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) fn release_due_gate() {
+    due_gate::release();
 }
 
 fn actor_may_launch(

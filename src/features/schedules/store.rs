@@ -83,7 +83,8 @@ pub(crate) const RESTORE_MISSED: &str = "UPDATE schedules SET missed_at = ?3, up
      WHERE id = ?1 AND team_id = ?2 AND missed_at IS NULL";
 
 pub(crate) const ADVANCE_SCHEDULE: &str =
-    "UPDATE schedules SET next_run_at = ?2, occurrence_count = ?3, updated_at = ?4 WHERE id = ?1";
+    "UPDATE schedules SET next_run_at = ?2, occurrence_count = ?3, updated_at = ?4
+     WHERE id = ?1 AND next_run_at = ?5";
 
 pub(crate) const NOTE_MISS: &str =
     "UPDATE schedules SET missed_at = ?2, updated_at = ?3 WHERE id = ?1";
@@ -255,14 +256,21 @@ pub(crate) fn set_schedule_enabled(
 pub(crate) fn advance_schedule(
     c: &Connection,
     id: &str,
+    expected_next_run_at: &str,
     next_run_at: Option<&str>,
     occurrence_count: i64,
-) -> AppResult<()> {
-    c.execute(
+) -> AppResult<bool> {
+    let changed = c.execute(
         ADVANCE_SCHEDULE,
-        params![id, next_run_at, occurrence_count, db::now()],
+        params![
+            id,
+            next_run_at,
+            occurrence_count,
+            db::now(),
+            expected_next_run_at
+        ],
     )?;
-    Ok(())
+    Ok(changed == 1)
 }
 
 pub(crate) fn note_miss(c: &Connection, id: &str, missed_at: Option<&str>) -> AppResult<()> {

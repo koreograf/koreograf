@@ -781,6 +781,311 @@ async fn the_schedule_worker_runs_a_due_schedule_once() {
     assert_eq!(scheduled_jobs(&jobs, &template_id).len(), 1, "{jobs}");
 }
 
+#[cfg(feature = "test-helpers")]
+fn due_gate_lock() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    &LOCK
+}
+
+#[cfg(feature = "test-helpers")]
+async fn login_admin(app: &axum::Router) -> (String, String) {
+    let (status, me, cookie) = call(
+        app,
+        "POST",
+        "/api/login",
+        None,
+        None,
+        Some(json!({"username": "admin", "password": "test-admin-pass"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{me}");
+    let cookie = cookie.expect("session cookie");
+    let team = me["teams"][0]["id"].as_str().unwrap().to_string();
+    (cookie, team)
+}
+
+#[cfg(feature = "test-helpers")]
+async fn shell_template(app: &axum::Router, cookie: &str, team: &str, name: &str) -> String {
+    let (status, template, _) = call(
+        app,
+        "POST",
+        "/api/templates",
+        Some(cookie),
+        Some(team),
+        Some(json!({
+            "name": name,
+            "tool": "shell",
+            "update_on_launch": false,
+            "spec": {"script": "echo scheduled"}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{template}");
+    template["id"].as_str().unwrap().to_string()
+}
+
+#[cfg(feature = "test-helpers")]
+async fn due_once_schedule(
+    harness: &TestApp,
+    cookie: &str,
+    team: &str,
+    template_id: &str,
+    name: &str,
+) -> (String, String) {
+    let tomorrow = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24))
+        .strftime("%Y-%m-%d")
+        .to_string();
+    let (status, created, _) = call(
+        &harness.app,
+        "POST",
+        &format!("/api/templates/{template_id}/schedules"),
+        Some(cookie),
+        Some(team),
+        Some(json!({
+            "name": name,
+            "timezone": "UTC",
+            "start_date": tomorrow,
+            "start_time": "00:00",
+            "frequency": "once",
+            "end_kind": "never"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let schedule_id = created["id"].as_str().unwrap().to_string();
+    let yesterday = (jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24))
+        .strftime("%Y-%m-%d")
+        .to_string();
+    let due_at = format!("{yesterday}T00:00:00Z");
+    harness
+        .execute_sql(&format!(
+            "UPDATE schedules SET start_date = '{yesterday}', start_time = '00:00', \
+             next_run_at = '{due_at}', occurrence_count = 0 WHERE id = '{schedule_id}'"
+        ))
+        .await;
+    (schedule_id, due_at)
+}
+
+#[cfg(feature = "test-helpers")]
+async fn held_schedule_pass(state: koreograf::Shared) -> tokio::task::JoinHandle<()> {
+    koreograf::arm_schedule_due_gate();
+    let pass = tokio::spawn(async move {
+        koreograf::run_schedule_pass(&state)
+            .await
+            .expect("schedule pass");
+    });
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        koreograf::wait_schedule_due_gate(),
+    )
+    .await
+    .expect("schedule pass reached the due-load gate");
+    pass
+}
+
+#[cfg(feature = "test-helpers")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pause_after_the_due_load_does_not_start_the_schedule() {
+    let _guard = due_gate_lock().lock().await;
+    let harness = TestApp::boot("schedule-stale-pause", Options::default());
+    let (cookie, team) = login_admin(&harness.app).await;
+    let template_id = shell_template(&harness.app, &cookie, &team, "Paused due").await;
+    let (schedule_id, due_at) =
+        due_once_schedule(&harness, &cookie, &team, &template_id, "Pause window").await;
+
+    let pass = held_schedule_pass(harness.state.clone()).await;
+    let (status, paused, _) = call(
+        &harness.app,
+        "POST",
+        &format!("/api/schedules/{schedule_id}/enabled"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({"enabled": false})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{paused}");
+    assert_eq!(paused["enabled"], false);
+    assert_eq!(paused["next_run_at"], due_at);
+    koreograf::release_schedule_due_gate();
+    pass.await.expect("held pass");
+
+    let (status, jobs, _) = call(
+        &harness.app,
+        "GET",
+        "/api/jobs",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{jobs}");
+    assert!(
+        scheduled_jobs(&jobs, &template_id).is_empty(),
+        "a pause after the due load started a run: {jobs}"
+    );
+    let (status, listed, _) = call(
+        &harness.app,
+        "GET",
+        &format!("/api/templates/{template_id}/schedules"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed[0]["enabled"], false);
+    assert_eq!(listed[0]["next_run_at"], due_at);
+}
+
+#[cfg(feature = "test-helpers")]
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_after_the_due_load_keeps_the_new_next_run() {
+    let _guard = due_gate_lock().lock().await;
+    let harness = TestApp::boot("schedule-stale-edit", Options::default());
+    let (cookie, team) = login_admin(&harness.app).await;
+    let template_id = shell_template(&harness.app, &cookie, &team, "Edited due").await;
+    let (schedule_id, _) =
+        due_once_schedule(&harness, &cookie, &team, &template_id, "Edit window").await;
+
+    let pass = held_schedule_pass(harness.state.clone()).await;
+    let tomorrow = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24))
+        .strftime("%Y-%m-%d")
+        .to_string();
+    let (status, edited, _) = call(
+        &harness.app,
+        "PUT",
+        &format!("/api/schedules/{schedule_id}"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Edit window",
+            "timezone": "UTC",
+            "start_date": tomorrow,
+            "start_time": "00:00",
+            "frequency": "once",
+            "end_kind": "never"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    let kept = edited["next_run_at"].as_str().unwrap().to_string();
+    koreograf::release_schedule_due_gate();
+    pass.await.expect("held pass");
+
+    let (status, jobs, _) = call(
+        &harness.app,
+        "GET",
+        "/api/jobs",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{jobs}");
+    assert!(
+        scheduled_jobs(&jobs, &template_id).is_empty(),
+        "an edit after the due load started a run: {jobs}"
+    );
+    let (status, listed, _) = call(
+        &harness.app,
+        "GET",
+        &format!("/api/templates/{template_id}/schedules"),
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed[0]["next_run_at"], kept);
+}
+
+#[cfg(feature = "test-helpers")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_target_change_after_the_due_load_uses_the_new_row() {
+    let _guard = due_gate_lock().lock().await;
+    let harness = TestApp::boot("schedule-stale-target", Options::default());
+    let (cookie, team) = login_admin(&harness.app).await;
+    let first_id = shell_template(&harness.app, &cookie, &team, "First target").await;
+    let second_id = shell_template(&harness.app, &cookie, &team, "Second target").await;
+    let (schedule_id, _) =
+        due_once_schedule(&harness, &cookie, &team, &first_id, "Target window").await;
+
+    let pass = held_schedule_pass(harness.state.clone()).await;
+    harness
+        .execute_sql(&format!(
+            "UPDATE schedules SET target_id = '{second_id}' WHERE id = '{schedule_id}'"
+        ))
+        .await;
+    koreograf::release_schedule_due_gate();
+    pass.await.expect("held pass");
+
+    let (status, jobs, _) = call(
+        &harness.app,
+        "GET",
+        "/api/jobs",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{jobs}");
+    assert!(
+        scheduled_jobs(&jobs, &first_id).is_empty(),
+        "the stale target still ran: {jobs}"
+    );
+    assert_eq!(scheduled_jobs(&jobs, &second_id).len(), 1, "{jobs}");
+}
+
+#[cfg(feature = "test-helpers")]
+#[tokio::test(flavor = "multi_thread")]
+async fn advance_schedule_does_not_overwrite_a_changed_next_run() {
+    let harness = TestApp::boot("schedule-advance-cas", Options::default());
+    let (cookie, team) = login_admin(&harness.app).await;
+    let template_id = shell_template(&harness.app, &cookie, &team, "Advance due").await;
+    let (schedule_id, due_at) =
+        due_once_schedule(&harness, &cookie, &team, &template_id, "Advance window").await;
+    let moved = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(48))
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string();
+    harness
+        .execute_sql(&format!(
+            "UPDATE schedules SET next_run_at = '{moved}' WHERE id = '{schedule_id}'"
+        ))
+        .await;
+
+    let wrote = koreograf::advance_schedule_for_test(
+        &harness.state,
+        &schedule_id,
+        &due_at,
+        Some("2099-01-01T00:00:00Z"),
+        1,
+    )
+    .expect("stale advance");
+    assert!(!wrote, "stale ADVANCE_SCHEDULE wrote the row");
+    let kept = harness
+        .sql_text(&format!(
+            "SELECT next_run_at FROM schedules WHERE id = '{schedule_id}'"
+        ))
+        .await;
+    assert_eq!(kept, vec![moved.clone()]);
+
+    let wrote = koreograf::advance_schedule_for_test(
+        &harness.state,
+        &schedule_id,
+        &moved,
+        Some("2099-01-01T00:00:00Z"),
+        1,
+    )
+    .expect("matching advance");
+    assert!(wrote, "matching ADVANCE_SCHEDULE skipped the row");
+    let stored = harness
+        .sql_text(&format!(
+            "SELECT next_run_at FROM schedules WHERE id = '{schedule_id}'"
+        ))
+        .await;
+    assert_eq!(stored, vec!["2099-01-01T00:00:00Z".to_string()]);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_edit_records_the_user_who_changed_the_schedule() {
     let harness = TestApp::boot("schedule-editor", Options::default());

@@ -533,9 +533,10 @@ pub(crate) trait Backend: Send + Sync {
     fn advance_schedule(
         &self,
         id: &str,
+        expected_next_run_at: &str,
         next_run_at: Option<&str>,
         occurrence_count: i64,
-    ) -> AppResult<()>;
+    ) -> AppResult<bool>;
     fn note_miss(&self, id: &str, missed_at: Option<&str>) -> AppResult<()>;
     fn set_launch_block(&self, id: &str, reason: Option<&str>) -> AppResult<()>;
 }
@@ -2127,12 +2128,19 @@ impl Backend for SqliteBackend {
     fn advance_schedule(
         &self,
         id: &str,
+        expected_next_run_at: &str,
         next_run_at: Option<&str>,
         occurrence_count: i64,
-    ) -> AppResult<()> {
+    ) -> AppResult<bool> {
         blocking(|| {
             let conn = lock(&self.conn)?;
-            schedules::store::advance_schedule(&conn, id, next_run_at, occurrence_count)
+            schedules::store::advance_schedule(
+                &conn,
+                id,
+                expected_next_run_at,
+                next_run_at,
+                occurrence_count,
+            )
         })
     }
 
@@ -6032,17 +6040,24 @@ impl Backend for PostgresBackend {
     fn advance_schedule(
         &self,
         id: &str,
+        expected_next_run_at: &str,
         next_run_at: Option<&str>,
         occurrence_count: i64,
-    ) -> AppResult<()> {
+    ) -> AppResult<bool> {
         self.with_client(|client| async move {
-            client
+            let changed = client
                 .execute(
                     &store::sql::postgres(schedules::store::ADVANCE_SCHEDULE),
-                    &[&id, &next_run_at, &(occurrence_count as i32), &db::now()],
+                    &[
+                        &id,
+                        &next_run_at,
+                        &(occurrence_count as i32),
+                        &db::now(),
+                        &expected_next_run_at,
+                    ],
                 )
                 .await?;
-            Ok(())
+            Ok(changed == 1)
         })
     }
 
