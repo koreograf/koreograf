@@ -119,6 +119,42 @@ pub fn set_maintenance_for_test(state: &Shared, active: bool) {
     }
 }
 
+/// Pauses the next schedule start so a test can set maintenance mode after a
+/// pass has begun and before that schedule starts.
+#[cfg(feature = "test-helpers")]
+pub struct ScheduleStartGate {
+    entered: std::sync::mpsc::Sender<()>,
+    resume: std::sync::mpsc::Receiver<()>,
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn arm_schedule_start_gate_for_test(
+    state: &Shared,
+) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (resume_tx, resume_rx) = std::sync::mpsc::channel();
+    if let Ok(mut slot) = state.schedule_start_gate.lock() {
+        *slot = Some(ScheduleStartGate {
+            entered: entered_tx,
+            resume: resume_rx,
+        });
+    }
+    (entered_rx, resume_tx)
+}
+
+#[cfg(feature = "test-helpers")]
+pub(crate) fn wait_schedule_start_gate(state: &Shared) {
+    let gate = state
+        .schedule_start_gate
+        .lock()
+        .ok()
+        .and_then(|mut slot| slot.take());
+    if let Some(gate) = gate {
+        let _ = gate.entered.send(());
+        let _ = gate.resume.recv();
+    }
+}
+
 #[doc(hidden)]
 pub async fn run_schedule_pass(state: &Shared) -> anyhow::Result<()> {
     features::schedules::run_pass(state)
@@ -161,6 +197,8 @@ pub struct AppState {
     pub(crate) catalogs: i18n::Catalogs,
     pub(crate) workflow_poll: Mutex<Option<(Duration, u64)>>,
     pub(crate) inventory_cache: features::inventories::InventoryCache,
+    #[cfg(feature = "test-helpers")]
+    pub(crate) schedule_start_gate: Mutex<Option<ScheduleStartGate>>,
 }
 
 const RUNTIME_TTL: Duration = Duration::from_secs(60);
@@ -573,6 +611,8 @@ pub fn boot_with(mut cfg: Config, database: DatabaseConfig) -> anyhow::Result<Sh
         catalogs,
         workflow_poll: Mutex::new(None),
         inventory_cache: features::inventories::InventoryCache::default(),
+        #[cfg(feature = "test-helpers")]
+        schedule_start_gate: Mutex::new(None),
     });
     // No runner exists before the port opens, so anything still pending or
     // running belongs to the previous process.

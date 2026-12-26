@@ -703,12 +703,17 @@ async fn fire(
             "scheduled run skipped because that user cannot start runs for this team"
         );
     }
+    #[cfg(feature = "test-helpers")]
+    crate::wait_schedule_start_gate(state);
     let started = if allowed {
         start(state, item, actor)
     } else {
         Err(ApiError::bad("schedule_needs_a_new_owner"))
     };
     if let Err(err) = &started {
+        if maintenance_refused(err) {
+            return Ok(());
+        }
         if allowed {
             tracing::warn!(schedule = %item.id, error = %err, "schedule did not start");
         }
@@ -765,6 +770,13 @@ fn launch_actor(item: &Schedule) -> &str {
     } else {
         name
     }
+}
+
+fn maintenance_refused(err: &ApiError) -> bool {
+    matches!(
+        err,
+        ApiError::BadRequest(message) if message.key == "maintenance_mode_is_active"
+    )
 }
 
 pub(crate) fn start(state: &Shared, item: &Schedule, actor: &str) -> AppResult<()> {
