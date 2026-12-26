@@ -148,6 +148,8 @@ pub(crate) trait Backend: Send + Sync {
     fn pending_jobs(&self) -> AppResult<i64>;
     fn team_jobs_busy(&self, team_id: &str) -> AppResult<bool>;
     fn ping(&self) -> AppResult<()>;
+    /// True when credentials or saved settings already store ciphertext.
+    fn has_encrypted_secrets(&self) -> AppResult<bool>;
     fn settings_rows(&self) -> AppResult<HashMap<String, String>>;
     fn set_setting(&self, key: &str, value: &str) -> AppResult<()>;
     fn count_teams(&self) -> AppResult<i64>;
@@ -709,6 +711,19 @@ fn lock(conn: &Mutex<Connection>) -> AppResult<std::sync::MutexGuard<'_, Connect
         .map_err(|_| ApiError::Internal("database lock is damaged".into()))
 }
 
+fn encrypted_secrets_in_sqlite(conn: &Connection) -> AppResult<bool> {
+    let creds: i64 = conn.query_row(credentials::store::HAS_SECRET_BLOB, [], |row| row.get(0))?;
+    if creds > 0 {
+        return Ok(true);
+    }
+    let settings: i64 = conn.query_row(
+        crate::features::operations::store::HAS_ENCRYPTED_SETTING,
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(settings > 0)
+}
+
 impl Backend for SqliteBackend {
     fn engine(&self) -> &'static str {
         "sqlite"
@@ -762,6 +777,10 @@ impl Backend for SqliteBackend {
             conn.query_row(store::sql::PING, [], |_| Ok(()))?;
             Ok(())
         })
+    }
+
+    fn has_encrypted_secrets(&self) -> AppResult<bool> {
+        self.with_read(encrypted_secrets_in_sqlite)
     }
 
     fn settings_rows(&self) -> AppResult<HashMap<String, String>> {
@@ -2488,6 +2507,31 @@ impl Backend for PostgresBackend {
         self.with_client(|client| async move {
             client.query_one(store::sql::PING, &[]).await?;
             Ok(())
+        })
+    }
+
+    fn has_encrypted_secrets(&self) -> AppResult<bool> {
+        self.with_client(|client| async move {
+            let creds = client
+                .query_one(
+                    &store::sql::postgres(credentials::store::HAS_SECRET_BLOB),
+                    &[],
+                )
+                .await?;
+            let cred_count: i64 = creds.get(0);
+            if cred_count > 0 {
+                return Ok(true);
+            }
+            let settings = client
+                .query_one(
+                    &store::sql::postgres(
+                        crate::features::operations::store::HAS_ENCRYPTED_SETTING,
+                    ),
+                    &[],
+                )
+                .await?;
+            let setting_count: i64 = settings.get(0);
+            Ok(setting_count > 0)
         })
     }
 

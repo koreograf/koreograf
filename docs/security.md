@@ -10,7 +10,7 @@ The published image runs as uid 10001. `docker-compose.socket.yml` starts the en
 
 It does see the decrypted credential files of that job. The Helm chart keeps uid 10001 with the socket's gid in `supplementalGroups`.
 
-`data/secret.key` decrypts every credential and the saved directory and proxy passwords. Copying that file, the SQLite database, or `koreograf-backup.zip` exposes them. `KOREOGRAF_LDAP_TLS_INSECURE` and an open port without TLS do not belong on the internet. Company CAs come from the read-only `/etc/koreograf/ca` mount and are added to the public roots. A missing or empty directory leaves trust unchanged. An unreadable or non-PEM file stops the start instead of turning checks off.
+`data/secret.key` decrypts every credential and the saved directory and proxy passwords. Copying that file, the SQLite database, or `koreograf-backup.zip` exposes them. If the file exists but is not a valid key, startup stops and leaves the file unchanged. A new key is created only when the file is missing and the database holds no encrypted values. `KOREOGRAF_LDAP_TLS_INSECURE` and an open port without TLS do not belong on the internet. Company CAs come from the read-only `/etc/koreograf/ca` mount and are added to the public roots. A missing or empty directory leaves trust unchanged. An unreadable or non-PEM file stops the start instead of turning checks off.
 
 Turning checks off writes a warning, and a NetBox source that does so shows a badge.
 

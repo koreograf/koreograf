@@ -19,6 +19,7 @@ pub(crate) const NETBOX_CREDENTIALS: &str =
 pub(crate) const CREDENTIAL_BY_ID: &str =
     "SELECT id, team_id, name, kind, secret_blob, created_at, auto, disabled
      FROM credentials WHERE id = ?1";
+pub(crate) const HAS_SECRET_BLOB: &str = "SELECT COUNT(*) FROM credentials WHERE secret_blob != ''";
 pub(crate) const UPDATE_CREDENTIAL: &str =
     "UPDATE credentials SET name = ?3, secret_blob = ?4, disabled = ?5
      WHERE id = ?1 AND team_id = ?2";
