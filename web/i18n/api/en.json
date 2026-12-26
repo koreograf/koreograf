@@ -303,6 +303,7 @@
   "the_proxy_exceptions_are_invalid": "The proxy exceptions are invalid.",
   "the_proxy_user_is_missing": "The proxy user is missing.",
   "the_registry_needs_a_host": "The registry needs a host.",
+  "the_restore_failed_and_the_previous_state_is_in_place": "The restore failed. The previous database and key are in place.",
   "the_runner_mode_is_invalid": "The runner mode is invalid.",
   "the_same_edge_is_present_twice": "The same edge is present twice.",
   "the_saved_setting_cannot_be_read": "The saved setting cannot be read.",

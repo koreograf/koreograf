@@ -75,6 +75,32 @@ pub(crate) fn install_key(data_dir: &Path, raw: &[u8]) -> AppResult<Cipher> {
     Ok(Cipher { key })
 }
 
+const STAGED_KEY: &str = "secret.key.next";
+
+pub(crate) fn staged_key_path(data_dir: &Path) -> std::path::PathBuf {
+    data_dir.join(STAGED_KEY)
+}
+
+/// Writes `raw` beside `secret.key` so a restore can replace the database
+/// before the live key file moves.
+pub(crate) fn stage_key(data_dir: &Path, raw: &[u8]) -> AppResult<std::path::PathBuf> {
+    let key = parse_key(raw)?;
+    let path = staged_key_path(data_dir);
+    write_key(&path, &key)?;
+    Ok(path)
+}
+
+pub(crate) fn commit_staged_key(data_dir: &Path, staged: &Path) -> AppResult<()> {
+    fs::rename(staged, data_dir.join("secret.key"))
+        .map_err(|e| ApiError::Internal(format!("secret.key: {e}")))
+}
+
+pub(crate) fn cipher_from_raw(raw: &[u8]) -> AppResult<Cipher> {
+    Ok(Cipher {
+        key: parse_key(raw)?,
+    })
+}
+
 pub fn load_cipher(data_dir: &Path) -> AppResult<Cipher> {
     let env = std::env::var("KOREOGRAF_SECRET_KEY").ok();
     load_cipher_with(data_dir, env.as_deref())
