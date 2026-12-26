@@ -1302,7 +1302,8 @@ fn remove_job_work_dir(data_dir: &Path, id: &str) -> bool {
     }
 }
 
-pub fn discard_project_checkout(state: &Shared, project: &db::Project) {
+pub async fn discard_project_checkout(state: &Shared, project: &db::Project) {
+    let _guard = state.lock_project_checkout(&project.id).await;
     let dest = state.cfg.data_dir.join("checkouts").join(&project.id);
     let _ = std::fs::remove_dir_all(dest);
 }
@@ -1315,18 +1316,9 @@ pub async fn sync_project(state: &Shared, project: &db::Project, by: &str) -> Ap
     let proxy = crate::features::operations::load(state)?.proxy;
     let credential = runner::project_credential_secret(state, project)
         .map_err(|_| ApiError::bad("the_source_control_credential_cannot_be_read"))?;
-    let result = runner::materialize_project(
-        project,
-        &state.cfg.data_dir,
-        &proxy,
-        true,
-        &state.cfg.project_roots,
-        credential.as_ref(),
-    )
-    .await;
+    let result = sync_git_checkout(state, project, &proxy, credential.as_ref()).await;
     match result {
-        Ok(path) => {
-            let commit = runner::head_commit(&path).await;
+        Ok((path, commit)) => {
             state.store().set_project_sync_success(
                 &project.id,
                 &db::now(),
@@ -1342,6 +1334,26 @@ pub async fn sync_project(state: &Shared, project: &db::Project, by: &str) -> Ap
             Err(ApiError::from(err))
         }
     }
+}
+
+async fn sync_git_checkout(
+    state: &Shared,
+    project: &db::Project,
+    proxy: &crate::features::operations::ProxySettings,
+    credential: Option<&Value>,
+) -> Result<(PathBuf, Option<String>), runner::RunnerError> {
+    let _guard = state.lock_project_checkout(&project.id).await;
+    let path = runner::materialize_project(
+        project,
+        &state.cfg.data_dir,
+        proxy,
+        true,
+        &state.cfg.project_roots,
+        credential,
+    )
+    .await?;
+    let commit = runner::head_commit(&path).await;
+    Ok((path, commit))
 }
 
 fn note_project_sync(state: &Shared, project: &db::Project, by: &str, status: &str) {
@@ -1542,6 +1554,7 @@ fn insert_workflow_run(
         trigger: launch.trigger.to_string(),
         created_at: db::now(),
         finished_at: None,
+        graph: item.graph.clone(),
     };
     db.insert_workflow_job(&run)?;
     for node in &graph.nodes {
@@ -1603,11 +1616,7 @@ async fn drive(state: Shared, wf_job_id: String) -> AppResult<()> {
     let (graph, team_id, extra) = {
         let db = state.store();
         let run = db.workflow_job(&wf_job_id)?.ok_or(ApiError::NotFound)?;
-        let item = db
-            .workflow(run.workflow_id.as_deref().unwrap_or(""))?
-            .ok_or(ApiError::NotFound)?;
-        let graph: workflow::Graph = serde_json::from_str(&item.graph)
-            .map_err(|_| ApiError::bad("the_workflow_graph_is_invalid"))?;
+        let graph = workflow::parse_run_graph(db, &run)?;
         (graph, run.team_id, db::json_object(&run.extra_vars))
     };
     let (interval, idle_limit) = poll_settings(&state);

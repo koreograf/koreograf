@@ -118,7 +118,7 @@ pub async fn update_project(
     );
     let mut response = ProjectResponse::new(&updated, &team);
     if discard_checkout {
-        jobs::discard_project_checkout(&state, &updated);
+        jobs::discard_project_checkout(&state, &updated).await;
     }
     if sync_changed {
         let sync =

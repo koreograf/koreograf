@@ -9,7 +9,7 @@ pub(crate) const WORKFLOW_COLUMNS: &str =
      notify_events";
 pub(crate) const WORKFLOW_JOB_COLUMNS: &str =
     "id, workflow_id, team_id, name, status, extra_vars, launched_by, trigger, created_at, \
-     finished_at";
+     finished_at, graph";
 
 pub(crate) const INSERT_WORKFLOW: &str = "INSERT INTO workflows (
         id, team_id, name, description, graph, created_at, admin_saved, version,
@@ -85,8 +85,8 @@ pub(crate) const WORKFLOW_TEAM: &str = "SELECT team_id FROM workflows WHERE id =
 
 pub(crate) const INSERT_WORKFLOW_JOB: &str = "INSERT INTO workflow_jobs (
         id, workflow_id, team_id, name, status, extra_vars, launched_by, trigger, created_at,
-        finished_at
-     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)";
+        finished_at, graph
+     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)";
 
 pub(crate) const SET_WORKFLOW_STATUS: &str = "UPDATE workflow_jobs SET status = ?2
      WHERE id = ?1 AND status NOT IN ('successful', 'failed', 'canceled')";
@@ -98,6 +98,10 @@ pub(crate) const SET_WORKFLOW_STATUS_FINISHED: &str =
 pub(crate) const INSERT_WORKFLOW_NODE: &str =
     "INSERT INTO workflow_nodes (workflow_job_id, node_id, phase, job_id)
      VALUES (?1, ?2, 'pending', NULL)";
+
+pub(crate) const INSERT_WORKFLOW_NODE_STATE: &str =
+    "INSERT INTO workflow_nodes (workflow_job_id, node_id, phase, job_id)
+     VALUES (?1, ?2, ?3, ?4)";
 
 pub(crate) const SET_WORKFLOW_NODE: &str =
     "UPDATE workflow_nodes SET phase = ?3, job_id = COALESCE(?4, job_id)
@@ -266,7 +270,8 @@ pub(crate) fn insert_workflow_job(c: &Connection, item: &WorkflowJob) -> AppResu
             item.launched_by,
             item.trigger,
             item.created_at,
-            item.finished_at
+            item.finished_at,
+            item.graph
         ],
     )?;
     Ok(())
@@ -360,10 +365,16 @@ pub(crate) fn set_workflow_node(
     phase: &str,
     job_id: Option<&str>,
 ) -> AppResult<()> {
-    c.execute(
+    let changed = c.execute(
         SET_WORKFLOW_NODE,
         params![workflow_job_id, node_id, phase, job_id],
     )?;
+    if changed == 0 {
+        c.execute(
+            INSERT_WORKFLOW_NODE_STATE,
+            params![workflow_job_id, node_id, phase, job_id],
+        )?;
+    }
     Ok(())
 }
 
@@ -406,6 +417,7 @@ pub(crate) fn row_workflow_job<R: SqlRow>(row: &R) -> AppResult<WorkflowJob> {
         trigger: row.get(7)?,
         created_at: row.get(8)?,
         finished_at: row.get(9)?,
+        graph: row.get(10)?,
     })
 }
 
