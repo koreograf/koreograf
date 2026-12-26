@@ -44,7 +44,7 @@ A prune runs once shortly after startup and then at most once every 24 hours whi
 
 Each pass writes one log line with the run and node counts and names `KOREOGRAF_WORKFLOW_RUN_RETENTION_DAYS`. The workflow history lists the remaining runs, and a pruned run answers `404` like any other missing run. A relaunch of a workflow-node job whose run was pruned cannot resolve the run's workflow. With local runs limited to administrators, Koreograf refuses that relaunch. Start the workflow again instead.
 
-Deleting a workflow removes its runs and nodes in the same transaction as the workflow and its schedules. A deleted workflow therefore leaves no history behind. Runs that never belonged to a workflow are not affected.
+Deleting a workflow first cancels every `pending` or `running` run and stops those node jobs and their processes. It then removes the runs and nodes in the same transaction as the workflow and its schedules. A deleted workflow therefore leaves no history behind, and none of its jobs stay `pending` or `running`. A workflow that a hook still uses cannot be deleted. Runs that never belonged to a workflow are not affected.
 
 Installations that predate this bound kept every finished run. The default of 90 days applies on the first start after the upgrade. Runs older than 90 days and their nodes are removed shortly after the port opens. To keep more, set `KOREOGRAF_WORKFLOW_RUN_RETENTION_DAYS` before that first start. `0` keeps everything.
 

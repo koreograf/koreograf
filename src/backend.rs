@@ -413,6 +413,7 @@ pub(crate) trait Backend: Send + Sync {
     ) -> AppResult<(Vec<Activity>, i64)>;
     fn prune_activity(&self, team_id: &str, keep: i64) -> AppResult<()>;
     fn job(&self, id: &str) -> AppResult<Option<Job>>;
+    fn open_jobs_for_workflow_run(&self, workflow_job_id: &str) -> AppResult<Vec<String>>;
     fn list_jobs(&self, team_id: &str, query: &JobQuery) -> AppResult<(Vec<Job>, i64)>;
     fn glance_jobs(
         &self,
@@ -475,6 +476,7 @@ pub(crate) trait Backend: Send + Sync {
         workflow_id: &str,
         limit: i64,
     ) -> AppResult<Vec<WorkflowJob>>;
+    fn active_workflow_runs(&self, workflow_id: &str, team_id: &str) -> AppResult<Vec<String>>;
     fn glance_workflow_runs(
         &self,
         team_id: &str,
@@ -1784,6 +1786,10 @@ impl Backend for SqliteBackend {
         self.with_read(|conn| jobs::store::job(conn, id))
     }
 
+    fn open_jobs_for_workflow_run(&self, workflow_job_id: &str) -> AppResult<Vec<String>> {
+        self.with_read(|conn| jobs::store::open_jobs_for_workflow_run(conn, workflow_job_id))
+    }
+
     fn list_jobs(&self, team_id: &str, query: &JobQuery) -> AppResult<(Vec<Job>, i64)> {
         self.with_read(|conn| jobs::store::list_jobs(conn, team_id, query))
     }
@@ -1953,6 +1959,10 @@ impl Backend for SqliteBackend {
         self.with_read(|conn| {
             workflows::store::list_workflow_jobs(conn, team_id, workflow_id, limit)
         })
+    }
+
+    fn active_workflow_runs(&self, workflow_id: &str, team_id: &str) -> AppResult<Vec<String>> {
+        self.with_read(|conn| workflows::store::active_workflow_runs(conn, workflow_id, team_id))
     }
 
     fn glance_workflow_runs(
@@ -4965,6 +4975,18 @@ impl Backend for PostgresBackend {
         })
     }
 
+    fn open_jobs_for_workflow_run(&self, workflow_job_id: &str) -> AppResult<Vec<String>> {
+        self.with_client(|client| async move {
+            let rows = client
+                .query(
+                    &store::sql::postgres(jobs::store::OPEN_JOBS_FOR_WORKFLOW_RUN),
+                    &[&workflow_job_id],
+                )
+                .await?;
+            Ok(rows.iter().map(|row| row.get(0)).collect())
+        })
+    }
+
     fn list_jobs(&self, team_id: &str, query: &JobQuery) -> AppResult<(Vec<Job>, i64)> {
         self.with_client(|client| async move {
             if !query.q.is_empty() {
@@ -5504,6 +5526,18 @@ impl Backend for PostgresBackend {
             rows.iter()
                 .map(workflows::store::row_workflow_job)
                 .collect()
+        })
+    }
+
+    fn active_workflow_runs(&self, workflow_id: &str, team_id: &str) -> AppResult<Vec<String>> {
+        self.with_client(|client| async move {
+            let rows = client
+                .query(
+                    &store::sql::postgres(workflows::store::ACTIVE_WORKFLOW_RUNS),
+                    &[&workflow_id, &team_id],
+                )
+                .await?;
+            Ok(rows.iter().map(|row| row.get(0)).collect())
         })
     }
 
