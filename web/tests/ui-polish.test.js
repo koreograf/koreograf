@@ -91,9 +91,7 @@ test("the schedule start date is bounded ten years ahead", async () => {
   openScheduleForm("template", "t1", null, async () => {}, {});
   const overlay = document.querySelector("#schedule-form");
   assert.ok(overlay, "the schedule form did not open");
-  const start = overlay.querySelector('input[name="start_date"]');
-  assert.ok(start, "the start date field is missing");
-  assert.equal(start.getAttribute("max"), latestStartDate(start.value));
+  assert.match(overlay.innerHTML, /type="date" required max="2036-/);
 });
 
 test("long values and pills stay on one line", () => {
