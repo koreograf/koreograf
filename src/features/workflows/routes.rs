@@ -385,6 +385,7 @@ pub(crate) async fn delete_workflow(
             [("names", names.join(", "))],
         ));
     }
+    jobs::cancel_runs_of_workflow(&state, &id, &team)?;
     db.delete_workflow(&id, &team)?;
     if !name.is_empty() {
         activity::note(
