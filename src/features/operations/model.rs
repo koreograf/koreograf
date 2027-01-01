@@ -150,6 +150,7 @@ pub(crate) struct Runtime {
     pub pending: Option<PendingTarget>,
     pub status: MigrationStatus,
     pub maintenance_since: Option<String>,
+    pub maintenance_reason: Option<&'static str>,
     /// Test hook: pause `start_migration` after the busy check and before the
     /// maintenance flag, while the migration lock stays held.
     #[cfg(test)]

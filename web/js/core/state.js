@@ -19,6 +19,7 @@ export let assistantEnabled = false;
 export let assistantModel = "";
 export let maintenanceActive = false;
 export let maintenanceSince = "";
+export let maintenanceReason = "";
 export let maintenanceTimer = null;
 export let flashKey = "";
 export let notedInvalid = false;
@@ -94,6 +95,10 @@ export function setMaintenanceActive(value) {
 
 export function setMaintenanceSince(value) {
   return (maintenanceSince = value);
+}
+
+export function setMaintenanceReason(value) {
+  return (maintenanceReason = value);
 }
 
 export function setMaintenanceTimer(value) {

@@ -879,6 +879,58 @@ mod backup_tests {
         }
         let err = restore(&state, &archive).expect_err("busy");
         assert!(err.to_string().contains("backup.still_running"), "{err}");
+        assert!(!state.in_maintenance());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn restore_clears_maintenance_when_it_finishes() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("koreograf-backup-maint-{nanos}"));
+        let state = crate::boot(config(&dir)).expect("boot");
+        let archive = export(&state, false).expect("export");
+        restore(&state, &archive).expect("restore");
+        assert!(!state.in_maintenance());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn restore_clears_maintenance_when_the_archive_is_invalid() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("koreograf-backup-bad-maint-{nanos}"));
+        let state = crate::boot(config(&dir)).expect("boot");
+        let err = restore(&state, b"not-a-zip").expect_err("invalid");
+        assert!(!err.to_string().is_empty(), "{err}");
+        assert!(!state.in_maintenance());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn restore_refuses_a_live_process_even_when_no_job_row_is_busy() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("koreograf-backup-proc-{nanos}"));
+        let state = crate::boot(config(&dir)).expect("boot");
+        let archive = export(&state, false).expect("export");
+        state.procs.lock().expect("procs").insert(
+            "job-proc".into(),
+            crate::runner::RunningProc {
+                pid: 1,
+                container: None,
+                bin: None,
+            },
+        );
+        let err = restore(&state, &archive).expect_err("busy process");
+        assert!(err.to_string().contains("backup.still_running"), "{err}");
+        assert!(!state.in_maintenance());
         let _ = fs::remove_dir_all(dir);
     }
 }
