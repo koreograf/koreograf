@@ -612,16 +612,30 @@ pub(crate) async fn spawn(state: Shared) {
     };
     tokio::spawn(async move {
         let _lease = lease;
+        let mut claims_reset = reset_schedule_claims(&state);
         if let Err(err) = pass(&state, true).await {
             tracing::error!(error = %err, "schedule startup");
         }
         loop {
             tokio::time::sleep(StdDuration::from_secs(15)).await;
+            if !claims_reset {
+                claims_reset = reset_schedule_claims(&state);
+            }
             if let Err(err) = pass(&state, false).await {
                 tracing::error!(error = %err, "schedule");
             }
         }
     });
+}
+
+fn reset_schedule_claims(state: &Shared) -> bool {
+    match state.store().clear_schedule_claims() {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::error!(error = %err, "schedule claim reset");
+            false
+        }
+    }
 }
 
 pub(crate) async fn run_pass(state: &Shared) -> AppResult<()> {
@@ -637,6 +651,7 @@ async fn pass(state: &Shared, startup: bool) -> AppResult<()> {
         let db = state.store();
         db.due_schedules(&format_utc(now))?
     };
+    hold_after_due_load().await;
     for item in due {
         if let Err(err) = one(state, &item, now, startup).await {
             tracing::error!(schedule = %item.id, error = %err, "schedule");
@@ -646,7 +661,10 @@ async fn pass(state: &Shared, startup: bool) -> AppResult<()> {
 }
 
 async fn one(state: &Shared, item: &Schedule, now: Timestamp, startup: bool) -> AppResult<()> {
-    let rule = rule_from(item).map_err(ApiError::bad)?;
+    let Some(item) = current_due(state, &item.id, now)? else {
+        return Ok(());
+    };
+    let rule = rule_from(&item).map_err(ApiError::bad)?;
     let count = u32::try_from(item.occurrence_count).unwrap_or(0);
     let decided = step_blocking(rule, count, now, startup)
         .await
@@ -657,16 +675,37 @@ async fn one(state: &Shared, item: &Schedule, now: Timestamp, startup: bool) -> 
     }
     let count = i64::from(decided.occurrence_count);
     match decided.action {
-        Action::Idle => advance_idle(state, item, next.as_deref(), count),
-        Action::Miss(at) => record_miss(state, item, next.as_deref(), count, at),
-        Action::Fire(at) => fire(state, item, next.as_deref(), count, at).await,
+        Action::Idle => advance_idle(state, &item, next.as_deref(), count),
+        Action::Miss(at) => record_miss(state, &item, next.as_deref(), count, at),
+        Action::Fire(at) => fire(state, &item, next.as_deref(), count, at, now).await,
     }
+}
+
+fn current_due(state: &Shared, id: &str, now: Timestamp) -> AppResult<Option<Schedule>> {
+    let db = state.store();
+    let Some(item) = db.schedule(id)? else {
+        return Ok(None);
+    };
+    if still_due(&item, now) {
+        Ok(Some(item))
+    } else {
+        Ok(None)
+    }
+}
+
+fn still_due(item: &Schedule, now: Timestamp) -> bool {
+    if !item.enabled {
+        return false;
+    }
+    let Some(next) = item.next_run_at.as_deref() else {
+        return false;
+    };
+    next <= format_utc(now).as_str()
 }
 
 fn advance_idle(state: &Shared, item: &Schedule, next: Option<&str>, count: i64) -> AppResult<()> {
     if item.next_run_at.as_deref() != next || item.occurrence_count != count {
-        let db = state.store();
-        db.advance_schedule(&item.id, next, count)?;
+        try_advance(state, item, next, count)?;
     }
     Ok(())
 }
@@ -678,10 +717,41 @@ fn record_miss(
     count: i64,
     at: Timestamp,
 ) -> AppResult<()> {
+    if !try_advance(state, item, next, count)? {
+        return Ok(());
+    }
     let db = state.store();
-    db.advance_schedule(&item.id, next, count)?;
     db.note_miss(&item.id, Some(&format_utc(at)))?;
     Ok(())
+}
+
+fn try_advance(state: &Shared, item: &Schedule, next: Option<&str>, count: i64) -> AppResult<bool> {
+    let Some(expected) = item.next_run_at.as_deref() else {
+        return Ok(false);
+    };
+    let db = state.store();
+    db.advance_schedule(&item.id, expected, next, count)
+}
+
+fn try_claim(state: &Shared, item: &Schedule) -> AppResult<bool> {
+    let Some(expected) = item.next_run_at.as_deref() else {
+        return Ok(false);
+    };
+    let db = state.store();
+    db.claim_schedule(&item.id, expected)
+}
+
+fn try_finish_claim(
+    state: &Shared,
+    item: &Schedule,
+    next: Option<&str>,
+    count: i64,
+) -> AppResult<bool> {
+    let Some(expected) = item.next_run_at.as_deref() else {
+        return Ok(false);
+    };
+    let db = state.store();
+    db.finish_schedule_claim(&item.id, expected, next, count)
 }
 
 async fn fire(
@@ -690,14 +760,99 @@ async fn fire(
     next: Option<&str>,
     count: i64,
     at: Timestamp,
+    now: Timestamp,
 ) -> AppResult<()> {
     if state.in_maintenance() {
         return Ok(());
     }
+    let Some(fresh) = current_due(state, &item.id, now)? else {
+        return Ok(());
+    };
+    if fresh.next_run_at != item.next_run_at {
+        return Ok(());
+    }
+    let item = fresh;
+    hold_before_start().await;
+    if !try_claim(state, &item)? {
+        return Ok(());
+    }
+    let mut claim = HeldClaim::new(state, &item);
+    if let Err(err) = fail_after_claim() {
+        claim.release()?;
+        return Err(err);
+    }
+    if !still_claimed_due(state, &item, now)? {
+        claim.release()?;
+        return Ok(());
+    }
+    finish_claim(state, &item, next, count, at, &mut claim)
+}
+
+struct HeldClaim<'a> {
+    state: &'a Shared,
+    id: String,
+    next_run_at: String,
+    active: bool,
+}
+
+impl<'a> HeldClaim<'a> {
+    fn new(state: &'a Shared, item: &Schedule) -> Self {
+        Self {
+            state,
+            id: item.id.clone(),
+            next_run_at: item.next_run_at.clone().unwrap_or_default(),
+            active: true,
+        }
+    }
+
+    fn release(&mut self) -> AppResult<()> {
+        if !self.active {
+            return Ok(());
+        }
+        self.active = false;
+        self.state
+            .store()
+            .release_schedule_claim(&self.id, &self.next_run_at)
+    }
+
+    fn keep(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for HeldClaim<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = self
+                .state
+                .store()
+                .release_schedule_claim(&self.id, &self.next_run_at);
+        }
+    }
+}
+
+fn still_claimed_due(state: &Shared, item: &Schedule, now: Timestamp) -> AppResult<bool> {
+    let Some(fresh) = current_due(state, &item.id, now)? else {
+        return Ok(false);
+    };
+    Ok(fresh.next_run_at == item.next_run_at)
+}
+
+fn finish_claim(
+    state: &Shared,
+    item: &Schedule,
+    next: Option<&str>,
+    count: i64,
+    at: Timestamp,
+    claim: &mut HeldClaim<'_>,
+) -> AppResult<()> {
     let actor = launch_actor(item);
-    let allowed = {
-        let db = state.store();
-        actor_may_launch(db, &item.team_id, actor)?
+    let allowed = match launch_allowed(state, item, actor) {
+        Ok(value) => value,
+        Err(err) => {
+            claim.release()?;
+            return Err(err);
+        }
     };
     if !allowed {
         tracing::warn!(
@@ -715,15 +870,41 @@ async fn fire(
     };
     if let Err(err) = &started {
         if jobs::maintenance_refused(err) {
+            claim.release()?;
             return Ok(());
         }
         if allowed {
             tracing::warn!(schedule = %item.id, error = %err, "schedule did not start");
         }
     }
+    match try_finish_claim(state, item, next, count) {
+        Ok(true) => claim.keep(),
+        Ok(false) => {
+            claim.release()?;
+            return Ok(());
+        }
+        Err(err) => {
+            claim.release()?;
+            return Err(err);
+        }
+    }
+    note_claim_result(state, item, at, allowed, started.is_err())
+}
+
+fn launch_allowed(state: &Shared, item: &Schedule, actor: &str) -> AppResult<bool> {
     let db = state.store();
-    db.advance_schedule(&item.id, next, count)?;
-    if started.is_err() {
+    actor_may_launch(db, &item.team_id, actor)
+}
+
+fn note_claim_result(
+    state: &Shared,
+    item: &Schedule,
+    at: Timestamp,
+    allowed: bool,
+    missed: bool,
+) -> AppResult<()> {
+    let db = state.store();
+    if missed {
         db.note_miss(&item.id, Some(&format_utc(at)))?;
     }
     let block = if allowed {
@@ -735,6 +916,133 @@ async fn fire(
         db.set_launch_block(&item.id, block)?;
     }
     Ok(())
+}
+
+async fn hold_after_due_load() {
+    #[cfg(any(test, feature = "test-helpers"))]
+    hold_gate::due().hold_if_armed().await;
+}
+
+async fn hold_before_start() {
+    #[cfg(any(test, feature = "test-helpers"))]
+    hold_gate::before_start().hold_if_armed().await;
+}
+
+fn fail_after_claim() -> AppResult<()> {
+    #[cfg(any(test, feature = "test-helpers"))]
+    if claim_fail::take() {
+        return Err(ApiError::bad("schedule_has_no_occurrence"));
+    }
+    Ok(())
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+mod hold_gate {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::OnceLock;
+
+    use tokio::sync::Notify;
+
+    pub(super) struct Gate {
+        armed: AtomicBool,
+        loaded: Notify,
+        resume: Notify,
+    }
+
+    impl Gate {
+        fn new() -> Self {
+            Self {
+                armed: AtomicBool::new(false),
+                loaded: Notify::new(),
+                resume: Notify::new(),
+            }
+        }
+
+        pub(super) fn arm(&self) {
+            self.armed.store(true, Ordering::SeqCst);
+        }
+
+        pub(super) async fn wait_loaded(&self) {
+            self.loaded.notified().await;
+        }
+
+        pub(super) fn release(&self) {
+            self.armed.store(false, Ordering::SeqCst);
+            self.resume.notify_waiters();
+        }
+
+        pub(super) async fn hold_if_armed(&self) {
+            if !self.armed.load(Ordering::SeqCst) {
+                return;
+            }
+            let resume = self.resume.notified();
+            if !self.armed.load(Ordering::SeqCst) {
+                return;
+            }
+            self.loaded.notify_one();
+            resume.await;
+        }
+    }
+
+    pub(super) fn due() -> &'static Gate {
+        static GATE: OnceLock<Gate> = OnceLock::new();
+        GATE.get_or_init(Gate::new)
+    }
+
+    pub(super) fn before_start() -> &'static Gate {
+        static GATE: OnceLock<Gate> = OnceLock::new();
+        GATE.get_or_init(Gate::new)
+    }
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) fn arm_due_gate() {
+    hold_gate::due().arm();
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) async fn wait_due_gate() {
+    hold_gate::due().wait_loaded().await;
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) fn release_due_gate() {
+    hold_gate::due().release();
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) fn arm_start_gate() {
+    hold_gate::before_start().arm();
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) async fn wait_start_gate() {
+    hold_gate::before_start().wait_loaded().await;
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) fn release_start_gate() {
+    hold_gate::before_start().release();
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+mod claim_fail {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static ARMED: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn arm() {
+        ARMED.store(true, Ordering::SeqCst);
+    }
+
+    pub(super) fn take() -> bool {
+        ARMED.swap(false, Ordering::SeqCst)
+    }
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+pub(crate) fn arm_claim_fail() {
+    claim_fail::arm();
 }
 
 fn actor_may_launch(
