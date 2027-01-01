@@ -55,6 +55,15 @@ pub(crate) const OPEN_JOBS_FOR_WORKFLOW_RUN: &str = "SELECT id FROM jobs
      WHERE workflow_job_id = ?1 AND status IN ('pending', 'running')
      ORDER BY id";
 
+/// Open jobs linked to any run of a workflow, including finished runs. A
+/// manual relaunch can stay open after its original run has finished.
+pub(crate) const OPEN_JOBS_FOR_WORKFLOW: &str = "SELECT jobs.id FROM jobs
+     INNER JOIN workflow_jobs ON jobs.workflow_job_id = workflow_jobs.id
+     WHERE workflow_jobs.workflow_id = ?1
+       AND workflow_jobs.team_id = ?2
+       AND jobs.status IN ('pending', 'running')
+     ORDER BY jobs.id";
+
 pub(crate) const RECONCILE_JOB: &str = "UPDATE jobs SET status = 'failed', finished_at = ?2
      WHERE id = ?1 AND status IN ('pending', 'running')";
 
@@ -694,6 +703,19 @@ pub(crate) fn open_jobs_for_workflow_run(
     sql::sqlite_all(c, OPEN_JOBS_FOR_WORKFLOW_RUN, [workflow_job_id], |row| {
         SqlRow::get(row, 0)
     })
+}
+
+pub(crate) fn open_jobs_for_workflow(
+    c: &Connection,
+    workflow_id: &str,
+    team_id: &str,
+) -> AppResult<Vec<String>> {
+    sql::sqlite_all(
+        c,
+        OPEN_JOBS_FOR_WORKFLOW,
+        params![workflow_id, team_id],
+        |row| SqlRow::get(row, 0),
+    )
 }
 
 pub(crate) fn list_jobs(

@@ -416,6 +416,7 @@ pub(crate) trait Backend: Send + Sync {
     fn prune_activity(&self, team_id: &str, keep: i64) -> AppResult<()>;
     fn job(&self, id: &str) -> AppResult<Option<Job>>;
     fn open_jobs_for_workflow_run(&self, workflow_job_id: &str) -> AppResult<Vec<String>>;
+    fn open_jobs_for_workflow(&self, workflow_id: &str, team_id: &str) -> AppResult<Vec<String>>;
     fn list_jobs(&self, team_id: &str, query: &JobQuery) -> AppResult<(Vec<Job>, i64)>;
     fn glance_jobs(
         &self,
@@ -1807,6 +1808,10 @@ impl Backend for SqliteBackend {
 
     fn open_jobs_for_workflow_run(&self, workflow_job_id: &str) -> AppResult<Vec<String>> {
         self.with_read(|conn| jobs::store::open_jobs_for_workflow_run(conn, workflow_job_id))
+    }
+
+    fn open_jobs_for_workflow(&self, workflow_id: &str, team_id: &str) -> AppResult<Vec<String>> {
+        self.with_read(|conn| jobs::store::open_jobs_for_workflow(conn, workflow_id, team_id))
     }
 
     fn list_jobs(&self, team_id: &str, query: &JobQuery) -> AppResult<(Vec<Job>, i64)> {
@@ -5025,6 +5030,18 @@ impl Backend for PostgresBackend {
                 .query(
                     &store::sql::postgres(jobs::store::OPEN_JOBS_FOR_WORKFLOW_RUN),
                     &[&workflow_job_id],
+                )
+                .await?;
+            Ok(rows.iter().map(|row| row.get(0)).collect())
+        })
+    }
+
+    fn open_jobs_for_workflow(&self, workflow_id: &str, team_id: &str) -> AppResult<Vec<String>> {
+        self.with_client(|client| async move {
+            let rows = client
+                .query(
+                    &store::sql::postgres(jobs::store::OPEN_JOBS_FOR_WORKFLOW),
+                    &[&workflow_id, &team_id],
                 )
                 .await?;
             Ok(rows.iter().map(|row| row.get(0)).collect())

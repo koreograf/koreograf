@@ -1489,7 +1489,9 @@ pub fn cancel_workflow(state: &Shared, run_id: &str) -> AppResult<()> {
 }
 
 /// Cancels every pending or running run of `workflow_id` and stops their node
-/// jobs. The delete route calls this before it removes the workflow rows.
+/// jobs. Then cancels any remaining open job linked to a run of that workflow,
+/// including a relaunch whose original run has finished. The delete route
+/// calls this before it removes the workflow rows.
 pub fn cancel_runs_of_workflow(state: &Shared, workflow_id: &str, team_id: &str) -> AppResult<()> {
     let ids = state.store().active_workflow_runs(workflow_id, team_id)?;
     for id in ids {
@@ -1497,6 +1499,9 @@ pub fn cancel_runs_of_workflow(state: &Shared, workflow_id: &str, team_id: &str)
             Ok(()) | Err(ApiError::NotFound) => {}
             Err(err) => return Err(err),
         }
+    }
+    for job_id in state.store().open_jobs_for_workflow(workflow_id, team_id)? {
+        cancel(state, &job_id)?;
     }
     Ok(())
 }
