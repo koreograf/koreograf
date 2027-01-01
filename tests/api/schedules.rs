@@ -947,7 +947,7 @@ async fn a_pause_after_the_re_read_does_not_start_the_schedule() {
     let (schedule_id, due_at) =
         due_once_schedule(&harness, &cookie, &team, &template_id, "Reread window").await;
 
-    koreograf::arm_schedule_start_gate();
+    koreograf::arm_schedule_reread_gate();
     let state = harness.state.clone();
     let pass = tokio::spawn(async move {
         koreograf::run_schedule_pass(&state)
@@ -956,7 +956,7 @@ async fn a_pause_after_the_re_read_does_not_start_the_schedule() {
     });
     tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        koreograf::wait_schedule_start_gate(),
+        koreograf::wait_schedule_reread_gate(),
     )
     .await
     .expect("schedule fire reached the start gate");
@@ -972,7 +972,7 @@ async fn a_pause_after_the_re_read_does_not_start_the_schedule() {
     assert_eq!(status, StatusCode::OK, "{paused}");
     assert_eq!(paused["enabled"], false);
     assert_eq!(paused["next_run_at"], due_at);
-    koreograf::release_schedule_start_gate();
+    koreograf::release_schedule_reread_gate();
     pass.await.expect("held pass");
 
     let (status, jobs, _) = call(
@@ -1870,5 +1870,15 @@ async fn a_schedule_stays_due_when_maintenance_starts_during_the_pass() {
     assert!(row["missed_at"].is_null(), "{row}");
 
     koreograf::set_maintenance_for_test(&state, false);
+    koreograf::run_schedule_pass(&state)
+        .await
+        .expect("schedule pass after maintenance");
+    let (status, jobs, _) = call(&app, "GET", "/api/jobs", Some(&cookie), Some(&team), None).await;
+    assert_eq!(status, StatusCode::OK, "{jobs}");
+    assert_eq!(
+        scheduled_jobs(&jobs, &template_id).len(),
+        1,
+        "schedule did not start after maintenance ended: {jobs}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

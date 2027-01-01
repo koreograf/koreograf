@@ -612,19 +612,30 @@ pub(crate) async fn spawn(state: Shared) {
     };
     tokio::spawn(async move {
         let _lease = lease;
-        if let Err(err) = state.store().clear_schedule_claims() {
-            tracing::error!(error = %err, "schedule claim reset");
-        }
+        let mut claims_reset = reset_schedule_claims(&state);
         if let Err(err) = pass(&state, true).await {
             tracing::error!(error = %err, "schedule startup");
         }
         loop {
             tokio::time::sleep(StdDuration::from_secs(15)).await;
+            if !claims_reset {
+                claims_reset = reset_schedule_claims(&state);
+            }
             if let Err(err) = pass(&state, false).await {
                 tracing::error!(error = %err, "schedule");
             }
         }
     });
+}
+
+fn reset_schedule_claims(state: &Shared) -> bool {
+    match state.store().clear_schedule_claims() {
+        Ok(()) => true,
+        Err(err) => {
+            tracing::error!(error = %err, "schedule claim reset");
+            false
+        }
+    }
 }
 
 pub(crate) async fn run_pass(state: &Shared) -> AppResult<()> {
@@ -743,14 +754,6 @@ fn try_finish_claim(
     db.finish_schedule_claim(&item.id, expected, next, count)
 }
 
-fn release_claim(state: &Shared, item: &Schedule) -> AppResult<()> {
-    let Some(expected) = item.next_run_at.as_deref() else {
-        return Ok(());
-    };
-    let db = state.store();
-    db.release_schedule_claim(&item.id, expected)
-}
-
 async fn fire(
     state: &Shared,
     item: &Schedule,
@@ -770,15 +773,59 @@ async fn fire(
     if !try_claim(state, &item)? {
         return Ok(());
     }
+    let mut claim = HeldClaim::new(state, &item);
     if let Err(err) = fail_after_claim() {
-        release_claim(state, &item)?;
+        claim.release()?;
         return Err(err);
     }
     if !still_claimed_due(state, &item, now)? {
-        release_claim(state, &item)?;
+        claim.release()?;
         return Ok(());
     }
-    finish_claim(state, &item, next, count, at)
+    finish_claim(state, &item, next, count, at, &mut claim)
+}
+
+struct HeldClaim<'a> {
+    state: &'a Shared,
+    id: String,
+    next_run_at: String,
+    active: bool,
+}
+
+impl<'a> HeldClaim<'a> {
+    fn new(state: &'a Shared, item: &Schedule) -> Self {
+        Self {
+            state,
+            id: item.id.clone(),
+            next_run_at: item.next_run_at.clone().unwrap_or_default(),
+            active: true,
+        }
+    }
+
+    fn release(&mut self) -> AppResult<()> {
+        if !self.active {
+            return Ok(());
+        }
+        self.active = false;
+        self.state
+            .store()
+            .release_schedule_claim(&self.id, &self.next_run_at)
+    }
+
+    fn keep(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for HeldClaim<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = self
+                .state
+                .store()
+                .release_schedule_claim(&self.id, &self.next_run_at);
+        }
+    }
 }
 
 fn still_claimed_due(state: &Shared, item: &Schedule, now: Timestamp) -> AppResult<bool> {
@@ -794,12 +841,13 @@ fn finish_claim(
     next: Option<&str>,
     count: i64,
     at: Timestamp,
+    claim: &mut HeldClaim<'_>,
 ) -> AppResult<()> {
     let actor = launch_actor(item);
     let allowed = match launch_allowed(state, item, actor) {
         Ok(value) => value,
         Err(err) => {
-            release_claim(state, item)?;
+            claim.release()?;
             return Err(err);
         }
     };
@@ -819,15 +867,23 @@ fn finish_claim(
     };
     if let Err(err) = &started {
         if maintenance_refused(err) {
+            claim.release()?;
             return Ok(());
         }
         if allowed {
             tracing::warn!(schedule = %item.id, error = %err, "schedule did not start");
         }
     }
-    if !try_finish_claim(state, item, next, count)? {
-        release_claim(state, item)?;
-        return Ok(());
+    match try_finish_claim(state, item, next, count) {
+        Ok(true) => claim.keep(),
+        Ok(false) => {
+            claim.release()?;
+            return Ok(());
+        }
+        Err(err) => {
+            claim.release()?;
+            return Err(err);
+        }
     }
     note_claim_result(state, item, at, allowed, started.is_err())
 }
