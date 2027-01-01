@@ -1217,3 +1217,243 @@ async fn schedule_endpoints_return_the_documented_shape() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(feature = "test-helpers")]
+#[tokio::test(flavor = "multi_thread")]
+async fn schedules_do_not_start_during_maintenance() {
+    let harness = TestApp::boot_sqlite("schedule-maint", Options::default());
+    let state = harness.state.clone();
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+    let (cookie, team) = harness.sign_in().await;
+
+    let (status, template, _) = call(
+        &app,
+        "POST",
+        "/api/templates",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Maint template",
+            "tool": "shell",
+            "update_on_launch": false,
+            "spec": {"script": "echo maint"}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{template}");
+    let template_id = template["id"].as_str().unwrap().to_string();
+
+    let (status, workflow, _) = call(
+        &app,
+        "POST",
+        "/api/workflows",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Maint workflow",
+            "description": "",
+            "graph": {
+                "nodes": [{
+                    "id": "run",
+                    "template_id": template_id,
+                    "name": "Run",
+                    "overrides": {}
+                }],
+                "edges": []
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{workflow}");
+    let workflow_id = workflow["id"].as_str().unwrap().to_string();
+
+    let tomorrow = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24))
+        .strftime("%Y-%m-%d")
+        .to_string();
+    let yesterday = (jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24))
+        .strftime("%Y-%m-%d")
+        .to_string();
+
+    let (status, template_schedule, _) = call(
+        &app,
+        "POST",
+        &format!("/api/templates/{template_id}/schedules"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Due template",
+            "timezone": "UTC",
+            "start_date": tomorrow,
+            "start_time": "00:00",
+            "frequency": "once",
+            "end_kind": "never"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{template_schedule}");
+    let template_schedule_id = template_schedule["id"].as_str().unwrap().to_string();
+
+    let (status, workflow_schedule, _) = call(
+        &app,
+        "POST",
+        &format!("/api/workflows/{workflow_id}/schedules"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Due workflow",
+            "timezone": "UTC",
+            "start_date": tomorrow,
+            "start_time": "00:00",
+            "frequency": "once",
+            "end_kind": "never"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{workflow_schedule}");
+    let workflow_schedule_id = workflow_schedule["id"].as_str().unwrap().to_string();
+
+    harness
+        .execute_sql(&format!(
+            "UPDATE schedules SET start_date = '{yesterday}', start_time = '00:00', \
+             next_run_at = '{yesterday}T00:00:00Z', occurrence_count = 0 \
+             WHERE id IN ('{template_schedule_id}', '{workflow_schedule_id}')"
+        ))
+        .await;
+
+    koreograf::set_maintenance_for_test(&state, true);
+    koreograf::run_schedule_pass(&state)
+        .await
+        .expect("schedule pass during maintenance");
+
+    let (status, jobs, _) = call(&app, "GET", "/api/jobs", Some(&cookie), Some(&team), None).await;
+    assert_eq!(status, StatusCode::OK, "{jobs}");
+    assert!(
+        scheduled_jobs(&jobs, &template_id).is_empty(),
+        "template schedule started during maintenance: {jobs}"
+    );
+    let (status, runs, _) = call(
+        &app,
+        "GET",
+        "/api/workflow-jobs",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{runs}");
+    let started_runs = runs
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|run| run["workflow_id"] == workflow_id)
+        .count();
+    assert_eq!(
+        started_runs, 0,
+        "workflow schedule started during maintenance: {runs}"
+    );
+
+    koreograf::set_maintenance_for_test(&state, false);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(feature = "test-helpers")]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_schedule_stays_due_when_maintenance_starts_during_the_pass() {
+    let harness = TestApp::boot_sqlite("schedule-maint-pass", Options::default());
+    let state = harness.state.clone();
+    let app = harness.app.clone();
+    let dir = harness.dir.clone();
+    let (cookie, team) = harness.sign_in().await;
+
+    let (status, template, _) = call(
+        &app,
+        "POST",
+        "/api/templates",
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Due during maintenance",
+            "tool": "shell",
+            "update_on_launch": false,
+            "spec": {"script": "echo due"}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{template}");
+    let template_id = template["id"].as_str().unwrap().to_string();
+
+    let tomorrow = (jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24))
+        .strftime("%Y-%m-%d")
+        .to_string();
+    let yesterday = (jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24))
+        .strftime("%Y-%m-%d")
+        .to_string();
+    let due_at = format!("{yesterday}T00:00:00Z");
+    let (status, created, _) = call(
+        &app,
+        "POST",
+        &format!("/api/templates/{template_id}/schedules"),
+        Some(&cookie),
+        Some(&team),
+        Some(json!({
+            "name": "Due once",
+            "timezone": "UTC",
+            "start_date": tomorrow,
+            "start_time": "00:00",
+            "frequency": "once",
+            "end_kind": "never"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let schedule_id = created["id"].as_str().unwrap().to_string();
+    harness
+        .execute_sql(&format!(
+            "UPDATE schedules SET start_date = '{yesterday}', start_time = '00:00', \
+             next_run_at = '{due_at}', occurrence_count = 0 WHERE id = '{schedule_id}'"
+        ))
+        .await;
+
+    let (entered, resume) = koreograf::arm_schedule_start_gate_for_test(&state);
+    let pass_state = state.clone();
+    let pass = tokio::spawn(async move { koreograf::run_schedule_pass(&pass_state).await });
+    tokio::task::spawn_blocking(move || {
+        entered
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("schedule pass reached start");
+    })
+    .await
+    .expect("wait for schedule start");
+    koreograf::set_maintenance_for_test(&state, true);
+    resume.send(()).expect("resume schedule start");
+    pass.await.expect("join").expect("schedule pass");
+
+    let (status, jobs, _) = call(&app, "GET", "/api/jobs", Some(&cookie), Some(&team), None).await;
+    assert_eq!(status, StatusCode::OK, "{jobs}");
+    assert!(
+        scheduled_jobs(&jobs, &template_id).is_empty(),
+        "schedule started after maintenance began: {jobs}"
+    );
+    let (status, schedules, _) = call(
+        &app,
+        "GET",
+        "/api/schedules",
+        Some(&cookie),
+        Some(&team),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{schedules}");
+    let row = schedules
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == schedule_id)
+        .expect("schedule");
+    assert_eq!(row["next_run_at"], due_at, "{row}");
+    assert!(row["missed_at"].is_null(), "{row}");
+
+    koreograf::set_maintenance_for_test(&state, false);
+    let _ = std::fs::remove_dir_all(&dir);
+}
