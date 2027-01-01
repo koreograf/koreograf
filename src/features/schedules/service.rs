@@ -762,6 +762,9 @@ async fn fire(
     at: Timestamp,
     now: Timestamp,
 ) -> AppResult<()> {
+    if state.in_maintenance() {
+        return Ok(());
+    }
     let Some(fresh) = current_due(state, &item.id, now)? else {
         return Ok(());
     };
@@ -866,7 +869,7 @@ fn finish_claim(
         Err(ApiError::bad("schedule_needs_a_new_owner"))
     };
     if let Err(err) = &started {
-        if maintenance_refused(err) {
+        if jobs::maintenance_refused(err) {
             claim.release()?;
             return Ok(());
         }
@@ -1078,13 +1081,6 @@ fn launch_actor(item: &Schedule) -> &str {
     } else {
         name
     }
-}
-
-fn maintenance_refused(err: &ApiError) -> bool {
-    matches!(
-        err,
-        ApiError::BadRequest(message) if message.key == "maintenance_mode_is_active"
-    )
 }
 
 pub(crate) fn start(state: &Shared, item: &Schedule, actor: &str) -> AppResult<()> {

@@ -318,8 +318,16 @@ export async function loadVersion() {
   fillVersion();
 }
 
+function maintenanceTitle() {
+  return appState.maintenanceReason === "restore" ? h("restore_maintenance_banner") : h("maintenance_mode_banner");
+}
+
+function maintenanceDetail() {
+  return appState.maintenanceReason === "restore" ? h("no_new_jobs_during_restore") : h("no_new_jobs_during_maintenance");
+}
+
 export function maintenanceBanner() {
-  return `<div class="banner warn" id="maintenance-banner"${appState.maintenanceActive ? "" : " hidden"}><p>${h("maintenance_mode_banner")}</p><p class="small">${h("no_new_jobs_during_maintenance")}${appState.maintenanceSince ? ` <span class="mono">${esc(appState.maintenanceSince)}</span>` : ""}</p></div>`;
+  return `<div class="banner warn" id="maintenance-banner"${appState.maintenanceActive ? "" : " hidden"}><p>${maintenanceTitle()}</p><p class="small">${maintenanceDetail()}${appState.maintenanceSince ? ` <span class="mono">${esc(appState.maintenanceSince)}</span>` : ""}</p></div>`;
 }
 
 export async function loadMaintenance() {
@@ -329,6 +337,7 @@ export async function loadMaintenance() {
       const data = await response.json();
       appState.setMaintenanceActive(Boolean(data && data.active));
       appState.setMaintenanceSince(data && data.since ? String(data.since) : "");
+      appState.setMaintenanceReason(data && data.reason ? String(data.reason) : "");
     }
   } catch {
     return;
@@ -336,8 +345,10 @@ export async function loadMaintenance() {
   const node = document.querySelector("#maintenance-banner");
   if (node) {
     node.hidden = !appState.maintenanceActive;
+    const title = node.querySelector("p");
+    if (title) title.innerHTML = maintenanceTitle();
     const detail = node.querySelector(".small");
-    if (detail) detail.innerHTML = `${h("no_new_jobs_during_maintenance")}${appState.maintenanceSince ? ` <span class="mono">${esc(appState.maintenanceSince)}</span>` : ""}`;
+    if (detail) detail.innerHTML = `${maintenanceDetail()}${appState.maintenanceSince ? ` <span class="mono">${esc(appState.maintenanceSince)}</span>` : ""}`;
   }
   if (!appState.maintenanceTimer) {
     appState.setMaintenanceTimer(window.setInterval(() => { loadMaintenance(); }, 15000));

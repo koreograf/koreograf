@@ -46,6 +46,8 @@ mod tls;
 mod tofu_events;
 
 use std::collections::{HashMap, HashSet};
+#[cfg(any(test, feature = "test-helpers"))]
+use std::sync::Condvar;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -113,9 +115,56 @@ pub fn clear_inventory_cache(state: &Shared) {
 }
 
 #[cfg(feature = "test-helpers")]
+pub fn arm_restore_pause_for_test(state: &Shared) {
+    state.restore_pause.arm();
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn wait_restore_paused_for_test(state: &Shared) -> bool {
+    state
+        .restore_pause
+        .wait_until_paused(Duration::from_secs(10))
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn release_restore_pause_for_test(state: &Shared) {
+    state.restore_pause.release();
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn arm_restore_enter_pause_for_test(state: &Shared) {
+    state.restore_enter_pause.arm();
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn wait_restore_enter_paused_for_test(state: &Shared) -> bool {
+    state
+        .restore_enter_pause
+        .wait_until_paused(Duration::from_secs(10))
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn release_restore_enter_pause_for_test(state: &Shared) {
+    state.restore_enter_pause.release();
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn queue_pending_job_for_test(state: &Shared, team_id: &str) -> Result<String, ApiError> {
+    features::jobs::queue_pending_job_for_test(state, team_id)
+}
+
+#[cfg(feature = "test-helpers")]
+pub fn job_status_for_test(state: &Shared, job_id: &str) -> Result<Option<String>, ApiError> {
+    Ok(state.store().job(job_id)?.map(|job| job.status))
+}
+
+#[cfg(feature = "test-helpers")]
 pub fn set_maintenance_for_test(state: &Shared, active: bool) {
     if let Ok(mut runtime) = state.migration.lock() {
         runtime.maintenance_since = active.then(crate::db::now);
+        if !active {
+            runtime.maintenance_reason = None;
+        }
     }
 }
 
@@ -251,6 +300,12 @@ pub struct AppState {
     /// `start_migration` holds it from the busy check through the maintenance
     /// flag.
     pub(crate) migration: Mutex<features::operations::Runtime>,
+    /// Test pause after the restore busy check.
+    #[cfg(any(test, feature = "test-helpers"))]
+    pub(crate) restore_pause: RestorePause,
+    /// Test pause after restore enters maintenance.
+    #[cfg(any(test, feature = "test-helpers"))]
+    pub(crate) restore_enter_pause: RestorePause,
     /// Serialises a cache clear with the insertion of a new job, so the busy
     /// check cannot miss a launch that happens between the check and the
     /// delete.
@@ -279,6 +334,70 @@ pub struct AppState {
     pub(crate) checkout_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     #[cfg(feature = "test-helpers")]
     pub(crate) schedule_start_gate: Mutex<Option<ScheduleStartGate>>,
+}
+
+/// Holds a restore so a test can race a launch.
+#[cfg(any(test, feature = "test-helpers"))]
+#[derive(Default)]
+pub(crate) struct RestorePause {
+    state: Mutex<RestorePauseState>,
+    ready: Condvar,
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+#[derive(Default)]
+struct RestorePauseState {
+    armed: bool,
+    paused: bool,
+    released: bool,
+}
+
+#[cfg(any(test, feature = "test-helpers"))]
+impl RestorePause {
+    pub(crate) fn pause(&self) {
+        let Ok(mut guard) = self.state.lock() else {
+            return;
+        };
+        if !guard.armed {
+            return;
+        }
+        guard.paused = true;
+        self.ready.notify_all();
+        while !guard.released {
+            let Ok(next) = self.ready.wait(guard) else {
+                return;
+            };
+            guard = next;
+        }
+        *guard = RestorePauseState::default();
+    }
+
+    fn arm(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            *guard = RestorePauseState {
+                armed: true,
+                paused: false,
+                released: false,
+            };
+        }
+    }
+
+    fn wait_until_paused(&self, timeout: Duration) -> bool {
+        let Ok(guard) = self.state.lock() else {
+            return false;
+        };
+        let waited = self
+            .ready
+            .wait_timeout_while(guard, timeout, |state| !state.paused);
+        waited.is_ok_and(|(state, _)| state.paused)
+    }
+
+    fn release(&self) {
+        if let Ok(mut guard) = self.state.lock() {
+            guard.released = true;
+            self.ready.notify_all();
+        }
+    }
 }
 
 const RUNTIME_TTL: Duration = Duration::from_secs(60);
@@ -554,6 +673,33 @@ impl AppState {
             .and_then(|runtime| runtime.maintenance_since.clone())
     }
 
+    pub(crate) fn begin_maintenance(&self) -> Result<(), ApiError> {
+        let mut runtime = self
+            .migration
+            .lock()
+            .map_err(|_| ApiError::Internal("migration state is damaged".into()))?;
+        if runtime.maintenance_since.is_some() {
+            return Err(ApiError::bad("maintenance_mode_is_active"));
+        }
+        runtime.maintenance_since = Some(db::now());
+        runtime.maintenance_reason = Some("restore");
+        Ok(())
+    }
+
+    pub(crate) fn end_maintenance(&self) {
+        if let Ok(mut runtime) = self.migration.lock() {
+            runtime.maintenance_since = None;
+            runtime.maintenance_reason = None;
+        }
+    }
+
+    pub(crate) fn maintenance_reason(&self) -> Option<&'static str> {
+        self.migration.lock().ok().and_then(|runtime| {
+            runtime.maintenance_since.as_ref()?;
+            runtime.maintenance_reason
+        })
+    }
+
     pub(crate) fn set_preflight_report(&self, report: preflight::Report) {
         let runtime = if report.runtime.responding {
             report.runtime.binary.clone()
@@ -712,6 +858,10 @@ pub fn boot_with(mut cfg: Config, database: DatabaseConfig) -> anyhow::Result<Sh
         metrics: features::operations::Metrics::new(),
         maintenance: Mutex::new(()),
         migration: Mutex::new(features::operations::Runtime::default()),
+        #[cfg(any(test, feature = "test-helpers"))]
+        restore_pause: RestorePause::default(),
+        #[cfg(any(test, feature = "test-helpers"))]
+        restore_enter_pause: RestorePause::default(),
         cache: Mutex::new(()),
         procs: Mutex::new(HashMap::new()),
         dropped_events: Mutex::new(HashMap::new()),
