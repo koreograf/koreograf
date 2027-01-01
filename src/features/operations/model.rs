@@ -151,6 +151,16 @@ pub(crate) struct Runtime {
     pub status: MigrationStatus,
     pub maintenance_since: Option<String>,
     pub maintenance_reason: Option<&'static str>,
+    /// Test hook: pause `start_migration` after the busy check and before the
+    /// maintenance flag, while the migration lock stays held.
+    #[cfg(test)]
+    pub busy_window: Option<BusyWindow>,
+}
+
+#[cfg(test)]
+pub(crate) struct BusyWindow {
+    pub entered: std::sync::mpsc::Sender<()>,
+    pub resume: std::sync::mpsc::Receiver<()>,
 }
 
 pub(crate) struct JobMeta<'a> {

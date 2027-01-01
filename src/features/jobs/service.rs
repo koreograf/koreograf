@@ -31,17 +31,15 @@ pub(crate) fn maintenance_refused(err: &ApiError) -> bool {
     )
 }
 
-fn lock_starts(state: &Shared) -> AppResult<std::sync::MutexGuard<'_, ()>> {
-    state
+pub fn launch(state: &Shared, req: LaunchRequest) -> AppResult<String> {
+    let runtime = state.migration_runtime()?;
+    if runtime.maintenance_since.is_some() {
+        return Err(ApiError::bad("maintenance_mode_is_active"));
+    }
+    let cache_guard = state
         .cache
         .lock()
-        .map_err(|_| ApiError::Internal("cache lock is damaged".into()))
-}
-
-pub fn launch(state: &Shared, req: LaunchRequest) -> AppResult<String> {
-    refuse_maintenance(state)?;
-    let cache_guard = lock_starts(state)?;
-    refuse_maintenance(state)?;
+        .map_err(|_| ApiError::Internal("cache lock is damaged".into()))?;
     let settings = crate::features::operations::load(state)?;
     let id = Uuid::new_v4().to_string();
     let team_id = {
@@ -49,9 +47,11 @@ pub fn launch(state: &Shared, req: LaunchRequest) -> AppResult<String> {
         insert_launch_job(state, db, &id, &req, &settings)?
     };
     // Enqueue while the launch still holds the cache lock, so the queue order
-    // matches the order in which the rows were inserted.
+    // matches the order in which the rows were inserted. The migration lock
+    // stays held through the insert and the enqueue.
     let admitted = state.job_queue.enqueue(&id, &team_id);
     drop(cache_guard);
+    drop(runtime);
     let shared = state.clone();
     let job_id = id.clone();
     tokio::spawn(run_queued(shared, job_id, team_id, admitted));
@@ -230,27 +230,38 @@ async fn run_queued(
     if admitted.await.is_err() {
         return;
     }
-    wait_while_maintenance(&state).await;
     // Releases the place even when the runner task panics.
     let _place = Place {
         state: state.clone(),
         team_id,
     };
-    let pending = state
-        .store()
-        .job(&job_id)
-        .ok()
-        .flatten()
-        .is_some_and(|job| job.status == "pending");
-    if pending {
+    if wait_until_runnable(&state, &job_id).await {
         runner::execute(state.clone(), job_id).await;
     } else {
         runner::forget_queued(&state, &job_id);
     }
 }
 
-async fn wait_while_maintenance(state: &Shared) {
-    while state.in_maintenance() {
+fn job_is_pending(state: &Shared, job_id: &str) -> bool {
+    state
+        .store()
+        .job(job_id)
+        .ok()
+        .flatten()
+        .is_some_and(|job| job.status == "pending")
+}
+
+/// Holds a queued job until it can start. Maintenance keeps the place occupied
+/// so a failed copy can start the job afterwards; a job that left `pending`
+/// never starts. The wait lasts while maintenance mode is active.
+async fn wait_until_runnable(state: &Shared, job_id: &str) -> bool {
+    loop {
+        if !job_is_pending(state, job_id) {
+            return false;
+        }
+        if !state.in_maintenance() {
+            return true;
+        }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
@@ -1499,9 +1510,10 @@ pub fn launch_workflow(
     launched_by: &str,
     trigger: &str,
 ) -> AppResult<String> {
-    refuse_maintenance(state)?;
-    let cache_guard = lock_starts(state)?;
-    refuse_maintenance(state)?;
+    let runtime = state.migration_runtime()?;
+    if runtime.maintenance_since.is_some() {
+        return Err(ApiError::bad("maintenance_mode_is_active"));
+    }
     let id = Uuid::new_v4().to_string();
     let launch = WorkflowLaunch {
         id: &id,
@@ -1515,7 +1527,7 @@ pub fn launch_workflow(
         let db = state.store();
         insert_workflow_run(state, db, &launch)?;
     }
-    drop(cache_guard);
+    drop(runtime);
     let shared = state.clone();
     let run_id = id.clone();
     tokio::spawn(async move {

@@ -6,6 +6,9 @@ use crate::error::AppResult;
 use crate::store::sql;
 
 pub(crate) const SETTINGS_ROWS: &str = "SELECT key, value FROM settings";
+pub(crate) const HAS_ENCRYPTED_SETTING: &str = "SELECT COUNT(*) FROM settings
+     WHERE key IN ('ldap_bind_password', 'proxy_password', 'llm_api_key')
+       AND value != ''";
 pub(crate) const SETTING: &str = "SELECT value FROM settings WHERE key = ?1";
 pub(crate) const DELETE_SETTINGS: &str = "DELETE FROM settings";
 pub(crate) const INSERT_SETTING: &str = "INSERT INTO settings (key, value) VALUES (?1, ?2)
