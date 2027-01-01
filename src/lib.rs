@@ -46,7 +46,9 @@ mod tls;
 mod tofu_events;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Condvar, Mutex};
+#[cfg(any(test, feature = "test-helpers"))]
+use std::sync::Condvar;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
@@ -234,9 +236,11 @@ pub struct AppState {
     /// `start_migration` holds it from the busy check through the maintenance
     /// flag.
     pub(crate) migration: Mutex<features::operations::Runtime>,
-    /// Test pause after the restore busy check. Production leaves it idle.
+    /// Test pause after the restore busy check.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub(crate) restore_pause: RestorePause,
-    /// Test pause after restore enters maintenance. Production leaves it idle.
+    /// Test pause after restore enters maintenance.
+    #[cfg(any(test, feature = "test-helpers"))]
     pub(crate) restore_enter_pause: RestorePause,
     /// Serialises a cache clear with the insertion of a new job, so the busy
     /// check cannot miss a launch that happens between the check and the
@@ -268,13 +272,15 @@ pub struct AppState {
     pub(crate) schedule_start_gate: Mutex<Option<ScheduleStartGate>>,
 }
 
-/// Holds a restore after its busy check so a test can race a launch.
+/// Holds a restore so a test can race a launch.
+#[cfg(any(test, feature = "test-helpers"))]
 #[derive(Default)]
 pub(crate) struct RestorePause {
     state: Mutex<RestorePauseState>,
     ready: Condvar,
 }
 
+#[cfg(any(test, feature = "test-helpers"))]
 #[derive(Default)]
 struct RestorePauseState {
     armed: bool,
@@ -282,8 +288,9 @@ struct RestorePauseState {
     released: bool,
 }
 
+#[cfg(any(test, feature = "test-helpers"))]
 impl RestorePause {
-    pub(crate) fn pause_after_busy(&self) {
+    pub(crate) fn pause(&self) {
         let Ok(mut guard) = self.state.lock() else {
             return;
         };
@@ -301,7 +308,6 @@ impl RestorePause {
         *guard = RestorePauseState::default();
     }
 
-    #[cfg(any(test, feature = "test-helpers"))]
     fn arm(&self) {
         if let Ok(mut guard) = self.state.lock() {
             *guard = RestorePauseState {
@@ -312,7 +318,6 @@ impl RestorePause {
         }
     }
 
-    #[cfg(any(test, feature = "test-helpers"))]
     fn wait_until_paused(&self, timeout: Duration) -> bool {
         let Ok(guard) = self.state.lock() else {
             return false;
@@ -323,7 +328,6 @@ impl RestorePause {
         waited.is_ok_and(|(state, _)| state.paused)
     }
 
-    #[cfg(any(test, feature = "test-helpers"))]
     fn release(&self) {
         if let Ok(mut guard) = self.state.lock() {
             guard.released = true;
@@ -790,7 +794,9 @@ pub fn boot_with(mut cfg: Config, database: DatabaseConfig) -> anyhow::Result<Sh
         metrics: features::operations::Metrics::new(),
         maintenance: Mutex::new(()),
         migration: Mutex::new(features::operations::Runtime::default()),
+        #[cfg(any(test, feature = "test-helpers"))]
         restore_pause: RestorePause::default(),
+        #[cfg(any(test, feature = "test-helpers"))]
         restore_enter_pause: RestorePause::default(),
         cache: Mutex::new(()),
         procs: Mutex::new(HashMap::new()),

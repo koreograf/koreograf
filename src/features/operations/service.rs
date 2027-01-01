@@ -1054,14 +1054,16 @@ impl Drop for RestoreMaintenance<'_> {
 }
 
 fn restore_under_maintenance(state: &Shared, bytes: &[u8]) -> AppResult<()> {
-    state.restore_enter_pause.pause_after_busy();
+    #[cfg(any(test, feature = "test-helpers"))]
+    state.restore_enter_pause.pause();
     let incoming = prepare_incoming(&state.cfg.data_dir, bytes)?;
     let current_key = read_key(&state.cfg.data_dir)?;
     wait_for_inflight_starts(state)?;
     if restore_blocked(state)? {
         return Err(ApiError::bad("backup.still_running"));
     }
-    state.restore_pause.pause_after_busy();
+    #[cfg(any(test, feature = "test-helpers"))]
+    state.restore_pause.pause();
     replace_from_backup(state, &incoming, &current_key)
 }
 
