@@ -88,10 +88,12 @@ test("the schedule start date is bounded ten years ahead", async () => {
   const { latestStartDate, openScheduleForm } = await load("features/schedules.js");
   assert.equal(latestStartDate("2026-11-10"), "2036-11-10");
   assert.equal(latestStartDate("2028-02-29"), "2038-02-28");
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Berlin";
+  const boundYear = Number(new Intl.DateTimeFormat("en-GB", { timeZone: zone, year: "numeric" }).format(new Date())) + 10;
   openScheduleForm("template", "t1", null, async () => {}, {});
   const overlay = document.querySelector("#schedule-form");
   assert.ok(overlay, "the schedule form did not open");
-  assert.match(overlay.innerHTML, /type="date" required max="2036-/);
+  assert.match(overlay.innerHTML, new RegExp(`type="date" required max="${boundYear}-`));
 });
 
 test("long values and pills stay on one line", () => {
