@@ -691,6 +691,9 @@ async fn fire(
     count: i64,
     at: Timestamp,
 ) -> AppResult<()> {
+    if state.in_maintenance() {
+        return Ok(());
+    }
     let actor = launch_actor(item);
     let allowed = {
         let db = state.store();
@@ -711,7 +714,7 @@ async fn fire(
         Err(ApiError::bad("schedule_needs_a_new_owner"))
     };
     if let Err(err) = &started {
-        if maintenance_refused(err) {
+        if jobs::maintenance_refused(err) {
             return Ok(());
         }
         if allowed {
@@ -770,13 +773,6 @@ fn launch_actor(item: &Schedule) -> &str {
     } else {
         name
     }
-}
-
-fn maintenance_refused(err: &ApiError) -> bool {
-    matches!(
-        err,
-        ApiError::BadRequest(message) if message.key == "maintenance_mode_is_active"
-    )
 }
 
 pub(crate) fn start(state: &Shared, item: &Schedule, actor: &str) -> AppResult<()> {

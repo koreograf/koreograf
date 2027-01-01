@@ -17,6 +17,20 @@ use crate::Shared;
 
 use super::model::{Dispatch, LaunchOverrides, LaunchRequest, RelaunchOverrides};
 
+fn refuse_maintenance(state: &Shared) -> AppResult<()> {
+    if state.in_maintenance() {
+        return Err(ApiError::bad("maintenance_mode_is_active"));
+    }
+    Ok(())
+}
+
+pub(crate) fn maintenance_refused(err: &ApiError) -> bool {
+    matches!(
+        err,
+        ApiError::BadRequest(message) if message.key == "maintenance_mode_is_active"
+    )
+}
+
 pub fn launch(state: &Shared, req: LaunchRequest) -> AppResult<String> {
     let runtime = state.migration_runtime()?;
     if runtime.maintenance_since.is_some() {
@@ -1649,6 +1663,11 @@ async fn drive(state: Shared, wf_job_id: String) -> AppResult<()> {
             return Ok(());
         }
         let steps = workflow::advance(&graph, &phase);
+        if launch_waits_for_maintenance(&state, &steps) {
+            idle = 0;
+            tokio::time::sleep(interval).await;
+            continue;
+        }
         if !steps.is_empty() {
             for step in steps {
                 apply_step(&state, &wf_job_id, &graph, &team_id, &extra, step)?;
@@ -1696,6 +1715,13 @@ fn idle_limit(job_timeout_secs: u64, interval: Duration) -> u64 {
     u64::try_from(budget.as_millis() / step)
         .unwrap_or(u64::MAX)
         .max(1)
+}
+
+fn launch_waits_for_maintenance(state: &Shared, steps: &[workflow::Step]) -> bool {
+    state.in_maintenance()
+        && steps
+            .iter()
+            .any(|step| matches!(step, workflow::Step::Launch(_)))
 }
 
 fn workflow_finished(status: &str) -> bool {
@@ -1867,6 +1893,7 @@ fn record_launched_node(
             };
             db.set_workflow_node(wf_job_id, node_id, phase.as_db(), Some(&job_id))?;
         }
+        Err(err) if maintenance_refused(&err) => {}
         Err(_) => {
             db.set_workflow_node(wf_job_id, node_id, NodePhase::Failed.as_db(), None)?;
         }
@@ -1949,6 +1976,7 @@ pub fn accept_hook(
     payload: &Value,
     actor: Option<&str>,
 ) -> AppResult<Dispatch> {
+    refuse_maintenance(state)?;
     let events = hooks::parse_webhook(payload);
     let matched: Vec<&AlertEvent> = events
         .iter()
@@ -2173,6 +2201,36 @@ fn accepted_dispatch(
         job_id,
         workflow_job_id,
     })
+}
+
+#[cfg(feature = "test-helpers")]
+pub(crate) fn queue_pending_job_for_test(state: &Shared, team_id: &str) -> AppResult<String> {
+    let id = Uuid::new_v4().to_string();
+    let job = Job {
+        id: id.clone(),
+        team_id: team_id.to_string(),
+        template_id: None,
+        workflow_job_id: None,
+        workflow_node_id: None,
+        name: "queued".into(),
+        tool: "shell".into(),
+        status: "pending".into(),
+        extra_vars: "{}".into(),
+        launched_by: "admin".into(),
+        trigger: "manual".into(),
+        started_at: None,
+        finished_at: None,
+        created_at: db::now(),
+        parameters: "{}".into(),
+        failed_hosts: "[]".into(),
+    };
+    state.store().insert_job(&job)?;
+    let admitted = state.job_queue.enqueue(&id, team_id);
+    let shared = state.clone();
+    let job_id = id.clone();
+    let team = team_id.to_string();
+    tokio::spawn(run_queued(shared, job_id, team, admitted));
+    Ok(id)
 }
 
 fn truncate(value: &str, max: usize) -> String {
