@@ -38,7 +38,7 @@ owner=$(docker run --rm -v "$VOLUME":/data "$HELPER" stat -c '%u:%g' /data)
 test "$owner" = "10001:10001"
 
 docker run --rm -v "$VOLUME":/var/lib/koreograf "$HELPER" \
-    sh -c 'chown 0:0 /var/lib/koreograf && printf x > /var/lib/koreograf/secret.key && chmod 600 /var/lib/koreograf/secret.key && chown 0:0 /var/lib/koreograf/secret.key'
+    sh -c 'chown 0:0 /var/lib/koreograf && printf 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef > /var/lib/koreograf/secret.key && chmod 600 /var/lib/koreograf/secret.key && chown 0:0 /var/lib/koreograf/secret.key'
 docker run --rm --user 0 -v "$VOLUME":/var/lib/koreograf --entrypoint /usr/local/bin/koreograf \
     "$IMAGE" entrypoint koreograf --version >/dev/null
 owner=$(docker run --rm -v "$VOLUME":/data "$HELPER" stat -c '%u:%g' /data/secret.key)

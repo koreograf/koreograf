@@ -32,6 +32,7 @@ mod retention;
 mod route_table;
 mod routes;
 mod schedules;
+mod secret_key;
 mod service_accounts;
 mod settings;
 mod sources;

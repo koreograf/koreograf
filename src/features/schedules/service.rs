@@ -632,6 +632,9 @@ pub(crate) async fn run_pass(state: &Shared) -> AppResult<()> {
 }
 
 async fn pass(state: &Shared, startup: bool) -> AppResult<()> {
+    if state.in_maintenance() {
+        return Ok(());
+    }
     let now = Timestamp::now();
     let due = {
         let db = state.store();
@@ -807,12 +810,17 @@ fn finish_claim(
             "scheduled run skipped because that user cannot start runs for this team"
         );
     }
+    #[cfg(feature = "test-helpers")]
+    crate::wait_schedule_start_gate(state);
     let started = if allowed {
         start(state, item, actor)
     } else {
         Err(ApiError::bad("schedule_needs_a_new_owner"))
     };
     if let Err(err) = &started {
+        if maintenance_refused(err) {
+            return Ok(());
+        }
         if allowed {
             tracing::warn!(schedule = %item.id, error = %err, "schedule did not start");
         }
@@ -1016,7 +1024,17 @@ fn launch_actor(item: &Schedule) -> &str {
     }
 }
 
+fn maintenance_refused(err: &ApiError) -> bool {
+    matches!(
+        err,
+        ApiError::BadRequest(message) if message.key == "maintenance_mode_is_active"
+    )
+}
+
 pub(crate) fn start(state: &Shared, item: &Schedule, actor: &str) -> AppResult<()> {
+    if state.in_maintenance() {
+        return Err(ApiError::bad("maintenance_mode_is_active"));
+    }
     let actor = if actor.is_empty() { "schedule" } else { actor };
     match item.target_kind.as_str() {
         "template" => {

@@ -1,7 +1,8 @@
+use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::num::NonZeroU32;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use aws_lc_rs::digest::{digest, SHA256};
@@ -17,6 +18,14 @@ const PBKDF2_ITERS: u32 = 600_000;
 /// Shown when KOREOGRAF_SECRET_KEY is set but not a valid key. The value
 /// itself never appears in the message.
 const INVALID_ENV_KEY: &str = "KOREOGRAF_SECRET_KEY is set but is not a valid key. It must be exactly 64 hex characters. Leave it empty to use data/secret.key.";
+
+/// Shown when `data/secret.key` exists but is not a valid key. The file
+/// content never appears in the message.
+const INVALID_DISK_KEY: &str = "data/secret.key exists but is not a valid key. Startup does not replace it. Restore the original key from a backup.";
+
+/// Shown when the key file is missing and the database already stores
+/// ciphertext. Creating a new key would make those values unreadable.
+const MISSING_KEY_WITH_SECRETS: &str = "data/secret.key is missing and the database already holds encrypted values. Startup does not create a new key. Restore secret.key from a backup.";
 
 pub struct Cipher {
     key: [u8; 32],
@@ -101,16 +110,24 @@ pub(crate) fn cipher_from_raw(raw: &[u8]) -> AppResult<Cipher> {
     })
 }
 
-pub fn load_cipher(data_dir: &Path) -> AppResult<Cipher> {
+/// Load the cipher for process start. `database_holds_secrets` is true when
+/// the open database already stores ciphertext, so a missing key must not
+/// be replaced with a new one.
+pub fn load_cipher(data_dir: &Path, database_holds_secrets: bool) -> AppResult<Cipher> {
     let env = std::env::var("KOREOGRAF_SECRET_KEY").ok();
-    load_cipher_with(data_dir, env.as_deref())
+    load_cipher_with(data_dir, env.as_deref(), database_holds_secrets)
 }
 
 /// `load_cipher` with the value of `KOREOGRAF_SECRET_KEY` passed in. A set
 /// value that is not a valid key fails instead of falling back to another
 /// key, so data never lands under a key the operator did not choose. An
-/// empty value still means unset.
-fn load_cipher_with(data_dir: &Path, env_key: Option<&str>) -> AppResult<Cipher> {
+/// empty value still means unset. A present file that is not a valid key
+/// fails and is left unchanged.
+fn load_cipher_with(
+    data_dir: &Path,
+    env_key: Option<&str>,
+    database_holds_secrets: bool,
+) -> AppResult<Cipher> {
     fs::create_dir_all(data_dir).map_err(|e| ApiError::Internal(e.to_string()))?;
     let path = data_dir.join("secret.key");
     let env = env_key.map(str::trim).filter(|value| !value.is_empty());
@@ -119,10 +136,8 @@ fn load_cipher_with(data_dir: &Path, env_key: Option<&str>) -> AppResult<Cipher>
             return Err(ApiError::Internal(INVALID_ENV_KEY.to_string()));
         }
     }
-    if let Ok(raw) = fs::read(&path) {
-        if let Ok(key) = decode_key(&raw) {
-            return Ok(Cipher { key });
-        }
+    if let Some(key) = read_disk_key(&path)? {
+        return Ok(Cipher { key });
     }
     if let Some(env) = &env {
         // Validated above, so this cannot fail.
@@ -131,10 +146,25 @@ fn load_cipher_with(data_dir: &Path, env_key: Option<&str>) -> AppResult<Cipher>
             return Ok(Cipher { key });
         }
     }
+    if database_holds_secrets {
+        return Err(ApiError::Internal(MISSING_KEY_WITH_SECRETS.to_string()));
+    }
     let mut key = [0u8; 32];
     rand::fill(&mut key);
     write_key(&path, &key)?;
     Ok(Cipher { key })
+}
+
+/// `Ok(None)` means the file is missing. A present file that cannot be read
+/// or decoded is an error, so startup does not replace it.
+fn read_disk_key(path: &Path) -> AppResult<Option<[u8; 32]>> {
+    match fs::read(path) {
+        Ok(raw) => decode_key(&raw)
+            .map(Some)
+            .map_err(|_| ApiError::Internal(INVALID_DISK_KEY.to_string())),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(ApiError::Internal(format!("secret.key: {err}"))),
+    }
 }
 
 fn decode_key(raw: &[u8]) -> Result<[u8; 32], ()> {
@@ -157,6 +187,28 @@ fn decode_key(raw: &[u8]) -> Result<[u8; 32], ()> {
 }
 
 fn write_key(path: &Path, key: &[u8; 32]) -> AppResult<()> {
+    let tmp = tmp_key_path(path)?;
+    if let Err(err) = write_key_file(&tmp, key) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        ApiError::Internal(format!("secret.key: {e}"))
+    })?;
+    Ok(())
+}
+
+fn tmp_key_path(path: &Path) -> AppResult<PathBuf> {
+    let Some(name) = path.file_name() else {
+        return Err(ApiError::Internal("secret.key path is invalid".into()));
+    };
+    let mut tmp_name = OsString::from(name);
+    tmp_name.push(".tmp");
+    Ok(path.with_file_name(tmp_name))
+}
+
+fn write_key_file(path: &Path, key: &[u8; 32]) -> AppResult<()> {
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);
     {
@@ -167,6 +219,8 @@ fn write_key(path: &Path, key: &[u8; 32]) -> AppResult<()> {
         .open(path)
         .map_err(|e| ApiError::Internal(format!("secret.key: {e}")))?;
     file.write_all(hex::encode(key).as_bytes())
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    file.sync_all()
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok(())
 }
@@ -350,7 +404,7 @@ mod tests {
             "z".repeat(64),
         ];
         for value in &values {
-            let err = load_cipher_with(&dir, Some(value.as_str()))
+            let err = load_cipher_with(&dir, Some(value.as_str()), false)
                 .err()
                 .expect("a set but invalid key must fail");
             let text = err.to_string();
@@ -373,10 +427,10 @@ mod tests {
     #[test]
     fn valid_env_key_is_still_used() {
         let dir = scratch("valid-env");
-        let cipher = load_cipher_with(&dir, Some(VALID_KEY)).expect("a valid key must work");
+        let cipher = load_cipher_with(&dir, Some(VALID_KEY), false).expect("a valid key must work");
         let packed = cipher.encrypt("ssh-key").unwrap();
         // The next start without the variable reads the same key from disk.
-        let on_disk = load_cipher_with(&dir, None).expect("the on-disk key must load");
+        let on_disk = load_cipher_with(&dir, None, false).expect("the on-disk key must load");
         assert_eq!(on_disk.decrypt(&packed).unwrap(), "ssh-key");
     }
 
@@ -386,7 +440,7 @@ mod tests {
         for empty in [None::<&str>, Some(""), Some("   ")] {
             let dir = scratch("disk-key");
             write_key(&dir.join("secret.key"), &known).unwrap();
-            let cipher = load_cipher_with(&dir, empty).expect("the on-disk key must load");
+            let cipher = load_cipher_with(&dir, empty, false).expect("the on-disk key must load");
             let packed = cipher.encrypt("ssh-key").unwrap();
             assert_eq!(Cipher { key: known }.decrypt(&packed).unwrap(), "ssh-key");
         }
@@ -395,12 +449,110 @@ mod tests {
     #[test]
     fn fresh_start_creates_the_disk_key() {
         let dir = scratch("fresh");
-        let cipher = load_cipher_with(&dir, None).expect("a fresh start must generate a key");
+        let cipher =
+            load_cipher_with(&dir, None, false).expect("a fresh start must generate a key");
         let packed = cipher.encrypt("ssh-key").unwrap();
         assert_eq!(cipher.decrypt(&packed).unwrap(), "ssh-key");
         let raw = std::fs::read(dir.join("secret.key")).unwrap();
         let text = String::from_utf8(raw).unwrap();
         assert_eq!(text.len(), 64);
         assert!(hex::decode(&text).is_ok());
+        assert!(
+            !dir.join("secret.key.tmp").exists(),
+            "the temporary key file must be renamed away"
+        );
+    }
+
+    #[test]
+    fn a_valid_secret_key_still_loads() {
+        let dir = scratch("valid-disk");
+        write_key(&dir.join("secret.key"), &FIXTURE_KEY).unwrap();
+        let before = std::fs::read(dir.join("secret.key")).unwrap();
+        let cipher = load_cipher_with(&dir, None, false).expect("a valid key must load");
+        assert_eq!(
+            cipher.decrypt(FIXTURE_CIPHERTEXT).unwrap(),
+            FIXTURE_PLAINTEXT
+        );
+        assert_eq!(std::fs::read(dir.join("secret.key")).unwrap(), before);
+    }
+
+    #[test]
+    fn an_empty_secret_key_fails_and_stays_unchanged() {
+        let dir = scratch("empty-disk");
+        let path = dir.join("secret.key");
+        std::fs::write(&path, b"").unwrap();
+        let err = load_cipher_with(&dir, None, false)
+            .err()
+            .expect("an empty key file must fail");
+        let text = err.to_string();
+        assert!(text.contains("secret.key"), "{text}");
+        assert!(text.contains("not a valid key"), "{text}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"");
+        assert!(!text.contains(VALID_KEY), "leaks a key: {text}");
+    }
+
+    #[test]
+    fn an_invalid_secret_key_fails_and_stays_unchanged() {
+        let dir = scratch("invalid-disk");
+        let path = dir.join("secret.key");
+        let damaged = b"not-a-valid-secret-key";
+        std::fs::write(&path, damaged).unwrap();
+        let err = load_cipher_with(&dir, None, false)
+            .err()
+            .expect("an invalid key file must fail");
+        let text = err.to_string();
+        assert!(text.contains("secret.key"), "{text}");
+        assert!(
+            !text.contains("not-a-valid-secret-key"),
+            "leaks the file: {text}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), damaged);
+    }
+
+    #[test]
+    fn an_invalid_secret_key_is_not_replaced_by_the_env_key() {
+        let dir = scratch("invalid-disk-env");
+        let path = dir.join("secret.key");
+        let damaged = "g".repeat(64);
+        std::fs::write(&path, damaged.as_bytes()).unwrap();
+        let err = load_cipher_with(&dir, Some(VALID_KEY), false)
+            .err()
+            .expect("an invalid key file must fail even when the env key is set");
+        let text = err.to_string();
+        assert!(!text.contains(&damaged), "leaks the file: {text}");
+        assert!(!text.contains(VALID_KEY), "leaks the env key: {text}");
+        assert_eq!(std::fs::read(&path).unwrap(), damaged.as_bytes());
+    }
+
+    #[test]
+    fn a_missing_key_is_not_created_when_the_database_holds_secrets() {
+        let dir = scratch("missing-with-secrets");
+        let err = load_cipher_with(&dir, None, true)
+            .err()
+            .expect("a missing key with stored secrets must fail");
+        let text = err.to_string();
+        assert!(text.contains("secret.key"), "{text}");
+        assert!(text.contains("encrypted values"), "{text}");
+        assert!(
+            !dir.join("secret.key").exists(),
+            "a new key must not be written"
+        );
+    }
+
+    #[test]
+    fn write_key_replaces_the_file_through_a_rename() {
+        let dir = scratch("rename");
+        let path = dir.join("secret.key");
+        write_key(&path, &FIXTURE_KEY).unwrap();
+        write_key(&path, &[7u8; 32]).unwrap();
+        let raw = std::fs::read(&path).unwrap();
+        assert_eq!(raw, hex::encode([7u8; 32]).as_bytes());
+        assert!(!dir.join("secret.key.tmp").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
     }
 }
